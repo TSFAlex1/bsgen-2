@@ -29,24 +29,32 @@ export default async function studio(root, app) {
     }
   }
   // YouTube refuses some downloads until someone is signed in
-  function ytLogin(open) {
-    const names = {none: 'No login', firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave', opera: 'Opera', vivaldi: 'Vivaldi', chromium: 'Chromium', whale: 'Whale', safari: 'Safari'};
-    const said = h('p', {class: 'dim', 'aria-live': 'polite'}), id = open ? 'yt-file-2' : 'yt-file';
-    const sel = h('select', {'aria-label': 'Browser signed in to YouTube', onchange: () => api('youtube', {use: sel.value}).then(draw).catch(oops)});
+  function ytLogin(id, open) {
+    const said = h('p', {class: 'dim', 'aria-live': 'polite'}), list = h('div', {class: 'ytpick', role: 'radiogroup', 'aria-label': 'YouTube login'}); let found = null, now = null;
     const file = h('input', {type: 'file', accept: '.txt,text/plain', class: 'sr', id, onchange: async () => {
       if (!file.files[0]) return;
       const f = new FormData(); f.append('file', file.files[0]); file.value = '';
-      try { draw(await api('youtube/cookies', f)); } catch (e) { oops(e); }
+      try { now = await api('youtube/cookies', f); draw(); } catch (e) { oops(e); }
     }});
-    function draw(s) {
-      fill(sel, Object.entries(names).map(([v, n]) => h('option', {value: v}, n)), s.use === 'file' && h('option', {value: 'file'}, 'cookies.txt file'));
-      sel.value = s.use;
-      fill(said, s.use === 'none' ? 'Pick the browser you’re signed in to YouTube with. On Windows, Firefox is the one that works; Chrome and Edge usually block this.'
-        : s.use === 'file' ? 'Your cookies.txt is set up. Only its YouTube lines were kept, on this computer.' : `${names[s.use]}’s YouTube login is used when a video needs it.`);
+    const STATE = {ready: 'signed in', locked: 'can’t be read', out: 'not signed in'};
+    function draw() {
+      const here = found || [], best = here.find(b => b.state === 'ready'), names = {auto: 'Auto', none: 'Off', file: 'cookies.txt', safari: 'Safari', ...Object.fromEntries(here.map(b => [b.id, b.name]))};
+      const one = (v, note) => h('label', null, h('input', {type: 'radio', name: id + '-use', value: v, checked: now.use === v, onchange: async () => { try { now = await api('youtube', {use: v}); } catch (e) { oops(e); } draw(); }}), h('span', null, names[v] || v[0].toUpperCase() + v.slice(1), note && h('small', null, note)));
+      fill(list, one('auto', !found ? 'looking…' : best ? best.name : 'none found'), here.map(b => one(b.id, STATE[b.state])), now.use === 'file' && one('file', 'added'), !['auto', 'none', 'file', ...here.map(b => b.id)].includes(now.use) && one(now.use), one('none'));
+      const pick = here.find(b => b.id === now.use), locked = 'Windows keeps this browser’s logins from other programs. Sign in to YouTube in Firefox instead, or add a cookies.txt.';
+      fill(said, now.use === 'file' ? 'Your cookies.txt is set up. Only its YouTube lines were kept, on this computer.' : now.use === 'none' ? 'Videos that need a sign-in won’t work.'
+        : now.use === 'auto' ? (!found ? 'Looking for a browser that’s signed in to YouTube…' : best ? `Uses your YouTube login from ${best.name}.` : here.some(b => b.state === 'locked') ? `${here.filter(b => b.state === 'locked').map(b => b.name).join(' and ')} can’t be read by other programs. Sign in to YouTube in Firefox and close it once, or add a cookies.txt.` : 'No browser here is signed in to YouTube. Sign in with Firefox and close it once, or add a cookies.txt.')
+        : pick?.state === 'locked' ? locked : pick?.state === 'out' ? `${pick.name} isn’t signed in to YouTube. Sign in there, close it once, then look again.` : `Uses your YouTube login from ${names[now.use] || now.use}.`);
     }
-    api('youtube').then(draw).catch(() => {});
-    return h('details', {class: 'ytlogin', open: !!open}, h('summary', null, 'YouTube login'), h('div', {class: 'row'}, sel, file, h('label', {class: 'quiet button', for: id}, 'Use a cookies.txt')), said,
+    async function look() {
+      found = null;
+      try { now = await api('youtube'); draw(); found = await api('youtube/browsers'); draw(); }
+      catch (e) { fill(said, 'The app has to be restarted after its update. Close its window and start it again.'); }
+    }
+    const box = h('details', {class: 'ytlogin', open, ontoggle: () => { if (box.open && !now) look(); }}, h('summary', null, 'YouTube login'), list,
+      h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: look}, 'Look again'), file, h('label', {class: 'quiet button', for: id}, 'Add a cookies.txt')), said,
       h('p', {class: 'dim'}, 'It’s only used if YouTube asks for a sign-in. YouTube can suspend accounts used for downloads, so a spare account is safer.'));
+    return box;
   }
   function drawSong() {
     const s = S.song;
@@ -54,7 +62,7 @@ export default async function studio(root, app) {
     if (!s) {
       const yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = app.yt = e.target.value.trim(); summary(); }});
       return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
-        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt), ytLogin()));
+        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt), ytLogin('yt-file', false)));
     }
     const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? fix(s.bpm, s.bpm % 1 ? 1 : 0) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
@@ -140,14 +148,14 @@ export default async function studio(root, app) {
   }
   const STAGE = {queued: 'Waiting', listening: 'Listening to the song', rhythm: 'Writing the rhythm', mapping: 'Placing notes', lights: 'Making the lights', replay: 'Playing the map', saving: 'Saving', done: 'Done'};
   let logOpen = false;
-  const loginAgain = ytLogin(true);
+  let loginAgain = null;
   function drawJob(j) {
     if (!j) return fill(live, );
     const on = ['queued', 'running'].includes(j.state);
     fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on && j.left != null ? `about ${clock(j.left)} left` : clock(j.seconds))),
       h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
       Object.entries(j.bars).map(([n, b]) => h('div', {class: 'mini'}, h('span', null, n.replace('ExpertPlus', 'Expert+')), h('div', {class: 'bar'}, h('i', {style: {width: b.done / b.total * 100 + '%'}})), h('em', null, Math.round(b.done / b.total * 100) + '%'))),
-      j.error && h('p', {class: 'note bad'}, j.error), j.state === 'failed' && /YouTube (wants a sign-in|login)/.test(j.error) && loginAgain,
+      j.error && h('p', {class: 'note bad'}, j.error), j.state === 'failed' && /YouTube (wants a sign-in|login)/.test(j.error) && (loginAgain ||= ytLogin('yt-file-2', true)),
       h('div', {class: 'row'}, on && h('button', {class: 'quiet', onclick: () => api(`jobs/${j.id}/stop`, undefined, 'POST').then(drawJobLater).catch(oops)}, 'Stop'), j.state === 'done' && h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Open the map'), j.state === 'done' && h('a', {class: 'button quiet', href: `api/library/${encodeURIComponent(j.result)}/zip`, download: ''}, 'Download zip')),
       h('details', {class: 'log', open: logOpen, ontoggle: e => { logOpen = e.target.open; }}, h('summary', null, 'What it’s doing'), h('pre', {id: 'log'}, (j.log || []).map(([t, l]) => `${clock(t)}  ${l}`).join('\n'))));
     const p = $('#log', live); if (p) p.scrollTop = p.scrollHeight;

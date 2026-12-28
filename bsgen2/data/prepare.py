@@ -12,7 +12,7 @@ import re
 import time
 import urllib.request
 import zipfile
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from pathlib import Path
 
 import numpy as np
@@ -55,7 +55,13 @@ def _swings(notes, bombs, offset):
     return labeler.to_swings(notes, lab, offset)
 
 
-def read_song(row, out):
+class OutOfRange(ValueError):
+    def __init__(self, stars):
+        super().__init__("no difficulty with the stars asked for")
+        self.stars = stars
+
+
+def read_song(row, out, stars=None):
     """Everything about one map; returns its index row."""
     from bsgen import beatmap, labeler, rating, sample
     z = zipfile.ZipFile(io.BytesIO(_download(row["hash"])))
@@ -102,6 +108,8 @@ def read_song(row, out):
                           on_grid=round(on_grid, 3), bombs=len(d.bombs), walls=len(d.walls), arcs=d.n_arcs, chains=d.n_chains))
     if not diffs:
         raise ValueError("no usable difficulty")
+    if stars and not any(stars[0] <= d["stars"] <= stars[1] for d in diffs):
+        raise OutOfRange([d["stars"] for d in diffs])
     tmp = out / f"{row['id']}.{os.getpid()}.tmp.npz"
     np.savez(tmp, **save)
     tmp.replace(out / f"{row['id']}.npz")
@@ -109,9 +117,11 @@ def read_song(row, out):
 
 
 def _work(args):
-    row, out = args
+    row, out, stars = args
     try:
-        return row["id"], read_song(row, out), None
+        return row["id"], read_song(row, out, stars), None
+    except OutOfRange as e:
+        return row["id"], None, e.stars
     except Exception as e:
         return row["id"], None, f"{type(e).__name__}: {e}"
 
@@ -121,33 +131,69 @@ def index(folder=paths.DATA):
     return [json.loads(x) for x in open(p, encoding="utf-8")] if p.exists() else []
 
 
-def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print):
+def skipped(path, stars):
+    """Maps not worth downloading again. One without a fitting difficulty is, once the stars asked for change."""
+    if not Path(path).exists():
+        return set()
+    fits = lambda x: stars is None or any(stars[0] <= s <= stars[1] for s in x["stars"])
+    with open(path, encoding="utf-8") as f:
+        return {x["id"] for x in map(json.loads, f) if "stars" not in x or not fits(x)}
+
+
+def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=None):
+    f_ = catalog.check(filters or {})
+    top = next(x for x in catalog.FILTERS if x["key"] == "stars")
+    stars = None if f_["stars"] == [top["min"], top["max"]] else f_["stars"]
     folder = Path(folder)
     songs = folder / "songs"
     songs.mkdir(parents=True, exist_ok=True)
     held = catalog.test_rows(test)
     keys = {catalog.song_key(r["song"], r["author"]) for r in held}
-    rows = held + catalog.train_rows(folder, maps, keys)
-    done = {r["id"] for r in index(folder)}
+    pool = catalog.train_rows(folder, None, keys, f_)
+    here = {r["id"]: r for r in index(folder)}
+    fits = lambda r: stars is None or any(stars[0] <= d["stars"] <= stars[1] for d in r["diffs"])
     bad_path = folder / "skipped.jsonl"
-    done |= {json.loads(x)["id"] for x in open(bad_path)} if bad_path.exists() else set()
-    todo = [r for r in rows if r["id"] not in done]
-    log(f"{len(rows)} maps picked ({len(held)} held out), {len(todo)} to read")
+    done = set(here) | skipped(bad_path, stars)
+    tests = [r for r in held if r["id"] not in done]
+    kept = sum(r["id"] in here and fits(here[r["id"]]) for r in pool)
+    log(f"{len(pool)} maps pass the filters, {min(kept, maps)} of the {maps} asked for are here already; {len(tests)} test maps to get")
+
+    def candidates():
+        todo = [r for r in pool if r["id"] not in done]
+        for i in range(0, len(todo), 50):
+            yield from catalog.near_stars(todo[i:i + 50], stars) if stars else todo[i:i + 50]
+    more = candidates()
+    if tests or kept < maps:
+        from bsgen import hub
+        hub.labeler_model()  # once here, not by every worker at the same time
     workers = workers or max(1, min(os.cpu_count() or 4, 8))
-    t0, n, bad = time.time(), 0, 0
-    with ProcessPoolExecutor(workers) as ex, open(folder / "index.jsonl", "a", encoding="utf-8") as f, open(bad_path, "a") as g:
-        for fut in as_completed([ex.submit(_work, (r, songs)) for r in todo]):
-            i, got, err = fut.result()
-            n += 1
-            if got:
-                f.write(json.dumps(got, ensure_ascii=False) + "\n")
-                f.flush()
-            else:
-                bad += 1
-                g.write(json.dumps(dict(id=i, why=err)) + "\n")
-                g.flush()
-            if n % 25 == 0 or n == len(todo):
-                log(f"{n}/{len(todo)} read, {bad} skipped, {n / (time.time() - t0) * 60:.0f} a minute")
+    t0, n, bad, running = time.time(), 0, 0, {}
+    with ProcessPoolExecutor(workers) as ex, open(folder / "index.jsonl", "a", encoding="utf-8") as f, open(bad_path, "a", encoding="utf-8") as g:
+        while True:
+            while len(running) < workers * 2:
+                r = tests.pop() if tests else None
+                if r is None and kept + sum(x == "train" for x in running.values()) < maps:
+                    r = next(more, None)
+                if r is None:
+                    break
+                running[ex.submit(_work, (r, songs, stars if r["split"] == "train" else None))] = r["split"]
+            if not running:
+                break
+            for fut in wait(running, return_when=FIRST_COMPLETED).done:
+                split = running.pop(fut)
+                i, got, err = fut.result()
+                n += 1
+                if got:
+                    kept += split == "train"
+                    f.write(json.dumps(got, ensure_ascii=False) + "\n")
+                    f.flush()
+                else:
+                    bad += 1
+                    g.write(json.dumps(dict(id=i, why=err) if isinstance(err, str) else dict(id=i, why="stars", stars=err)) + "\n")
+                    g.flush()
+                if n % 10 == 0:
+                    log(f"{kept} of {maps} maps, {bad} skipped, {n / (time.time() - t0) * 60:.0f} a minute")
+    log(f"done: {kept} maps to train on" + (f", which is every one that passes the filters. Loosen them to get {maps}." if kept < maps else ""))
     return index(folder)
 
 
@@ -157,8 +203,10 @@ def main():
     ap.add_argument("--test", type=int, default=200)
     ap.add_argument("--data", default=str(paths.DATA))
     ap.add_argument("--workers", type=int)
+    ap.add_argument("--filters", type=json.loads, default={}, metavar="JSON", help="which maps to take, for example "
+                    '\'{"styles": ["tech"], "stars": [7, 12], "ranked": "beatleader"}\'. Keys: ' + ", ".join(x["key"] for x in catalog.FILTERS))
     a = ap.parse_args()
-    prepare(a.maps, a.data, a.workers, a.test)
+    prepare(a.maps, a.data, a.workers, a.test, filters=a.filters)
 
 
 if __name__ == "__main__":

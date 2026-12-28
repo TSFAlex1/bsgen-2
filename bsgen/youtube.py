@@ -1,6 +1,9 @@
 import os
 import re
+import shutil
+import sqlite3
 import subprocess
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -35,6 +38,65 @@ def youtube_cookies(text):
     if not names & SIGNED_IN:
         raise ValueError("Those YouTube cookies aren't from a signed-in browser. Sign in on youtube.com first, then export again.")
     return "# Netscape HTTP Cookie File\n\n" + "\n".join(keep) + "\n"
+
+
+NAMES = dict(firefox="Firefox", chrome="Chrome", edge="Edge", brave="Brave", opera="Opera", vivaldi="Vivaldi", chromium="Chromium", whale="Whale", safari="Safari")
+
+
+def _login_in(db, firefox):
+    """"ready", "locked" (signed in, but other programs can't read it) or "out". Only looks at the cookies' names."""
+    marks = ",".join("?" * len(SIGNED_IN))
+    sql = (f"SELECT name, '' FROM moz_cookies WHERE host LIKE '%youtube.com' AND name IN ({marks})" if firefox else
+           f"SELECT name, substr(encrypted_value, 1, 3) FROM cookies WHERE host_key LIKE '%youtube.com' AND name IN ({marks})")
+    with tempfile.TemporaryDirectory(prefix="bsgen_login_", ignore_cleanup_errors=True) as t:
+        try:
+            con = sqlite3.connect(shutil.copy(db, Path(t) / "c.sqlite"))
+        except OSError:
+            return "locked"  # Windows doesn't let anyone copy it while the browser is open
+        try:
+            got = con.execute(sql, tuple(SIGNED_IN)).fetchall()
+        except sqlite3.Error:
+            return "out"
+        finally:
+            con.close()
+    if not got:
+        return "out"
+    return "locked" if all(bytes(v) == b"v20" if isinstance(v, bytes) else False for _, v in got) else "ready"
+
+
+def logins():
+    """The browsers on this computer, those with a YouTube login first and the last used one before the others."""
+    from yt_dlp import cookies
+    out = []
+    for b in NAMES:
+        try:
+            if b == "firefox":
+                dbs = [(Path(p), str(Path(p).parent)) for p in cookies._firefox_cookie_dbs(list(cookies._firefox_browser_dirs()))]
+            elif b == "safari":
+                continue  # macOS asks before anyone may read it, so it is only used when picked by hand
+            else:
+                root = Path(cookies._get_chromium_based_browser_settings(b)["browser_dir"])
+                dbs = []
+                for at in ("Cookies", "Network/Cookies", "*/Cookies", "*/Network/Cookies"):
+                    for p in root.glob(at):
+                        folder = p.parent.parent if p.parent.name == "Network" else p.parent
+                        dbs.append((p, None if b == "opera" else str(folder)))
+            found = [dict(browser=b, profile=folder, state=_login_in(p, b == "firefox"), used=p.stat().st_mtime) for p, folder in dbs]
+        except (OSError, AttributeError, KeyError):
+            continue
+        if found:
+            out.append(max(found, key=lambda x: (x["state"] == "ready", x["state"] == "locked", x["used"])))
+    return sorted(out, key=lambda x: (x["state"] != "ready", x["state"] != "locked", -x["used"]))
+
+
+def no_login(found):
+    """Why there is no login to use, and what to do about it."""
+    names = [NAMES[x["browser"]] for x in found if x["state"] == "locked"]
+    if names:
+        return (f"{' and '.join(names)} can't be read by other programs on this computer. Sign in to YouTube in Firefox, close it once, "
+                "and try again. A cookies.txt file works too.")
+    return ("No browser on this computer is signed in to YouTube. Sign in with Firefox, close it once so that it saves the login, and try again. "
+            "A cookies.txt file works too.")
 
 
 def why_not(got, browser=None):
@@ -176,11 +238,22 @@ def download(text, folder, say=None, browser=None, cookies=None):
         return path, None
     if not re.search(SIGN_IN, got, re.I):
         raise YouTubeError("Couldn't get that video's audio, so add the audio file instead. " + why_not(got))
-    if not (browser or cookies):
+    routes = [{"cookiefile": str(cookies)}] if cookies else []
+    if browser and not cookies:
+        found = logins()
+        use = [x for x in found if x["state"] == "ready" and browser in ("auto", x["browser"])]
+        routes = [{"cookiesfrombrowser": (x["browser"], x["profile"])} for x in use]
+        if not routes and browser == "auto":
+            raise YouTubeError("YouTube wants a sign-in before it gives out this video. " + no_login(found))
+        routes = routes or [{"cookiesfrombrowser": (browser,)}]
+    if not routes:
         raise YouTubeError("YouTube wants a sign-in before it gives out this video. Set up the YouTube login and try again, "
                            "or add the audio file instead.")
     say("YouTube wants a sign-in, so trying again with your login")
-    path, got = _fetch(yt_dlp, url, folder, {"cookiefile": str(cookies)} if cookies else {"cookiesfrombrowser": (browser,)})
-    if path:
-        return path, None
-    raise YouTubeError("The YouTube login didn't work. " + why_not(got, None if cookies else browser))
+    for extra in routes:
+        used = None if cookies else extra["cookiesfrombrowser"][0]
+        say("using the cookies.txt file" if cookies else f"using the login from {NAMES[used]}")
+        path, got = _fetch(yt_dlp, url, folder, extra)
+        if path:
+            return path, None
+    raise YouTubeError("The YouTube login didn't work. " + why_not(got, used))

@@ -151,7 +151,7 @@ def parser():
                          "stars come from the song (bsgen/songstars.py)")
     ap.add_argument("--audio")
     ap.add_argument("--youtube", metavar="URL", help="a YouTube link to take the song from (instead of --audio)")
-    ap.add_argument("--cookies-from-browser", metavar="BROWSER", help="if YouTube wants a sign-in, use the login of this browser, such as firefox")
+    ap.add_argument("--cookies-from-browser", metavar="BROWSER", help="if YouTube wants a sign-in, use the login of this browser, such as firefox, or auto to find one")
     ap.add_argument("--cookies", metavar="FILE", help="the same with a cookies.txt file")
     ap.add_argument("--title", help="song title for artwork lookup (default: audio tags or filename)")
     ap.add_argument("--artist", help="song artist for artwork lookup (default: audio tags or filename)")

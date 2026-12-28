@@ -16,13 +16,21 @@ export default async function viewer(root, app, [name, want]) {
 
   // BeatLeader's replayer needs a replay to show a map, so the player model makes one the first time
   const watchBox = h('section', {class: 'watch'}); let W = {state: 'none'}, polling = 0;
-  const link = t => `${W.site}/?link=${encodeURIComponent(new URL(W.replay, location.href))}&mapLink=${encodeURIComponent(new URL(W.zip, location.href))}${t ? '&time=' + Math.round(t * 1000) : ''}`;
+  // through the app's own port the browser has nothing to ask; without it the site reads the files from here itself
+  const link = (t, direct) => {
+    const site = W.relay && !direct ? `http://${location.hostname}:${W.relay}` : W.site, file = p => W.relay && !direct ? `${site}/bsgen/${p.replace(/^api\/library\//, '')}` : new URL(p, location.href);
+    return `${site}/?link=${encodeURIComponent(file(W.replay))}&mapLink=${encodeURIComponent(file(W.zip))}${t ? '&time=' + Math.round(t * 1000) : ''}`;
+  };
   const drawWatch = () => {
     const say = {none: ['Watch it played', 'A model of how people play makes a replay first, then it opens in BeatLeader’s replayer.'], playing: ['Making the replay', `${Math.round((W.part || 0) * 100)}% done. You can keep reading.`],
-      failed: ['The replay didn’t work', W.error], ready: ['Ready to watch', 'Opens replayer.beatleader.com, which reads the map from this computer. If the browser asks to reach your local network, allow it.']}[W.state];
+      failed: ['The replay didn’t work', W.error], ready: ['Ready to watch', W.relay ? 'Opens BeatLeader’s replayer with this map.' : 'Opens replayer.beatleader.com, which reads the map from this computer. If the browser asks to reach your local network, allow it.']}[W.state];
     fill(watchBox, h('div', {class: 'grow'}, h('h2', null, say[0]), h('p', null, say[1])),
-      W.state === 'ready' ? h('div', {class: 'row'}, h('a', {class: 'button primary', href: link(), target: '_blank', rel: 'noopener'}, icon(I.play, 16), 'Watch on BeatLeader'), h('a', {class: 'button quiet', href: W.replay, download: '', title: 'Drop this and the zip onto the replayer if it can’t reach this computer'}, icon(I.down, 16), 'Replay file'))
-        : W.state === 'playing' ? h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})) : h('button', {class: 'primary', onclick: make}, icon(I.play, 16), W.state === 'failed' ? 'Try again' : 'Make a replay'));
+      W.state === 'ready' ? h('div', {class: 'row'}, h('a', {class: 'button primary', href: link(), target: '_blank', rel: 'noopener'}, icon(I.play, 16), 'Watch on BeatLeader'))
+        : W.state === 'playing' ? h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})) : h('button', {class: 'primary', onclick: make}, icon(I.play, 16), W.state === 'failed' ? 'Try again' : 'Make a replay'),
+      W.state === 'ready' && h('details', {class: 'byhandwatch'}, h('summary', null, 'If the map doesn’t load'), h('ol', null,
+        h('li', null, 'Save the ', h('a', {href: W.replay, download: ''}, 'replay file'), ' and the ', h('a', {href: W.zip, download: ''}, 'map zip'), '.'),
+        h('li', null, 'Open ', h('a', {href: W.site, target: '_blank', rel: 'noopener'}, W.site.replace(/^https?:\/\//, '')), ' and drop only the replay file on it.'),
+        h('li', null, 'It then says the map was not found. Drop the zip on it.')), W.relay && h('p', null, h('a', {href: link(0, true), target: '_blank', rel: 'noopener'}, 'Open it on their site directly'))));
     if (redrawProblems) redrawProblems();
   };
   let redrawProblems = null;

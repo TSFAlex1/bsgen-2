@@ -18,7 +18,8 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, paths, settings
+from . import __version__, paths, relay, settings
+from .data import catalog
 from .jobs import Job, Queue
 
 WEB = Path(__file__).with_name("web")
@@ -39,7 +40,8 @@ async def only_this_page(request: Request, call_next):
     if hosts and host not in hosts:
         return JSONResponse({"detail": "Unknown host."}, 403)
     origin = request.headers.get("origin")
-    share = origin == REPLAYER and SHARED.fullmatch(request.url.path)
+    path = request.scope["path"]  # request.url cuts names at a "#"
+    share = origin == REPLAYER and SHARED.fullmatch(path)
     allow = {"Access-Control-Allow-Origin": REPLAYER, "Vary": "Origin", "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges"}
     if share and request.method == "OPTIONS":
         return Response(status_code=204, headers=dict(allow, **{"Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Allow-Headers": "Range",
@@ -49,7 +51,7 @@ async def only_this_page(request: Request, call_next):
     r = await call_next(request)
     if share:
         r.headers.update(allow)
-    if not request.url.path.startswith("/api/library"):
+    if not path.startswith("/api/library"):
         r.headers["Cache-Control"] = "no-cache"
     return r
 
@@ -224,15 +226,22 @@ COOKIES = paths.HOME / "youtube_cookies.txt"
 def youtube_login():
     """Which login is used. The cookies themselves never leave the disk."""
     p = paths.HOME / "youtube.json"
-    use = json.loads(p.read_text()).get("use", "none") if p.exists() else "none"
-    return dict(use="none" if use == "file" and not COOKIES.exists() else use, file=COOKIES.exists())
+    use = json.loads(p.read_text()).get("use", "auto") if p.exists() else "auto"
+    return dict(use="auto" if use == "file" and not COOKIES.exists() else use, file=COOKIES.exists())
+
+
+@app.get("/api/youtube/browsers")
+def youtube_browsers():
+    """The browsers on this computer and whether they are signed in to YouTube."""
+    from bsgen.youtube import NAMES, logins
+    return [dict(id=x["browser"], name=NAMES[x["browser"]], state=x["state"]) for x in logins()]
 
 
 @app.post("/api/youtube")
 async def set_youtube_login(request: Request):
     from bsgen.youtube import BROWSERS
     use = (await request.json()).get("use")
-    if use not in ("none", *BROWSERS):
+    if use not in ("none", "auto", *BROWSERS):
         raise HTTPException(400, "That browser isn't supported.")
     COOKIES.unlink(missing_ok=True)
     (paths.HOME / "youtube.json").write_text(json.dumps(dict(use=use)))
@@ -459,19 +468,19 @@ def play_level(name, difficulty, w):
         w.update(state="failed", error=explain(e))
 
 
-def watch_view(name, difficulty):
+def watch_view(name, difficulty, agent="Mozilla/5.0"):
     from urllib.parse import quote
     p, w = replay_of(name, difficulty), watching.get((name, difficulty), {})
     if p:
         at = f"api/library/{quote(name, safe='')}"
-        return dict(state="ready", site=REPLAYER, replay=f"{at}/replay/{quote(p.name, safe='')}", zip=f"{at}/zip", about=w.get("about"))
+        return dict(state="ready", site=REPLAYER, relay=relay.ready(REPLAYER, agent), replay=f"{at}/replay/{quote(p.name, safe='')}", zip=f"{at}/zip", about=w.get("about"))
     return dict(state=w.get("state", "none"), part=w.get("part", 0), error=w.get("error"))
 
 
 @app.get("/api/library/{name}/watch/{difficulty}")
-def watch(name: str, difficulty: str):
+def watch(name: str, difficulty: str, request: Request):
     in_library(name)
-    return watch_view(name, difficulty)
+    return watch_view(name, difficulty, request.headers.get("user-agent", "Mozilla/5.0"))
 
 
 @app.post("/api/library/{name}/watch/{difficulty}")
@@ -547,8 +556,8 @@ async def choose_models(request: Request):
 # training
 
 STEPS = [
-    dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads well-rated maps from BeatSaver and reads them. The songs' zips are deleted once read.",
-         options=[dict(key="maps", label="Maps", default=1500, min=20, max=8000)]),
+    dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads well-rated maps from BeatSaver and reads them. The songs' zips are deleted once read. No account or token is needed.",
+         options=[dict(key="maps", label="Maps", default=1500, min=20, max=8000)], filters=catalog.FILTERS),
     dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Continues from the best rhythm model you have.",
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=1440), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
     dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it.",
@@ -591,6 +600,28 @@ def train_state():
                 code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"))
 
 
+@app.post("/api/train-count")
+async def train_count(request: Request):
+    """How many maps the filters leave, once the list of all maps is here."""
+    f = catalog.check(await request.json())
+    if not (paths.DATA / "maps.parquet").exists():
+        return dict(maps=None)
+    from starlette.concurrency import run_in_threadpool
+    return dict(maps=await run_in_threadpool(catalog.count, paths.DATA, f))
+
+
+@app.post("/api/train-clear")
+def train_clear():
+    """Forgets the downloaded maps, so a set with other filters can start from nothing. Trained models stay."""
+    if train_running():
+        raise HTTPException(409, "Stop the training first.")
+    for d in ("songs", "fakes"):
+        shutil.rmtree(paths.DATA / d, ignore_errors=True)
+    for f in ("index.jsonl", "skipped.jsonl"):
+        (paths.DATA / f).unlink(missing_ok=True)
+    return dict(ok=True)
+
+
 @app.post("/api/train/{step}")
 async def train_start(step: str, request: Request):
     s = next((x for x in STEPS if x["id"] == step), None)
@@ -605,6 +636,8 @@ async def train_start(step: str, request: Request):
     for o in s["options"]:
         v = min(max(int(given.get(o["key"], o["default"])), o["min"]), o["max"])
         cmd += [f"--{o['key']}", str(v)]
+    if s.get("filters"):
+        cmd += ["--filters", json.dumps(catalog.check(given.get("filters") or {}))]
     if step in ("rhythm", "map") and given.get("resume"):
         cmd.append("--resume")
     queue.forget_models()
@@ -657,6 +690,7 @@ def main():
     ensure_ffmpeg()
     if a.host not in ("127.0.0.1", "localhost"):
         hosts.clear()
+    relay.start(relay.make(REPLAYER, hosts, in_library, readable), a.host, a.port)
     if not a.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")

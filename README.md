@@ -21,15 +21,15 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 - **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
   50 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
-- **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". Open "YouTube login" under the link box and pick the browser
-  you're signed in with. Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only
-  used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
+- **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
+  browser on this computer that's signed in to YouTube and uses that login; "YouTube login" under the link box shows what it found and turns it off.
+  Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
   used for downloads, so a spare one is safer. On the command line: `--cookies-from-browser firefox` or `--cookies FILE`.
 - **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
 - **Watching a map**: maps open in [BeatLeader's replayer](https://replayer.beatleader.com/). A model of how people play makes the replay it needs.
-  Your browser may ask whether that site can reach your local network, because it reads the map from your computer. If your browser won't
-  allow it, download the replay and the zip and drop both onto the replayer.
+  The app opens the replayer through its own port (7861), so the browser doesn't have to let a website read files from your computer. If it
+  still won't load, drop the replay file on the site first and the zip after it says the map was not found.
 - **Library, Models, Train, System**: finished maps, which model does what, training with live curves, and what your computer can do.
 
 ## Ranked rules
@@ -79,6 +79,13 @@ python launch.py train fakes --songs 400
 
 ```bash
 python launch.py train critic --epochs 30
+```
+
+To choose what kind of maps it learns from, use the filters on the Train page or `--filters`, for example tech maps ranked on BeatLeader with a
+difficulty between 7 and 12 stars. Maps you already have stay in the set, so remove them on the Train page first if you want one kind only.
+
+```bash
+python launch.py train data --maps 300 --filters "{\"styles\": [\"tech\"], \"ranked\": \"beatleader\", \"stars\": [7, 12]}"
 ```
 
 The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model gains the most from a night

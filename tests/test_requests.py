@@ -1,0 +1,182 @@
+"""Opening maps in BeatLeader's replayer through the app, finding a YouTube login, and choosing which maps to download."""
+import json
+import sqlite3
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bsgen import youtube
+from bsgen2 import paths, relay, server
+from bsgen2.data import catalog, prepare
+
+paths.ensure()
+web = TestClient(server.app)
+
+
+def test_replayer_and_map_come_from_one_place(monkeypatch):
+    asked = []
+    monkeypatch.setattr(relay, "fetch", lambda site, path, agent, timeout=30: asked.append((site, path)) or (200, b"<a-scene>", {"content-type": "text/html"}))
+    r = TestClient(relay.make("https://replayer.example", server.hosts, server.in_library, server.readable))
+    (paths.LIBRARY / "Song #1 100%.zip").write_bytes(b"zip")
+    (paths.LIBRARY / "Song #1 100% Expert.bsor").write_bytes(b"bsor")
+    try:
+        assert r.get("/bsgen/Song%20%231%20100%25/zip").content == b"zip"
+        assert r.get("/bsgen/Song%20%231%20100%25/replay/Song%20%231%20100%25%20Expert.bsor").content == b"bsor"
+        assert not asked
+        assert r.get("/?link=secret").text == "<a-scene>" and r.get("/build/a b.js").status_code == 200
+        assert asked == [("https://replayer.example", "/"), ("https://replayer.example", "/build/a%20b.js")]  # never what is being watched
+        assert r.get("/bsgen/nope/zip").status_code == 404 and r.get("/bsgen/x/replay/models.json").status_code == 404
+        assert r.get("/", headers={"host": "evil.example"}).status_code == 403
+        assert r.post("/").status_code == 405
+        w = web.get("/api/library/Song%20%231%20100%25/zip", headers={"origin": server.REPLAYER})
+        assert w.headers["access-control-allow-origin"] == server.REPLAYER
+    finally:
+        for p in paths.LIBRARY.glob("Song #1*"):
+            p.unlink()
+
+
+def test_the_site_itself_is_used_when_the_app_cannot_reach_it(monkeypatch):
+    def down(*a, **k):
+        raise OSError
+    monkeypatch.setattr(relay, "state", dict(port=7861, at=0.0, ok=False))
+    monkeypatch.setattr(relay, "fetch", down)
+    assert relay.ready("https://replayer.example", "x") is None
+    relay.state["at"] = 0.0
+    monkeypatch.setattr(relay, "fetch", lambda *a, **k: (200, b"<a-scene>", {}))
+    assert relay.ready("https://replayer.example", "x") == 7861
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.setattr("sys.platform", "linux")
+    return tmp_path
+
+
+def firefox(home, name, cookies):
+    p = home / ".mozilla/firefox" / name
+    p.mkdir(parents=True)
+    db = sqlite3.connect(p / "cookies.sqlite")
+    db.execute("CREATE TABLE moz_cookies (host, name, value, path, expiry, isSecure, originAttributes)")
+    db.executemany("INSERT INTO moz_cookies VALUES ('.youtube.com',?,'v','/',?,1,'')", [(c, int(time.time()) + 999) for c in cookies])
+    db.commit(), db.close()
+    return p
+
+
+def chrome(home, start):
+    p = home / ".config/google-chrome/Default/Network"
+    p.mkdir(parents=True)
+    db = sqlite3.connect(p / "Cookies")
+    db.execute("CREATE TABLE cookies (host_key, name, value, encrypted_value)")
+    db.execute("INSERT INTO cookies VALUES ('.youtube.com','SAPISID','',?)", (start,))
+    db.commit(), db.close()
+
+
+def test_auto_finds_the_signed_in_browser_and_profile(home, monkeypatch, tmp_path):
+    assert youtube.logins() == []
+    chrome(home, b"v20abc")
+    signed = firefox(home, "a.signed", ["SAPISID"])
+    firefox(home, "b.newer", ["PREF"])
+    assert [(x["browser"], x["state"], x["profile"]) for x in youtube.logins()] == [("firefox", "ready", str(signed)), ("chrome", "locked", str(home / ".config/google-chrome/Default"))]
+    seen = []
+    monkeypatch.setattr(youtube, "_fetch", lambda y, u, f, x: seen.append(x) or ((f / "a.ogg", {}) if x else (None, "Sign in to confirm you're not a bot")))
+    youtube.download("https://youtu.be/_BCb3xgT1cE", tmp_path / "out", browser="auto")
+    assert seen == [{}, {"cookiesfrombrowser": ("firefox", str(signed))}]
+    assert [(b["id"], b["state"]) for b in web.get("/api/youtube/browsers").json()] == [("firefox", "ready"), ("chrome", "locked")]
+
+
+def test_auto_explains_a_locked_browser(home, monkeypatch, tmp_path):
+    chrome(home, b"v20abc")
+    monkeypatch.setattr(youtube, "_fetch", lambda *a: (None, "Sign in to confirm you're not a bot"))
+    with pytest.raises(youtube.YouTubeError, match="wants a sign-in.*Chrome can't be read.*Firefox"):
+        youtube.download("https://youtu.be/_BCb3xgT1cE", tmp_path / "out", browser="auto")
+
+
+@pytest.fixture
+def snapshot(tmp_path):
+    import pandas as pd
+    base = dict(hash="h", song_author="A", level_author="M", uploader_name="Mapper", uploaded="2023-05-01T00:00:00Z", duration_s=180, bpm=170.0, automapper=False, declared_ai=None,
+                scoresaber_ranked=False, beatleader_ranked=False, upvotes=300, downvotes=3, tags=["tech", "metal"], has_noodle=False, has_mapping_extensions=False, has_vivify=False)
+    odd = [dict(), dict(tags=["speed"]), dict(tags=None, bpm=90.0), dict(beatleader_ranked=True, upvotes=5, downvotes=5), dict(uploader_name="Other"), dict(duration_s=30), dict(upvotes=20),
+           dict(automapper=True), dict(tags=["ai", "tech"]), dict(uploaded="2026-12-01T00:00:00Z"), dict(uploaded="2019-01-01T00:00:00Z"), dict(declared_ai="Uploader")]
+    pd.DataFrame([dict(base, id=str(i), song_name=f"song number {i}", **o) for i, o in enumerate(odd)]).to_parquet(tmp_path / "maps.parquet")
+    return tmp_path
+
+
+@pytest.mark.parametrize("filters, want", [
+    ({}, "01234"), ({"styles": ["tech"]}, "034"), ({"styles": ["speed"], "genres": ["metal"]}, ""), ({"genres": ["metal"]}, "034"), ({"bpm": [60, 120]}, "2"), ({"ranked": "beatleader"}, "3"),
+    ({"ranked": "scoresaber"}, ""), ({"ranked": "unranked"}, "0124"), ({"mappers": "other, nobody"}, "4"), ({"minutes": [0.5, 1]}, "5"), ({"votes": 0}, "012346"), ({"years": [2018, 2019]}, "Q")])
+def test_filters_choose_maps(snapshot, filters, want):
+    want = {"10"} if want == "Q" else set(want)
+    if filters.get("votes") == 0:
+        filters = dict(filters, likes=70)
+    assert {r["id"] for r in catalog.train_rows(snapshot, 100, filters=filters)} == want
+    assert catalog.count(snapshot, catalog.check(filters)) == len(want)
+
+
+def test_filters_survive_nonsense():
+    f = catalog.check({"stars": [99, "3"], "bpm": None, "styles": "tech", "ranked": "x", "likes": 900, "mappers": 5})
+    assert f["stars"] == [3.0, 16.0] and f["bpm"] == [0, 400] and f["styles"] == [] and f["ranked"] == "any" and f["likes"] == 100 and f["mappers"] == "5"
+
+
+def test_maps_outside_the_stars_are_tried_again_when_the_stars_change(tmp_path):
+    p = tmp_path / "skipped.jsonl"
+    p.write_text("\n".join(json.dumps(x) for x in [dict(id="bad", why="song offset"), dict(id="easy", why="stars", stars=[2.0, 4.0])]))
+    assert prepare.skipped(p, [7, 16]) == {"bad", "easy"}
+    assert prepare.skipped(p, [3, 5]) == {"bad"} and prepare.skipped(p, None) == {"bad"}
+
+
+def test_the_download_gets_the_filters(monkeypatch, tmp_path):
+    ran = []
+
+    class Done:
+        def __init__(self, cmd, **k): ran.append(cmd)
+        def poll(self): return 0
+    monkeypatch.setattr(server.subprocess, "Popen", Done)
+    monkeypatch.setitem(server.train, "proc", None)
+    r = web.post("/api/train/data", json={"maps": 50, "filters": {"styles": ["speed", "nope"], "stars": [8, 12]}})
+    assert r.status_code == 200
+    got = json.loads(ran[0][ran[0].index("--filters") + 1])
+    assert got["styles"] == ["speed"] and got["stars"] == [8, 12] and "--maps" in ran[0]
+    monkeypatch.setitem(server.train, "proc", None)
+
+
+class Now:
+    """Runs the work at once, in this process."""
+    def __init__(self, *a): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+
+    def submit(self, fn, arg):
+        from concurrent.futures import Future
+        f = Future()
+        f.set_result(fn(arg))
+        return f
+
+
+def test_downloading_goes_on_until_enough_maps_fit(monkeypatch, tmp_path):
+    rows = [dict(id=str(i), hash="h", song=f"s{i}", author="", split="train") for i in range(30)]
+    got = []
+
+    def work(a):
+        r, out, stars = a
+        got.append(r["id"])
+        s = 9.0 if int(r["id"]) % 3 == 0 else 4.0
+        return (r["id"], dict(r, diffs=[dict(stars=s)]), None) if not stars or stars[0] <= s <= stars[1] else (r["id"], None, [s])
+    from bsgen import hub
+    monkeypatch.setattr(hub, "labeler_model", lambda: None)
+    monkeypatch.setattr(catalog, "test_rows", lambda n: [])
+    monkeypatch.setattr(catalog, "train_rows", lambda *a: rows)
+    monkeypatch.setattr(catalog, "near_stars", lambda r, s: [x for x in r if x["id"] != "1"])
+    monkeypatch.setattr(prepare, "ProcessPoolExecutor", Now)
+    monkeypatch.setattr(prepare, "_work", work)
+    said = []
+    hard = {"stars": [8, 16]}
+    assert len(prepare.prepare(4, tmp_path, 1, log=said.append, filters=hard)) == 4 and "1" not in got
+    got.clear()
+    assert len(prepare.prepare(4, tmp_path, 1, log=said.append, filters=hard)) == 4 and got == []  # nothing left to do
+    assert len(prepare.prepare(6, tmp_path, 1, log=said.append)) == 6 and len(got) == 2  # now any stars will do
+    prepare.prepare(99, tmp_path, 1, log=said.append, filters=hard)
+    assert "Loosen them" in said[-1]

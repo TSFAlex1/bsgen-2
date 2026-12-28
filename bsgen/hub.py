@@ -18,8 +18,11 @@ def fetch(*names):
     folder = os.environ.get("BSGEN_MODELS")
     if folder:
         return [Path(folder) / n for n in names]
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+    import logging
     from huggingface_hub import hf_hub_download
-    return [Path(hf_hub_download(REPO, n, revision=REVISION)) for n in names]
+    logging.getLogger("huggingface_hub").setLevel(logging.ERROR)  # it suggests a token, which these public files don't need
+    return [Path(hf_hub_download(REPO, n, revision=REVISION, token=False)) for n in names]
 
 
 def choice(kind):
