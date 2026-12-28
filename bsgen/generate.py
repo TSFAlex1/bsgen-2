@@ -72,7 +72,9 @@ LIFT_CAP = 0.8
 HITS_MIN, HITS_MAX = 0.5, 2.5
 HITS_UP = 0.45
 RHYTHM_AT_WANTED = False
-CANDIDATES, CANDIDATES_CPU = 6, 2
+CANDIDATES, CANDIDATES_CPU = 6, 2  # with the critic
+TESTED, TESTED_CPU = 4, 2  # with the playtester alone
+RESETS = dict(normal=0.0, few=4.0, never=40.0)  # how hard a hand's empty way back is held off
 
 
 def pick_levels(stars, made, cost=None):
@@ -168,8 +170,9 @@ def parser():
     ap.add_argument("--temp", type=float, default=None, help="default: by the stars (sample.MAP_TEMP)")
     ap.add_argument("--top-p", type=float, default=None, help="default: by the stars (sample.MAP_TOP_P)")
     ap.add_argument("--candidates", type=int, default=None,
-                    help="windows drawn for every 32 beats; the critic keeps the one that reads most like a person mapped it "
-                         f"(default: 1, or with --critic {CANDIDATES} on a GPU and {CANDIDATES_CPU} without one)")
+                    help=f"windows drawn for every 32 beats, of which the playtester keeps the best to play (default: {TESTED} on a GPU and {TESTED_CPU} without one)")
+    ap.add_argument("--playtest", type=float, default=1.0, help="how much resets, twisted wrists, tangles and moves people don't map count against a window (0: off, as in bsgen 1.5.3)")
+    ap.add_argument("--resets", choices=list(RESETS), default="few", help="how freely the model may have a hand swing back without a note")
     ap.add_argument("--critic", type=float, default=0.0, help="how much the critic's word counts between those windows (0: off, as in bsgen 1.5.3; "
                     "on whole unseen songs it made maps no better)")
     ap.add_argument("--ranked", choices=["scoresaber", "beatleader"], help="follow this site's ranking criteria as far as a program can (bsgen2/ranked.py)")
@@ -309,7 +312,8 @@ def octave_want(args):
 
 def make_map(args, model=None, log=print, progress=None, player=None, lighter=None):
     if args.candidates is None:
-        args.candidates = 1 if not args.critic else CANDIDATES if str(args.device).startswith("cuda") else CANDIDATES_CPU
+        gpu = str(args.device).startswith("cuda")
+        args.candidates = (CANDIDATES if gpu else CANDIDATES_CPU) if args.critic else (TESTED if gpu else TESTED_CPU) if args.playtest else 1
     if args.seed is None:
         args.seed = int(np.random.default_rng().integers(1_000_000))
     log(f"seed {args.seed}")
@@ -529,17 +533,21 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             patterns = pattern.make_plan(pattern_plan, times, grid_times, 0.0, star, logmel, fps, song_summary,
                                          lift=(ask - star) * PLAN_LIFT + (0.0 if pattern_plan.get("style") else style_lift),
                                          rng=np.random.default_rng(args.seed), styles=styles)
-        hooks = []
-        judge = None
+        hooks = [sample.reset_hook(RESETS[args.resets])] if RESETS[args.resets] else []
+        judge = tester = None
         if critic_model is not None:
             from bsgen2 import critic
             judge = critic.Judge(critic_model, logmel, fps, grid_times, 0.0, n_beats, star, args.device, args.critic)
+        if args.playtest and args.candidates > 1:
+            from bsgen2 import playtest
+            tester = playtest.Picker(grid_times, 0.0, speed, star, args.playtest)
+        asked = [x for x in (judge, tester) if x]
         with torch.cuda.stream(stream) if stream else contextlib.nullcontext():
             temp, top_p = sample.map_sampling(made_at)
             temp, top_p = temp if args.temp is None else args.temp, top_p if args.top_p is None else args.top_p
             ev, b = sample.generate(model, logmel, fps, grid_times, 0.0, n_beats, made_at, args.cfg, temp,
                                     top_p, dev=args.device, log=say if args.verbose else None,
-                                    candidates=args.candidates, judge=judge, controls=controls, styles=styles,
+                                    candidates=args.candidates, judge=(lambda *a: sum(x(*a) for x in asked)) if asked else None, controls=controls, styles=styles,
                                     max_loop=args.max_loop, dry=args.dry, xtc=args.xtc, min_p=args.min_p,
                                     turn=args.turn, hold=args.hold, times=times, pattern=patterns, arc_boost=args.arc_boost, arc_rate=args.arc_rate, walls=args.walls, music_fit=args.music_fit, off_grid=args.off_grid, repeat=args.repeat, copy_notes=args.copy,
                                     use_plan=not args.no_plan, hooks=hooks, gen=gen, rng=rng, floor=sample.xtc_floor(star), top=sample.top_bias(star), fast=star,

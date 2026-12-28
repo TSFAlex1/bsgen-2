@@ -1,45 +1,67 @@
-"""BeatLeader's replayer, opened through this app.
+"""The map preview: BeatLeader's replayer (https://replayer.beatleader.com), run from this computer.
 
-A website may only read files from your computer if the browser allows it, and many browsers refuse. So a second small
-server passes the replayer's own pages on and adds the map and the replay next to them. To the browser it is all one
-site. It has its own port, which keeps the replayer's code away from the app's controls.
+web_replayer/ is that site, built from https://github.com/BeatLeader/BeatLeader-Replayer (GPL-3.0-or-later). Running it here means it
+can read your maps without asking the browser, and a map that isn't on BeatSaver opens like any other. It has its own port, which keeps
+its code away from the app's controls. The game's stages are not part of it: like the site, it loads each one from BeatLeader the first
+time it is needed, and they are kept in workspace/stages. That is all it is allowed to load from anywhere else.
 """
+import mimetypes
+import os
 import re
 import socket
 import threading
-import time
-import urllib.error
-import urllib.parse
 import urllib.request
+import uuid
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 
-PASS = ("content-type", "cache-control", "etag", "last-modified")
-state = dict(port=None, at=0.0, ok=False)
+from . import paths
+
+for kind, ends in (("text/javascript", ".js"), ("application/wasm", ".wasm"), ("text/css", ".css")):
+    mimetypes.add_type(kind, ends)  # Windows takes these from its registry, where other programs change them
+
+HERE = Path(__file__).with_name("web_replayer")
+STAGES = "https://cdn.envs.beatleader.com/"
+NAME = re.compile(r"[\w-]+\.[0-9a-f]{12}\.(bsenv|bsobj|bssfx)\.gz")
+LOCAL = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; "
+         "worker-src 'self' blob:; connect-src 'self' blob: data:; frame-ancestors 'self' http://{0}:*")
+state = dict(port=None, cut_off=False)  # cut_off: BeatLeader could not be reached the last time it was asked
+loading = {}
 
 
-def fetch(site, path, agent, timeout=30):
-    """(status, body, headers) of one of the replayer's files. Nothing about the user goes along but the browser's name."""
-    q = urllib.request.Request(site + path, headers={"User-Agent": agent, "Accept": "*/*"})
-    try:
-        with urllib.request.urlopen(q, timeout=timeout) as r:
-            return r.status, r.read(), {k: v for k, v in r.headers.items() if k.lower() in PASS}
-    except urllib.error.HTTPError as e:
-        return e.code, b"", {}
+def stage(name):
+    """One of the game's stages, sounds or note shapes; the names hold a hash, so a file never changes."""
+    p = paths.HOME / "stages" / name
+    with loading.setdefault(name, threading.Lock()):
+        if not p.exists():
+            q = urllib.request.Request(STAGES + name, headers={"User-Agent": "BeatSaber-Rust-Replays web proxy"})
+            with urllib.request.urlopen(q, timeout=60) as r:
+                body = r.read()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(uuid.uuid4().hex)
+            tmp.write_bytes(body)
+            os.replace(tmp, p)
+    return p
 
 
-def make(site, hosts, find, readable):
+def make(hosts, find, readable):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
     async def only_here(request: Request, call_next):
         host = re.sub(r":\d+$", "", request.headers.get("host", ""))
-        if hosts and host not in hosts:
+        if hosts and host not in hosts or not re.fullmatch(r"[\w.:\[\]-]+", host):
             return JSONResponse({"detail": "Unknown host."}, 403)
-        return await call_next(request)
+        r = await call_next(request)
+        r.headers["Content-Security-Policy"] = LOCAL.format(host)
+        r.headers["Referrer-Policy"] = "no-referrer"
+        r.headers.setdefault("Cache-Control", "no-cache")
+        return r
 
-    @app.get("/bsgen/{name}/zip")
+    @app.get("/bsgen/{name}/map.zip")
     def map_zip(name: str):
         p = find(name, ".zip")
         fixed = readable(p)
@@ -51,14 +73,27 @@ def make(site, hosts, find, readable):
             raise HTTPException(404)
         return FileResponse(find(file[:-5], ".bsor"), media_type="application/octet-stream")
 
-    @app.get("/{path:path}")
-    def page(path: str, request: Request):
-        at = urllib.parse.quote("/" + path.lstrip("/"), safe="/%:@!$&'()*+,;=~")
+    @app.get("/data/{name}")
+    def data(name: str):
+        if not NAME.fullmatch(name):
+            raise HTTPException(404)
         try:
-            code, body, headers = fetch(site, at, request.headers.get("user-agent", "Mozilla/5.0"))
+            p = stage(name)
         except OSError:
-            raise HTTPException(502, "BeatLeader's replayer can't be reached.") from None
-        return Response(body, code, headers)
+            state["cut_off"] = True
+            raise HTTPException(502, "BeatLeader can't be reached.") from None
+        state["cut_off"] = False
+        return FileResponse(p, media_type="application/octet-stream", headers={"Cache-Control": "max-age=31536000, immutable"})
+
+    @app.get("/editor")
+    def editor():
+        return HTMLResponse("<body style='font:16px system-ui;background:#0b0c10;color:#eee;display:grid;place-content:center;height:100vh;margin:0;text-align:center'>"
+                            "<p>The map editor isn't part of this copy. It is on <a style='color:#fff' target='_blank' rel='noopener' "
+                            "href='https://replayer.beatleader.com/editor'>replayer.beatleader.com</a>, where you can drop the map's zip.</p>"
+                            "<a style='color:#fff' href='javascript:history.back()'>Back to the preview</a>")
+
+    if HERE.exists():
+        app.mount("/", StaticFiles(directory=HERE, html=True), name="replayer")
     return app
 
 
@@ -78,17 +113,3 @@ def start(app, host, near):
     threading.Thread(target=server.run, daemon=True, name="replayer").start()
     state["port"] = port
     return port
-
-
-def ready(site, agent):
-    """The port to open, or None if the replayer doesn't answer this app, in which case the browser goes there itself."""
-    if state["port"] is None:
-        return None
-    if time.time() - state["at"] > (300 if state["ok"] else 20):
-        try:
-            code, body, _ = fetch(site, "/", agent, 8)
-            state["ok"] = code == 200 and b"<a-scene" in body
-        except OSError:
-            state["ok"] = False
-        state["at"] = time.time()
-    return state["port"] if state["ok"] else None

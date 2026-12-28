@@ -173,8 +173,10 @@ def hitbox_inline(notes, njs):
     return n_flag
 
 
-def wrist(notes, bombs, sw):
+def wrist(notes, bombs, sw, at=None):
+    """(errors, warnings); `at` also collects their times."""
     err = warn = 0
+    seen = at.append if at is not None else lambda t: None
     for h in (0, 1):
         state, rot = None, 0.0
         lo, hi = WRIST[h]
@@ -201,10 +203,12 @@ def wrist(notes, bombs, sw):
             turn = abs(rot - need)
             if turn > 180 or need < lo + WRIST_ERR or need > hi - WRIST_ERR:
                 err += 1
+                seen(float(t0))
                 state, rot = st, FACE_ROT[h][st][d]
                 continue
             if need < lo + WRIST_WARN or need > hi - WRIST_WARN or turn > WRIST_TURN:
                 warn += 1
+                seen(float(t0))
             state, rot = face, need
     return err, warn
 

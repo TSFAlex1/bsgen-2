@@ -1,0 +1,1 @@
+import{S as e,_ as t,d as n,g as r}from"../chunks/DZD-hSu1.js";function i(i,a){var o=t(),s=e(o);n(s,()=>a.children),r(i,o)}export{i as component};

@@ -20,7 +20,8 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, paths, relay, settings
 from .data import catalog
-from .jobs import Job, Queue
+from . import models as kept
+from .jobs import CARD, Job, Queue, explain
 
 WEB = Path(__file__).with_name("web")
 AUDIO = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus", ".wma", ".aiff"}
@@ -29,8 +30,6 @@ app = FastAPI(title="BSGen 2", docs_url=None, redoc_url=None)
 queue = Queue()
 songs, reports, train = {}, {}, {}
 hosts = {"127.0.0.1", "localhost", "[::1]", "testserver"}
-REPLAYER = os.environ.get("BSGEN2_REPLAYER", "https://replayer.beatleader.com")  # the only other site that may read maps and replays
-SHARED = re.compile(r"/api/library/[^/]+/(zip|replay/[^/]+\.bsor)")
 
 
 @app.middleware("http")
@@ -41,16 +40,9 @@ async def only_this_page(request: Request, call_next):
         return JSONResponse({"detail": "Unknown host."}, 403)
     origin = request.headers.get("origin")
     path = request.scope["path"]  # request.url cuts names at a "#"
-    share = origin == REPLAYER and SHARED.fullmatch(path)
-    allow = {"Access-Control-Allow-Origin": REPLAYER, "Vary": "Origin", "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges"}
-    if share and request.method == "OPTIONS":
-        return Response(status_code=204, headers=dict(allow, **{"Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Allow-Headers": "Range",
-                                                                "Access-Control-Allow-Private-Network": "true", "Access-Control-Allow-Local-Network": "true", "Access-Control-Max-Age": "600"}))
     if request.method not in ("GET", "HEAD") and origin and re.sub(r"^https?://", "", origin) != request.headers.get("host"):
         return JSONResponse({"detail": "Requests from other sites aren't allowed."}, 403)
     r = await call_next(request)
-    if share:
-        r.headers.update(allow)
     if not path.startswith("/api/library"):
         r.headers["Cache-Control"] = "no-cache"
     return r
@@ -187,7 +179,6 @@ def listen(s):
         s.update(bpm=round(float(secs[0][1]), 2), tempos=[dict(at=round(float(a), 1), bpm=round(float(b), 2)) for a, b, _ in secs],
                  first_beat=round(1000 * float(secs[0][2])), state="ready")
     except Exception as e:
-        from .jobs import explain
         msg = "That file couldn't be read as audio." if isinstance(e, subprocess.CalledProcessError) else explain(e)
         # the map can still be made if only the extras failed
         s.update(state="partly" if "wave" in s else "failed", error=msg)
@@ -292,8 +283,6 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         raise HTTPException(400, "No CUDA graphics card was found. Set “Run on” to Auto or Processor, or see the System page.")
     if train_running():
         raise HTTPException(409, "Training is using the graphics card. Stop it or wait for it to finish.")
-    if playing.locked():
-        raise HTTPException(409, "A replay is being made. Wait for it to finish first.")
     job = queue.add(Job(a, r.get("settings", {}).get("title") or title, dict(levels=len(a.stars), names=a.difficulty, stars=a.stars, request=r)))
     return job.view()
 
@@ -424,10 +413,8 @@ def readable(path):
 
 
 @app.get("/api/library/{name}/zip")
-def map_zip(name: str, request: Request):
+def map_zip(name: str):
     p = in_library(name)
-    if request.headers.get("origin") == REPLAYER and (fixed := readable(p)):
-        return Response(fixed, media_type="application/zip")
     return FileResponse(p, filename=p.name)
 
 
@@ -439,7 +426,7 @@ def map_replay(name: str, file: str):
     return FileResponse(in_library(file[:-5], ".bsor"), filename=file)
 
 
-# replays, watched on BeatLeader's site
+# replays, for the preview on the map page
 
 watching, playing = {}, threading.Lock()
 
@@ -449,11 +436,14 @@ def replay_of(name, difficulty):
 
 
 def play_level(name, difficulty, w):
+    mine = False
     try:
         from bsgen import botplay, hub
-        dev = "cuda" if __import__("torch").cuda.is_available() else "cpu"
         zip_path = in_library(name)
         with playing:
+            # while a map is made or a model trains, the card's memory is spoken for
+            mine = __import__("torch").cuda.is_available() and not train_running() and CARD.acquire(blocking=False)
+            dev = "cuda" if mine else "cpu"
             def tick(done, total):
                 w["part"] = round(done / max(total, 1), 3)
             model = botplay.load_player(hub.player_model(), dev)
@@ -464,23 +454,25 @@ def play_level(name, difficulty, w):
             tmp.replace(out)
         w["state"] = "ready"
     except Exception as e:
-        from .jobs import explain
         w.update(state="failed", error=explain(e))
+    finally:
+        if mine:
+            CARD.release()
 
 
-def watch_view(name, difficulty, agent="Mozilla/5.0"):
+def watch_view(name, difficulty):
     from urllib.parse import quote
     p, w = replay_of(name, difficulty), watching.get((name, difficulty), {})
+    port = relay.state["port"] if relay.HERE.exists() else None
     if p:
-        at = f"api/library/{quote(name, safe='')}"
-        return dict(state="ready", site=REPLAYER, relay=relay.ready(REPLAYER, agent), replay=f"{at}/replay/{quote(p.name, safe='')}", zip=f"{at}/zip", about=w.get("about"))
-    return dict(state=w.get("state", "none"), part=w.get("part", 0), error=w.get("error"))
+        return dict(state="ready", relay=port, cut_off=relay.state["cut_off"], replay=f"api/library/{quote(name, safe='')}/replay/{quote(p.name, safe='')}")
+    return dict(state=w.get("state", "none"), relay=port, cut_off=relay.state["cut_off"], part=w.get("part", 0), error=w.get("error"))
 
 
 @app.get("/api/library/{name}/watch/{difficulty}")
-def watch(name: str, difficulty: str, request: Request):
+def watch(name: str, difficulty: str):
     in_library(name)
-    return watch_view(name, difficulty, request.headers.get("user-agent", "Mozilla/5.0"))
+    return watch_view(name, difficulty)
 
 
 @app.post("/api/library/{name}/watch/{difficulty}")
@@ -491,8 +483,6 @@ def start_watch(name: str, difficulty: str):
     now = watch_view(name, difficulty)
     if now["state"] in ("ready", "playing"):
         return now
-    if queue.busy() or train_running():
-        raise HTTPException(409, "Wait for the map or training that is running to finish, then make the replay.")
     w = watching[name, difficulty] = dict(state="playing", part=0)
     threading.Thread(target=play_level, args=(name, difficulty, w), daemon=True).start()
     return watch_view(name, difficulty)
@@ -536,13 +526,22 @@ def models():
             if n == "trained" and kind in hub.CHECKED:
                 opt["note"] = CHECKS[(hub.checked(kind) or {}).get("verdict")]
             opts.append(opt)
+        for c in kept.saved(kind):
+            say = CHECKS[(c.get("check") or {}).get("verdict")] if kind in hub.CHECKED else None
+            if c.get("claim") and not c.get("check"):
+                say += ". Its maker's check said " + {"better": "better", "same": "about the same", "worse": "worse", "unsure": "not enough songs"}[c["claim"]]
+            opts.append(dict(value=f"saved:{c['id']}", label=c["name"], size=c["size"], note=say, saved=c["id"], when=c["saved"]))
         opts.append(dict(value="base", label="None" if kind == "critic" else "bsgen 1.5 as released"))
         now = hub.pick(kind)
         facts = {}
-        for p in (paths.RUNS / kind / "result.json",) if now and "runs" in now.parts else (paths.WEIGHTS / f"{kind}.card.json",) if now else ():
+        mine = now is not None and "models" in now.parts and now.parent.parent == kept.folder()
+        for p in (now.with_name("card.json"),) if mine else (paths.RUNS / kind / "result.json",) if now and "runs" in now.parts else (paths.WEIGHTS / f"{kind}.card.json",) if now else ():
             if p.exists():
-                facts = json.loads(p.read_text())
-        out.append(dict(kind=kind, name=name, does=does, options=opts, choice=hub.choice(kind), using=str(now.name) if now else "base", facts=facts))
+                facts = json.loads(p.read_text(encoding="utf-8"))
+                facts = facts.get("facts", {}) if mine else facts
+        out.append(dict(kind=kind, name=name, does=does, options=opts, choice=hub.choice(kind), using=kept.card(now.parent.name)["name"] if mine else str(now.name) if now else "base",
+                        source="saved" if mine else "base" if not now else "trained" if "runs" in now.parts else "shipped",
+                        trained=hub.trained(kind).exists(), checks=kind in hub.CHECKED, facts=facts))
     card = paths.WEIGHTS / "benchmark.json"
     return dict(models=out, benchmark=json.loads(card.read_text()) if card.exists() else None)
 
@@ -552,7 +551,7 @@ async def choose_models(request: Request):
     want = await request.json()
     if queue.busy():
         raise HTTPException(409, "Wait for the map being made to finish, then switch.")
-    ok = {k: str(v) for k, v in want.items() if k in ABOUT and v in ("auto", "base", "trained", "shipped")}
+    ok = {k: str(v) for k, v in want.items() if k in ABOUT and (v in ("auto", "base", "trained", "shipped") or str(v).startswith("saved:") and kept.weights(str(v)[6:]).stem == k)}
     p = paths.HOME / "models.json"
     now = json.loads(p.read_text()) if p.exists() else {}
     p.write_text(json.dumps(dict(now, **ok)))
@@ -560,15 +559,78 @@ async def choose_models(request: Request):
     return models()
 
 
+@app.post("/api/models/save")
+async def save_model(request: Request):
+    r = await request.json()
+    if train_running():
+        raise HTTPException(409, "Training is running. Save the model once it has finished or been stopped.")
+    from starlette.concurrency import run_in_threadpool
+    await run_in_threadpool(kept.save, str(r.get("kind")), r.get("name"))
+    return models()
+
+
+@app.post("/api/models/import")
+def import_model(file: UploadFile = File(...)):
+    """A .bsmodel file from another computer."""
+    paths.HOME.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=paths.HOME) as t:
+        p = Path(t) / "model"
+        size = 0
+        with open(p, "wb") as f:
+            while part := file.file.read(1 << 20):
+                size += len(part)
+                if size > kept.BIGGEST:
+                    raise HTTPException(413, "This file is too big to be a model for this app.")
+                f.write(part)
+        i = kept.bring_in(p, file.filename)
+    return dict(models(), added=i)
+
+
+@app.post("/api/models/saved/{i}")
+async def rename_model(i: str, request: Request):
+    kept.rename(i, (await request.json()).get("name"))
+    return models()
+
+
+@app.delete("/api/models/saved/{i}")
+def remove_model(i: str):
+    if queue.busy() or train_running():
+        raise HTTPException(409, "Wait for the map or training that is running to finish first.")
+    kept.remove(i)
+    p = paths.HOME / "models.json"
+    if p.exists():  # whatever used it goes back to the best available
+        now = json.loads(p.read_text())
+        p.write_text(json.dumps({k: "auto" if v == f"saved:{i}" else v for k, v in now.items()}))
+    queue.forget_models()
+    return models()
+
+
+@app.get("/api/models/saved/{i}/export")
+def export_model(i: str):
+
+    from starlette.background import BackgroundTask
+    kept.where(i)
+    f = tempfile.NamedTemporaryFile(dir=paths.HOME, suffix=".tmp", delete=False)
+    f.close()
+    try:
+        name = kept.export(i, f.name)
+    except BaseException:
+        os.unlink(f.name)
+        raise
+    return FileResponse(f.name, filename=name, media_type="application/octet-stream", background=BackgroundTask(os.unlink, f.name))
+
+
 # training
 
 STEPS = [
     dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads well-rated maps from BeatSaver and reads them. The songs' zips are deleted once read. No account or token is needed.",
-         options=[dict(key="maps", label="Maps", default=1500, min=20, max=8000)], filters=catalog.FILTERS),
+         options=[dict(key="maps", label="Maps", default=1500, min=20, max=20000)], filters=catalog.FILTERS),
     dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Continues from the rhythm model in use, then checks whether the result writes better.",
-         options=[dict(key="minutes", label="Minutes", default=60, min=5, max=1440), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
+         options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
     dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it. It is checked against the original at the end.",
-         options=[dict(key="minutes", label="Minutes", default=240, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
+         options=[dict(key="minutes", label="Minutes", default=240, min=5, max=7200), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
+    dict(id="phrases", name="Train on whole phrases", module="bsgen2.train.phrases", note="The map model continues human maps, and learns to prefer what the person did there over its own version. Each round is compared with the best so far on unseen songs, and only kept if it wrote closer to people.",
+         options=[dict(key="minutes", label="Minutes", default=240, min=20, max=7200), dict(key="rounds", label="Rounds", default=3, min=1, max=20), dict(key="batch", label="Batch", default=4, min=1, max=16)]),
     dict(id="check", name="Check the trained models", module="bsgen2.check", note="Training does this by itself when it runs to the end. Do it here if you stopped it early. The app only uses a model that writes better than the original on songs it hasn't seen.",
          options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
     dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs. Do this again after training the map model.",
@@ -578,9 +640,26 @@ STEPS = [
 ]
 
 
-def train_running():
+# how far the "Run all steps" button goes; hours are for a laptop RTX 4060
+PLANS = [
+    dict(id="evening", name="Evening", hours=4, note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), check=dict(songs=40), fakes=dict(songs=200), critic=dict(epochs=15))),
+    dict(id="night", name="Night", hours=11, note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), check=dict(songs=60), fakes=dict(songs=400), critic=dict(epochs=30))),
+    dict(id="weekend", name="Weekend", hours=45, note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
+    dict(id="all", name="All out", hours=125, note="The strongest this computer can train", options=dict(data=dict(maps=20000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
+]
+
+
+def step_running():
     p = train.get("proc")
     return p is not None and p.poll() is None
+
+
+def auto_running():
+    return (train.get("auto") or {}).get("state") == "running"
+
+
+def train_running():
+    return step_running() or auto_running()
 
 
 @app.get("/api/train")
@@ -592,7 +671,7 @@ def train_state():
     for d in levels:
         hist[min(int(d["stars"]), 15)] += 1
     logs = {}
-    for k in ("rhythm", "map", "critic"):
+    for k in ("rhythm", "map", "phrases", "critic"):
         p = paths.RUNS / k / "log.jsonl"
         if p.exists():
             lines = [json.loads(x) for x in p.read_text().splitlines()[-4000:]]
@@ -605,7 +684,7 @@ def train_state():
     if train.get("log") and Path(train["log"]).exists():
         tail = Path(train["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
     return dict(steps=STEPS, maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
-                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if train_running() else None, last=train.get("step"),
+                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
                 code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"))
 
 
@@ -631,45 +710,121 @@ def train_clear():
     return dict(ok=True)
 
 
-@app.post("/api/train/{step}")
-async def train_start(step: str, request: Request):
-    s = next((x for x in STEPS if x["id"] == step), None)
-    if s is None:
-        raise HTTPException(404)
-    if train_running():
-        raise HTTPException(409, "Something is already training. Stop it first.")
-    if queue.busy():
-        raise HTTPException(409, "A map is being made. Wait for it to finish first.")
-    given = await request.json()
+def launch(s, given):
     cmd = [sys.executable, "-u", "-m", s["module"]]
     for o in s["options"]:
-        v = min(max(int(given.get(o["key"], o["default"])), o["min"]), o["max"])
+        v = min(max(int(given.get(o["key"]) or o["default"]), o["min"]), o["max"])
         cmd += [f"--{o['key']}", str(v)]
     if s.get("filters"):
         cmd += ["--filters", json.dumps(catalog.check(given.get("filters") or {}))]
-    if step in ("rhythm", "map") and given.get("resume"):
-        cmd.append("--resume")
+    if s["id"] in ("rhythm", "map"):
+        if given.get("resume"):
+            cmd.append("--resume")
+        kept.keep(s["id"])  # new training writes over the last result
+    if s["id"] == "check":
+        if given.get("saved"):
+            cmd += ["--saved", kept.where(given["saved"]).name]
+        elif given.get("missing"):
+            cmd.append("--missing")
     queue.forget_models()
     import gc
     import torch
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    log = paths.RUNS / f"{step}.out"
+    log = paths.RUNS / f"{s['id']}.out"
+    log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as f:
         proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1"))
-    train.update(proc=proc, step=step, log=str(log), began=time.time())
-    return dict(ok=True, command=" ".join(["python", *cmd[2:]]))
+    train.update(proc=proc, step=s["id"], log=str(log), began=time.time())
+    return " ".join(["python", *cmd[2:]])
+
+
+def may_train():
+    if train_running():
+        raise HTTPException(409, "Something is already training. Stop it first.")
+    if queue.busy():
+        raise HTTPException(409, "A map is being made. Wait for it to finish first.")
+
+
+def stay_awake(on):
+    """Windows would go to sleep in the middle of the night otherwise."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+
+
+def run_steps(auto, options):
+    """One step after the other. It lives in the app, not the page, so the page can be closed."""
+    stay_awake(True)
+    try:
+        for i in auto["steps"]:
+            if auto["state"] != "running":
+                break
+            auto["now"] = i
+            with stepping:
+                if auto["state"] != "running":
+                    break
+                launch(next(s for s in STEPS if s["id"] == i), options.get(i) or {})
+            code = train["proc"].wait()
+            if auto["state"] != "running":
+                break
+            if code:
+                auto.update(state="failed", error=i)
+                break
+            auto["done"].append(i)
+        else:
+            auto["state"] = "done"
+    except Exception as e:
+        auto.update(state="failed", error=auto.get("now"), why=explain(e))
+    finally:
+        auto.update(now=None, ended=time.time())
+        queue.forget_models()
+        stay_awake(False)
+
+
+stepping = threading.Lock()
+
+
+@app.post("/api/train-all")
+async def train_all(request: Request):
+    """Every step in order, from the first map downloaded to the last check."""
+    r = await request.json()
+    may_train()
+    skip = set(r.get("skip") or ())
+    steps = [s["id"] for s in STEPS if s["id"] not in skip]
+    if not steps:
+        raise HTTPException(400, "Every step is left out. Turn at least one back on.")
+    options = {k: dict(v) for k, v in (r.get("options") or {}).items() if isinstance(v, dict)}
+    catalog.check((options.get("data") or {}).get("filters") or {})
+    options["check"] = dict(options.get("check") or {}, missing=True)  # training checks its own result
+    auto = train["auto"] = dict(state="running", steps=steps, done=[], now=steps[0], began=time.time())
+    threading.Thread(target=run_steps, args=(auto, options), daemon=True, name="training").start()
+    return dict(ok=True)
+
+
+@app.post("/api/train/{step}")
+async def train_start(step: str, request: Request):
+    s = next((x for x in STEPS if x["id"] == step), None)
+    if s is None:
+        raise HTTPException(404)
+    may_train()
+    given = await request.json()
+    train["auto"] = None
+    return dict(ok=True, command=launch(s, given))
 
 
 @app.post("/api/train-stop")
 def train_stop():
-    if train_running():
-        train["proc"].terminate()
-        try:
-            train["proc"].wait(10)
-        except subprocess.TimeoutExpired:
-            train["proc"].kill()
+    if auto_running():
+        train["auto"].update(state="stopped")
+    with stepping:
+        if step_running():
+            train["proc"].terminate()
+            try:
+                train["proc"].wait(10)
+            except subprocess.TimeoutExpired:
+                train["proc"].kill()
     return dict(ok=True)
 
 
@@ -699,7 +854,7 @@ def main():
     ensure_ffmpeg()
     if a.host not in ("127.0.0.1", "localhost"):
         hosts.clear()
-    relay.start(relay.make(REPLAYER, hosts, in_library, readable), a.host, a.port)
+    relay.start(relay.make(hosts, in_library, readable), a.host, a.port)
     if not a.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")

@@ -1,4 +1,5 @@
 import {fill, h, api, oops, toast, clock, fix, store, star, starHue, icon, I} from './lib.js';
+import preview from './preview.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
 const RED = 'var(--red)', BLUE = 'var(--blue)', KIND = {'double directional': 'Same way twice', reset: 'Reset', handclap: 'Handclap', 'stacked hitbox': 'Stacked hitbox', 'bomb on note': 'Bomb on a note'};
@@ -12,31 +13,11 @@ export default async function viewer(root, app, [name, want]) {
   root.append(h('div', {class: 'empty'}, h('div', {class: 'spin'}), h('p', null, 'Reading the map…')));
   const M = await api(`library/${at}/report`); if (!root.isConnected) return;
   if (!M.levels.length) throw new Error('This zip has no Standard difficulty with notes in it.');
-  let L = M.levels.find(l => l.name === want) || M.levels.at(-1), alive = true;
+  let L = M.levels.find(l => l.name === want) || M.levels.at(-1);
 
-  // BeatLeader's replayer needs a replay to show a map, so the player model makes one the first time
-  const watchBox = h('section', {class: 'watch'}); let W = {state: 'none'}, polling = 0;
-  // through the app's own port the browser has nothing to ask; without it the site reads the files from here itself
-  const link = (t, direct) => {
-    const site = W.relay && !direct ? `http://${location.hostname}:${W.relay}` : W.site, file = p => W.relay && !direct ? `${site}/bsgen/${p.replace(/^api\/library\//, '')}` : new URL(p, location.href);
-    return `${site}/?link=${encodeURIComponent(file(W.replay))}&mapLink=${encodeURIComponent(file(W.zip))}${t ? '&time=' + Math.round(t * 1000) : ''}`;
-  };
-  const drawWatch = () => {
-    const say = {none: ['Watch it played', 'A model of how people play makes a replay first, then it opens in BeatLeader’s replayer.'], playing: ['Making the replay', `${Math.round((W.part || 0) * 100)}% done. You can keep reading.`],
-      failed: ['The replay didn’t work', W.error], ready: ['Ready to watch', W.relay ? 'Opens BeatLeader’s replayer with this map.' : 'Opens replayer.beatleader.com, which reads the map from this computer. If the browser asks to reach your local network, allow it.']}[W.state];
-    fill(watchBox, h('div', {class: 'grow'}, h('h2', null, say[0]), h('p', null, say[1])),
-      W.state === 'ready' ? h('div', {class: 'row'}, h('a', {class: 'button primary', href: link(), target: '_blank', rel: 'noopener'}, icon(I.play, 16), 'Watch on BeatLeader'))
-        : W.state === 'playing' ? h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})) : h('button', {class: 'primary', onclick: make}, icon(I.play, 16), W.state === 'failed' ? 'Try again' : 'Make a replay'),
-      W.state === 'ready' && h('details', {class: 'byhandwatch'}, h('summary', null, 'If the map doesn’t load'), h('ol', null,
-        h('li', null, 'Save the ', h('a', {href: W.replay, download: ''}, 'replay file'), ' and the ', h('a', {href: W.zip, download: ''}, 'map zip'), '.'),
-        h('li', null, 'Open ', h('a', {href: W.site, target: '_blank', rel: 'noopener'}, W.site.replace(/^https?:\/\//, '')), ' and drop only the replay file on it.'),
-        h('li', null, 'It then says the map was not found. Drop the zip on it.')), W.relay && h('p', null, h('a', {href: link(0, true), target: '_blank', rel: 'noopener'}, 'Open it on their site directly'))));
-    if (redrawProblems) redrawProblems();
-  };
+  // the map being played, made on the first visit
   let redrawProblems = null;
-  async function make() { try { W = await api(`library/${at}/watch/${L.name}`, {}); drawWatch(); follow(); } catch (e) { oops(e); } }
-  async function follow() { const me = ++polling, name = L.name; while (alive && me === polling && W.state === 'playing') { await new Promise(r => setTimeout(r, 1200)); if (!alive || me !== polling || L.name !== name) return; try { W = await api(`library/${at}/watch/${name}`); } catch (e) { return; } drawWatch(); } }
-  async function look() { polling++; const name = L.name; W = {state: 'none'}; drawWatch(); try { const w = await api(`library/${at}/watch/${name}`); if (alive && L.name === name) { W = w; drawWatch(); follow(); } } catch (e) { oops(e); } }
+  const show3d = preview({cover: n => `api/library/${encodeURIComponent(n)}/cover`, onstate: () => redrawProblems?.()});
 
   // the song with everything worth a look marked on it
   const marks = h('div', {class: 'marks'}), line = h('div', {class: 'timeline'}, wave(M.wave, {energy: M.bands, seconds: M.seconds, height: 64}), marks);
@@ -63,7 +44,7 @@ export default async function viewer(root, app, [name, want]) {
     draw(); return box;
   }
   function show(l) {
-    L = l; look();
+    L = l; show3d.show(name, l.name);
     fill(tabs, ...M.levels.map(x => h('button', {role: 'tab', 'aria-selected': String(x === L), onclick: () => show(x)}, x.label, star(x.stars))));
     fill(marks, ...L.problems.filter(p => p.level !== 'info').map(p => h('i', {class: p.level, style: {left: p.time / M.seconds * 100 + '%'}})));
     const c = L.counts, m = Object.fromEntries(L.metrics.map(x => [x.key, x]));
@@ -73,7 +54,7 @@ export default async function viewer(root, app, [name, want]) {
     const end = L.density[0].length * L.step, tx = L.density[0].map((_, i) => i * L.step), seen = {}; L.problems.forEach(p => seen[p.kind] = (seen[p.kind] || 0) + 1);
     let kind = ''; const list = h('ol', {class: 'problems'}), chips = h('div', {class: 'chips'});
     const drawP = () => { fill(chips, ...[['', L.problems.length], ...Object.entries(seen)].map(([k, n]) => h('button', {'aria-pressed': String(kind === k), onclick: () => { kind = k; drawP(); }}, k ? KIND[k] || k : 'All', h('b', null, n))));
-      fill(list, ...L.problems.filter(p => !kind || p.kind === kind).map(p => { const row = [h('time', null, clock(p.time)), h('i', {class: p.level}), h('span', null, h('b', null, KIND[p.kind] || p.kind), p.text)]; return h('li', null, W.state === 'ready' ? h('a', {href: link(Math.max(p.time - 2, .01)), target: '_blank', rel: 'noopener'}, row) : h('div', null, row)); })); };
+      fill(list, ...L.problems.filter(p => !kind || p.kind === kind).map(p => { const row = [h('time', null, clock(p.time)), h('i', {class: p.level}), h('span', null, h('b', null, KIND[p.kind] || p.kind), p.text)]; return h('li', null, show3d.ready ? h('button', {onclick: () => show3d.seek(Math.max(p.time - 2, 0))}, row) : h('div', null, row)); })); };
     redrawProblems = drawP;
     drawP();
     const human = L.metrics.filter(x => 'ok' in x), D = M.details || {}, R = D.request;
@@ -83,7 +64,7 @@ export default async function viewer(root, app, [name, want]) {
       h('div', {class: 'stack'},
         panel('Density', 'Notes a second for each hand.', legend([['Left hand', RED], ['Right hand', BLUE]]), lines([{name: 'Left hand', color: RED, x: tx, y: L.density[0]}, {name: 'Right hand', color: BLUE, x: tx, y: L.density[1]}], {xFmt: clock})),
         L.critic.some(c => c.n > 1) && panel('Critic', 'How human each phrase reads to it. The gap is what choosing between drafts gained.', legend([['Draft kept', 'var(--violet)'], ['Average draft', 'var(--dim)']]), lines([{name: 'Draft kept', color: 'var(--violet)', x: L.critic.map(c => c.time ?? c.beat * 60 / M.bpm), y: L.critic.map(c => c.best)}, {name: 'Average draft', color: 'var(--dim)', x: L.critic.map(c => c.time ?? c.beat * 60 / M.bpm), y: L.critic.map(c => c.mean)}], {xFmt: clock, yMin: null, height: 170})),
-        panel('Worth a look', L.problems.length ? 'With a replay made, each one opens the replayer two seconds before it.' : null, L.problems.length ? [chips, list] : h('p', {class: 'dim'}, 'Nothing a playtester would point at.'))),
+        panel('Worth a look', L.problems.length ? 'Each one jumps the preview to two seconds before it.' : null, L.problems.length ? [chips, list] : h('p', {class: 'dim'}, 'Nothing a playtester would point at.'))),
       panel('Where notes sit', null, h('div', {class: 'pair'}, ['Left', 'Right'].map((n, i) => h('div', null, h('h3', null, `${n} hand`), lanes(L.grid[i], i ? BLUE : RED))))),
       panel('Cut directions', null, h('div', {class: 'pair'}, ['Left', 'Right'].map((n, i) => h('div', null, h('h3', null, `${n} hand`), cuts(L.cuts[i], i ? BLUE : RED))))),
       panel('Swing speed', 'Swings by speed, as the BPM of a one-hand stream.', bars(L.speed, L.speed.map((_, i) => i * 20), {every: 3, unit: ' eBPM'})),
@@ -92,7 +73,7 @@ export default async function viewer(root, app, [name, want]) {
         R && h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: () => { store.set('settings', R.settings || {}); const all = app.meta.difficulties.map(d => ({name: d.name, on: false, stars: d.stars, njs: null, offset: null})); (R.levels || []).forEach(l => { const i = all.findIndex(x => x.name === l.name); if (i >= 0) all[i] = {...all[i], ...l, on: true}; }); store.set('levels', all); store.set('preset', null); app.go('studio'); toast('Settings copied to the studio'); }}, 'Use these settings again'))));
   }
   fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
-    h('div', {class: 'front'}, watchBox, h('div', {class: 'song-line'}, line)), tiles, body);
+    h('div', {class: 'front'}, show3d.box, h('div', {class: 'song-line'}, line)), tiles, body);
   show(L);
-  return () => { alive = false; };
+  return () => show3d.close();
 }

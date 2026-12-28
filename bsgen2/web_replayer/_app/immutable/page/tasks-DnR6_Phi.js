@@ -1,0 +1,1 @@
+function e(){return new Promise(e=>{let t=new MessageChannel;t.port1.onmessage=()=>{t.port1.close(),e()},t.port2.postMessage(0)})}async function t(e,t){for(;e.encodeQueueSize>t;)await new Promise(t=>{let n=setTimeout(()=>r(),20),r=()=>{clearTimeout(n),e.removeEventListener(`dequeue`,r),t()};e.addEventListener(`dequeue`,r)})}export{e as n,t};

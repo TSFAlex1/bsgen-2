@@ -1,0 +1,4 @@
+BeatLeader's web replayer, https://replayer.beatleader.com
+
+Built from https://github.com/BeatLeader/BeatLeader-Replayer at commit 6c30f18e685dc4a5f552a657a278084f6448def7, licensed GPL-3.0-or-later (see LICENSE).
+The code is unchanged. Files a preview doesn't need were left out by scripts/bundle_replayer.py, which also says how it was built.

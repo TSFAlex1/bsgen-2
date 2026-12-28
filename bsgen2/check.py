@@ -26,13 +26,13 @@ KINDS = ("rhythm", "map")
 NAMES = dict(rhythm="rhythm model", map="map model")
 
 
-def songs_for(data, songs, longest=None):
+def songs_for(data, songs, longest=None, split=("test", "val")):
     """One difficulty per song, from the songs kept aside for testing first and the ones held back from training after them."""
     from .data import sets
     out, seen = [], set()
-    for split in ("test", "val"):
+    for part in split:
         by = {}
-        for r in sets.diffs(data, split):
+        for r in sets.diffs(data, part):
             if r["song"] not in seen and (longest is None or r["n_beats"] <= longest):
                 by.setdefault(r["song"], []).append(r)
         names = sorted(by)
@@ -66,14 +66,14 @@ def rhythm_far(rows, new, device, say):
     return "Distance from the human", (old / usual).mean(1), (mine / usual).mean(1)
 
 
-def map_far(rows, new, device, say):
+def map_far(rows, new, device, say, old=None):
     """How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows,
     travel and repeats. The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up."""
     from .data import fakes
     from .train.critic import load_windows
     found = {}
     with tempfile.TemporaryDirectory() as t:
-        for mine, ckpt in ((False, str(hub.base_map())), (True, str(new))):
+        for mine, ckpt in ((False, str(old or hub.base_map())), (True, str(new))):
             folder = Path(t) / str(mine) / "fakes" / "check"
             folder.mkdir(parents=True)
             with pool(device) as ex:
@@ -82,7 +82,7 @@ def map_far(rows, new, device, say):
                     if err:
                         print(err, flush=True)
                     if k % 5 == 4:
-                        say(f"map model: {k + 1} of {len(rows)} songs by the {'new' if mine else 'original'} one")
+                        say(f"map model: {k + 1} of {len(rows)} songs by the {'new' if mine else 'earlier' if old else 'original'} one")
             found[mine] = {i: [(benchmark.traits(g[0][0]), [benchmark.traits(f) for f in g[0][1]]) for g in gs]
                            for i, gs in load_windows(folder.parent.parent, "check", rows)}
     ids = sorted(set(found[False]) & set(found[True]))
@@ -108,13 +108,20 @@ SAYS = dict(better="writes better than the original, so the app uses it from now
             unsure=f"can't be judged: that takes at least {FEWEST} test songs. Download more maps. Until then the app uses the original.")
 
 
-def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print(m, flush=True)):
+def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print(m, flush=True), saved=None, missing=False):
+    """Checks the models trained here, only those without a result yet if `missing`, or the one saved model with the id `saved`."""
     import torch
+
+    from . import models
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     out = {}
+    if saved:
+        kinds = [models.card(saved)["kind"]]
+        if kinds[0] not in KINDS:
+            raise SystemExit("Only rhythm and map models are checked against the original.")
     for kind in kinds:
-        best = hub.trained(kind)
-        if not best.exists():
+        best = models.weights(saved) if saved else hub.trained(kind)
+        if not best.exists() or missing and hub.checked(kind):
             continue
         stamp = hub.stamp(best)
         rows = songs_for(data, songs, 700 if kind == "rhythm" else None)
@@ -122,11 +129,15 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
         far = dict(rhythm=rhythm_far, map=map_far)[kind]
         got = verdict(*far(rows, str(best), device, say)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
         out[kind] = got
-        best.with_name("check.json").write_text(json.dumps(dict(got, stamp=stamp)))
+        if saved:
+            models.write_card(models.where(saved), dict(models.card(saved), check=got))
+        else:
+            best.with_name("check.json").write_text(json.dumps(dict(got, stamp=stamp)))
         if "change" in got:
             c = got["change"]
             say(f"{got['name']}: {got['old']:.3f} before, {got['new']:.3f} now, change {c['mean']:+.3f} (95% interval {c['low']:+.3f} to {c['high']:+.3f}). Lower is better.")
-        say(f"The {NAMES[kind]} trained here {SAYS[got['verdict']]}")
+        say(f"This {NAMES[kind]} is {got['verdict'] if got['verdict'] in ('better', 'worse') else 'not clearly better or worse'} next to the original."
+            if saved and got["verdict"] != "unsure" else f"The {NAMES[kind]} trained here {SAYS[got['verdict']]}")
     return out
 
 
@@ -148,10 +159,12 @@ def main():
     ap.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
     ap.add_argument("--songs", type=int, default=60)
     ap.add_argument("--device")
+    ap.add_argument("--saved", help="id of a model saved under Models")
+    ap.add_argument("--missing", action="store_true", help="skip models that were checked already")
     a = ap.parse_args()
     t0 = time.time()
-    if not run(a.kinds, a.songs, a.data, a.device):
-        print("Nothing to check yet. Train the rhythm or map model first.")
+    if not run(a.kinds, a.songs, a.data, a.device, saved=a.saved, missing=a.missing):
+        print("Nothing left to check." if a.missing else "Nothing to check yet. Train the rhythm or map model first.")
     print(f"{time.time() - t0:.0f} s")
 
 

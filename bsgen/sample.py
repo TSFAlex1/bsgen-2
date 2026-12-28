@@ -382,6 +382,15 @@ def amount_push(have, notes, rate):
     return float(np.clip(AMOUNT_GAIN * np.log((rate * notes + 1) / (have + 1)), -AMOUNT_PULL, AMOUNT_PUSH))
 
 
+def reset_hook(amount):
+    """Holds back swings without a note, after which the hand has to cut the same way again. Where the rules need one it still comes."""
+    air = [VOCAB.swing(h, f, 1) for h in (0, 1) for f in (0, 1)]
+
+    def hook(lg, rules):
+        lg[:, air] -= amount
+    return hook
+
+
 def chain_hook(push, temp):
     def hook(lg, rules):
         sl = slice(VOCAB.chain0, VOCAB.chain0 + 2)
@@ -1562,7 +1571,8 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
              min_p=0.0, arc_boost=0.0, arc_rate=0.0, walls=None, hooks=(), gen=None, rng=None, progress=None,
              turn=TURN_PENALTY, turn_rate=TURN_RATE, typical_ratings=True, music_fit=False, off_grid=0.0, repeat=0.0,
              copy_notes=0.0, steady=True, use_plan=True, plan_cfg=PLAN_CFG, hold=HOLD, times=None, floor=None, top=None, fast=None,
-             pattern=None, judge=None):
+             pattern=None, judge=None, begin=None):
+    """`begin`, (events, beat), writes one window at that beat as the continuation of a map that is already there."""
     steer = {}
     if gen is not None and gen.device.type != "cpu":
         gen = torch.Generator().manual_seed(gen.initial_seed())
@@ -1634,6 +1644,11 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
     flux = song_flux(logmel) if music_fit or off_grid else None
     families = {}
     starts = range(1 - CONTEXT, n_beats - 2, WINDOW)
+    if begin is not None:
+        ev, starts = begin[0][begin[0]["tick"] < (begin[1] + CONTEXT) * TICKS], [begin[1]]
+        had = ev["tick"][ev["kind"] == NOTE]
+        if len(had):
+            last_note, first_sec = int(had.max()), beat_to_sec(np.array([had.min() / TICKS + offset]), beat_times)[0]
     act, _ = window_activity(logmel, fps, beat_times, offset,
                              [(b + CONTEXT, min(b + CONTEXT + WINDOW, n_beats - 2)) for b in starts])
     rates = []

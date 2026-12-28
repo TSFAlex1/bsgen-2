@@ -28,6 +28,20 @@ def mirror(ev):
     return ev[np.lexsort((ev["shape"], ev["cell"], ev["kind"], ev["hand"], ev["tick"]))]
 
 
+def inputs(ev, r, logmel, fps, bt, b, drop=lambda what, p: False):
+    """What the map model hears and knows about the song when it writes the window at beat `b` after the events before it."""
+    off, t0 = r["offset"], b * TICKS
+    notes = ev["tick"][ev["kind"] == NOTE]
+    ov, bar = D.song_overview(logmel, fps, bt, off)
+    past = ev[ev["tick"] < t0 + CONTEXT * TICKS]
+    lo = None if drop("memory", 0.1) else int(notes.min()) // TICKS if (past["kind"] == NOTE).any() else None
+    hits = None if drop("hits", 0.05) else sets.hit_ticks_of(ev)
+    pat = (0, None) if drop("pattern", 0.15) else pattern.levels(ev)
+    audio = (D.beat_mel(logmel, fps, bt, b + off), ov, D.overview_rel(bar, b), *D.memory_input(past, lo, b, logmel, fps, bt, off),
+             D.hit_roll(hits, t0), pattern.roll(*pat, t0, D.HIT_SLOTS, D.SLOT_TICKS), D.tempo_roll(bt, off, t0))
+    return [torch.as_tensor(np.asarray(a)) for a in audio]
+
+
 class MapWindows(torch.utils.data.Dataset):
     """One item is one 16+32 beat window; training picks a fresh random place in the song every time."""
 
@@ -67,7 +81,6 @@ class MapWindows(torch.utils.data.Dataset):
             ev = human_events(z, r)
         if self.train and rng.random() < self.mirrored:
             ev = mirror(ev)
-        off = r["offset"]
         notes = ev["tick"][ev["kind"] == NOTE]
         first, last = int(notes.min()) // TICKS, int(notes.max()) // TICKS
         span = max(last - first - WINDOW // 2, 1)
@@ -79,15 +92,8 @@ class MapWindows(torch.utils.data.Dataset):
         else:
             ev_in = ev
         tk = tokens.encode(ev_in, t0, cond)[:D.MAX_TOKENS]
-        drop = lambda what, p: what in without or (self.train and rng.random() < p)
-        ov, bar = D.song_overview(logmel, fps, bt, off)
-        past = ev[ev["tick"] < t0 + CONTEXT * TICKS]
-        lo = None if drop("memory", 0.1) else first if (past["kind"] == NOTE).any() else None
-        hits = None if drop("hits", 0.05) else sets.hit_ticks_of(ev)
-        pat = (0, None) if drop("pattern", 0.15) else pattern.levels(ev)
-        audio = (D.beat_mel(logmel, fps, bt, b + off), ov, D.overview_rel(bar, b), *D.memory_input(past, lo, b, logmel, fps, bt, off),
-                 D.hit_roll(hits, t0), pattern.roll(*pat, t0, D.HIT_SLOTS, D.SLOT_TICKS), D.tempo_roll(bt, off, t0))
-        return [torch.as_tensor(np.asarray(a)) for a in audio], torch.tensor(tk), torch.from_numpy(D.loss_mask(tk, t0))
+        audio = inputs(ev, r, logmel, fps, bt, b, lambda what, p: what in without or (self.train and rng.random() < p))
+        return audio, torch.tensor(tk), torch.from_numpy(D.loss_mask(tk, t0))
 
 
 def collate(batch):

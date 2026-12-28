@@ -14,37 +14,32 @@ paths.ensure()
 web = TestClient(server.app)
 
 
-def test_replayer_and_map_come_from_one_place(monkeypatch):
+def test_viewer_gets_the_map_from_this_computer(monkeypatch):
     asked = []
-    monkeypatch.setattr(relay, "fetch", lambda site, path, agent, timeout=30: asked.append((site, path)) or (200, b"<a-scene>", {"content-type": "text/html"}))
-    r = TestClient(relay.make("https://replayer.example", server.hosts, server.in_library, server.readable))
+
+    class Reply:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self): return b"stage"
+    monkeypatch.setattr(relay.urllib.request, "urlopen", lambda q, timeout=0: asked.append(q.full_url) or Reply())
+    r = TestClient(relay.make(server.hosts, server.in_library, server.readable))
     (paths.LIBRARY / "Song #1 100%.zip").write_bytes(b"zip")
     (paths.LIBRARY / "Song #1 100% Expert.bsor").write_bytes(b"bsor")
+    name = "thefirst.0123456789ab.bsenv.gz"
     try:
-        assert r.get("/bsgen/Song%20%231%20100%25/zip").content == b"zip"
+        m = r.get("/bsgen/Song%20%231%20100%25/map.zip")
+        assert m.content == b"zip" and "connect-src 'self' blob: data:;" in m.headers["content-security-policy"]
         assert r.get("/bsgen/Song%20%231%20100%25/replay/Song%20%231%20100%25%20Expert.bsor").content == b"bsor"
-        assert not asked
-        assert r.get("/?link=secret").text == "<a-scene>" and r.get("/build/a b.js").status_code == 200
-        assert asked == [("https://replayer.example", "/"), ("https://replayer.example", "/build/a%20b.js")]  # never what is being watched
-        assert r.get("/bsgen/nope/zip").status_code == 404 and r.get("/bsgen/x/replay/models.json").status_code == 404
-        assert r.get("/", headers={"host": "evil.example"}).status_code == 403
-        assert r.post("/").status_code == 405
-        w = web.get("/api/library/Song%20%231%20100%25/zip", headers={"origin": server.REPLAYER})
-        assert w.headers["access-control-allow-origin"] == server.REPLAYER
+        assert not asked  # nobody is told what is being watched
+        assert r.get("/data/" + name).content == b"stage" and r.get("/data/" + name).content == b"stage"
+        assert asked == [relay.STAGES + name]  # once, then kept
+        for bad in ("/bsgen/nope/map.zip", "/bsgen/x/replay/models.json", "/data/..%2f..%2fmodels.json", "/data/evil.exe", "/proxy/api.beatleader.com/user"):
+            assert r.get(bad).status_code == 404, bad
+        assert r.get("/bsgen/nope/map.zip", headers={"host": "evil.example"}).status_code == 403
     finally:
         for p in paths.LIBRARY.glob("Song #1*"):
             p.unlink()
-
-
-def test_the_site_itself_is_used_when_the_app_cannot_reach_it(monkeypatch):
-    def down(*a, **k):
-        raise OSError
-    monkeypatch.setattr(relay, "state", dict(port=7861, at=0.0, ok=False))
-    monkeypatch.setattr(relay, "fetch", down)
-    assert relay.ready("https://replayer.example", "x") is None
-    relay.state["at"] = 0.0
-    monkeypatch.setattr(relay, "fetch", lambda *a, **k: (200, b"<a-scene>", {}))
-    assert relay.ready("https://replayer.example", "x") == 7861
+        (paths.HOME / "stages" / name).unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -180,3 +175,14 @@ def test_downloading_goes_on_until_enough_maps_fit(monkeypatch, tmp_path):
     assert len(prepare.prepare(6, tmp_path, 1, log=said.append)) == 6 and len(got) == 2  # now any stars will do
     prepare.prepare(99, tmp_path, 1, log=said.append, filters=hard)
     assert "Loosen them" in said[-1]
+
+
+def test_the_built_in_replayer_is_complete():
+    r = TestClient(relay.make(server.hosts, server.in_library, server.readable))
+    page = r.get("/")
+    assert page.status_code == 200 and (relay.HERE / "LICENSE").exists() and "BeatLeader-Replayer" in (relay.HERE / "SOURCE.md").read_text()
+    for at in set(__import__("re").findall(r'(?:src|href)="\.?/?([^"#?:]+\.(?:js|css|wasm))"', page.text)):
+        got = r.get("/" + at)
+        assert got.status_code == 200, at
+    wasm = next((relay.HERE / "_app").rglob("bsr_web_bg*.wasm")).relative_to(relay.HERE).as_posix()
+    assert r.get("/" + wasm).headers["content-type"] == "application/wasm"

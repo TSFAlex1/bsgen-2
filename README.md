@@ -2,7 +2,7 @@
 
 Makes Beat Saber maps from any song, on your own computer. It is an independent fork of
 [cata02222/bsgen](https://github.com/cata02222/bsgen) 1.5.3 with a full app around it, ranked-rules repairs and checks,
-training you can run yourself and an optional critic that picks between drafts. The maps themselves are about as good as 1.5.3's; the
+a preview of every map, a playtester that avoids needless resets and awkward patterns, and training you can run yourself. The
 measurements are [below](#are-the-maps-better-than-bsgen-153).
 
 ## Start it
@@ -28,10 +28,13 @@ The first start installs everything into a `.venv` folder here and downloads the
   used for downloads, so a spare one is safer. On the command line: `--cookies-from-browser firefox` or `--cookies FILE`.
 - **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
-- **Watching a map**: maps open in [BeatLeader's replayer](https://replayer.beatleader.com/). A model of how people play makes the replay it needs.
-  The app opens the replayer through its own port (7861), so the browser doesn't have to let a website read files from your computer. If it
-  still won't load, drop the replay file on the site first and the zip after it says the map was not found.
-- **Library, Models, Train, System**: finished maps, which model does what, training with live curves, and what your computer can do.
+- **Preview**: a finished map plays right in the Studio and at the top of its report, in [BeatLeader's replayer](https://replayer.beatleader.com/).
+  The app has its own copy, built from [its source](https://github.com/BeatLeader/BeatLeader-Replayer), so maps open straight from your computer and nothing is
+  looked up on BeatSaver. "Perfect" cuts every note at its best; "Played" is a model of how people play. Clicking a problem in the report jumps
+  there. The game's stages come from BeatLeader the first time one is needed and are then kept. It needs a browser with WebGPU, such as a current Chrome or Edge.
+- **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
+  `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
+- **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
 
 ## Ranked rules
 
@@ -53,8 +56,23 @@ ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wik
 
 ## Are the maps better than bsgen 1.5.3?
 
-**No, not measurably.** By default the notes come from the same released models as 1.5.3. What this project adds is around them: ranked
-rules with repairs, more settings, the map report, filters for training and training on your own card. Two ways of improving the notes were tried:
+**They have fewer bad patterns. Otherwise they are about as good.** The notes still come from the released 1.5 models. New is a playtester made of plain
+rules: the model writes four versions of every 32 beats (two without a graphics card) and the one that plays best is kept. A half-minute from each of 40 songs held
+back from training here, with four drafts:
+
+| Per 100 swings | bsgen 1.5 | With the playtester | Change [95% interval] | Human maps |
+|---|---|---|---|---|
+| Resets | 0.19 | 0.05 | -0.14 [-0.29, -0.01] | 0.14 |
+| Moves people almost never map | 0.41 | 0.23 | -0.18 [-0.37, 0.00] | 0.64 |
+| Notes hidden behind others | 0.24 | 0.10 | -0.14 [-0.31, 0.00] | 0.04 |
+| Odd pairs for the two hands | 0.29 | 0.30 | +0.01 [-0.17, 0.20] | 0.17 |
+| All flaws, weighted | 1.7 | 0.8 | -0.9 [-1.7, -0.2] | 6.1 |
+
+Maps with at least one reset went from 22% to 10%. Human maps have more of most of these on purpose, so fewer isn't the same as more human: by the shapes and
+places of their notes the maps were as close to the human's as before (0.82 to 0.79 standard deviations, no clear change). The playtester picks by these same rules, so they show
+that it works, not how a map feels. No players have compared the maps side by side.
+
+Two other ways of improving the notes were tried and are not on:
 
 - **A critic that picks between drafts.** Phrase by phrase its picks were slightly closer to the human's (0.99 to 0.95 standard deviations, 88
   unseen maps). On whole maps that gain was gone. The first version even made them worse, by favouring fast one-handed bursts. After a fix, a
@@ -71,7 +89,7 @@ rules with repairs, more settings, the map report, filters for training and trai
 - **A retrained rhythm model.** It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 unseen maps were
   no closer to the human's, and density and note spacing were slightly further off. It isn't included.
 
-The map model has not been retrained here, because that needs a graphics card. No players have compared the maps side by side.
+The map model has not been retrained here, because that needs a graphics card. The Train page does it on yours.
 
 ## An 8 GB card such as an RTX 4060 laptop
 
@@ -80,18 +98,26 @@ still runs out, lower "Maps at the same time". Training splits a batch that does
 
 ## Train it further
 
-The Train page does all of this with buttons. As commands, in order:
+On the Train page, pick how far to go and press **Run all steps**. It gets the maps and runs every trainer and check one after the other,
+even with the page closed, as long as the app stays open. "Evening" takes about 4 hours on a laptop RTX 4060, "All out" several days;
+these are rough guesses. More maps and longer training are the best chance at a stronger model, but nobody can promise how much better it gets.
+
+The same as commands, in order:
 
 ```bash
-python launch.py train data --maps 1500
+python launch.py train data --maps 3000
 ```
 
 ```bash
-python launch.py train rhythm --minutes 60 --batch 8
+python launch.py train rhythm --minutes 90
 ```
 
 ```bash
-python launch.py train map --minutes 240 --batch 8
+python launch.py train map --minutes 180
+```
+
+```bash
+python launch.py train phrases --minutes 240 --rounds 3
 ```
 
 ```bash
@@ -105,6 +131,10 @@ python launch.py train fakes --songs 400
 ```bash
 python launch.py train critic --epochs 30
 ```
+
+**Training on whole phrases** is the step aimed at how maps feel. Learning to guess a mapper's next note never shows the model its own
+habits. Here it continues human maps from thousands of places, and learns to prefer the 32 beats the person mapped over the 32 it wrote. Each
+round is compared with the best so far on songs held back from training, and thrown away if it didn't get closer to people.
 
 To choose what kind of maps it learns from, use the filters on the Train page or `--filters`, for example tech maps ranked on BeatLeader with a
 difficulty between 7 and 12 stars. Maps you already have stay in the set, so remove them on the Train page first if you want one kind only.
@@ -125,7 +155,8 @@ at the end of training; `check` is for training you stopped early. The Models pa
 1. Timing finds the tempo and beat grid, following songs that drift.
 2. The rhythm model decides when notes come.
 3. A pattern plan and the map model place notes, bombs, walls and arcs, 32 beats at a time.
-4. If the critic is on, several drafts are written and it picks one.
+4. Several drafts are written for each 32 beats, and a playtester made of plain rules keeps the one with the fewest resets, twisted wrists,
+   tangled hands and moves people don't map.
 5. A star model rates the result, and it is made again if it is far from the stars asked for.
 6. The lighting model writes the show.
 
@@ -136,8 +167,10 @@ python -m pytest
 ```
 
 `native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
+`scripts/bundle_replayer.py` says how to update the preview.
 
 ## Licence and credit
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
+The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

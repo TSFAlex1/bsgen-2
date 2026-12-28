@@ -53,7 +53,8 @@ GROUPS = [
         num("arc_boost", "Arc push", -3, 6, 0.25, 0, "Makes arcs more likely wherever one is allowed."),
     ]),
     dict(id="quality", title="Quality", note="Time spent against polish", items=[
-        num("candidates", "Drafts per phrase", 1, 16, 1, None, "Ways to map each 32 beats that get written before one is kept. Auto writes one, or several with the critic on. More take longer and use more video memory.", auto=True),
+        num("candidates", "Drafts per phrase", 1, 16, 1, None, "Ways to map each 32 beats that get written before one is kept. Auto writes 4 on a graphics card and 2 without one. More take longer and use more video memory.", auto=True),
+        num("playtest", "Playtester", 0, 3, 0.1, 1.0, "Keeps the draft that plays best: fewest resets, twisted wrists, tangled hands and moves people don't map. 0 turns it off."),
         num("critic", "Critic strength", 0, 3, 0.1, 0.0, "An experiment: a second model picks between drafts. In tests it made whole maps no better, so it is off. 1 is what was tested."),
         num("star_tries", "Maps per difficulty", 1, 5, 1, None, "Whole maps made for each difficulty. The one closest to the stars you asked for is kept.", auto=True),
         num("star_climb", "Star overshoot", 0, 5, 0.25, 2.5, "How far above the asked stars a retry may aim to land on them."),
@@ -78,6 +79,7 @@ GROUPS = [
         num("repeat", "Keep the groove", 0, 10, 0.5, 4, "Keeps a returning part in the same feel, straight or triplet."),
         num("dry", "Avoid recycling", 0, 4, 0.1, 1, "Holds back note runs already used in parts that sound different."),
         num("max_loop", "Longest loop", 0, 64, 4, 16, "Beats a pattern may repeat back to back. 0 lifts the limit.", unit=" beats"),
+        pick("resets", "Resets", [dict(value="few", label="Only where needed"), dict(value="normal", label="As the model likes"), dict(value="never", label="Never by choice")], "few", "A reset makes a hand swing back without a note. People use them rarely; the model used them more than it had to."),
         num("turn", "Smooth flow", 0, 8, 0.5, 2.5, "Holds back swings that turn far from the natural way back."),
         num("hold", "Break up long streams", 0, 8, 0.5, 0, "Holds back one steady gap between hits going on too long."),
         flag("music_fit", "Pick drafts by the music", False, "Also prefers drafts whose biggest patterns land on the strongest hits."),
@@ -101,7 +103,7 @@ GROUPS = [
         text("title", "Song title", "Leave empty to read it from the file.", "From the file"),
         text("artist", "Artist", "Leave empty to read it from the file.", "From the file"),
         pick("format", "Map format", [dict(value="v3", label="v3 (current game)"), dict(value="v2", label="v2 (every viewer and old game versions)")], "v3", "v3 keeps exact wall shapes. v2 opens everywhere."),
-        flag("replay", "Make replays", False, "The player model plays every difficulty, so they open in BeatLeader's replayer right away. You can also do this later on the map page."),
+        flag("replay", "Make replays", False, "A model of how people play makes a replay file of every difficulty. The preview on the map page doesn't need one."),
         flag("lookup", "Find cover art online", True, "Sends the song title and artist to Deezer, Apple and MusicBrainz to find the cover. Off keeps everything on this computer."),
         dict(key="seed", label="Seed", type="number", default=None, help="The same seed and settings make the same map. Empty picks a new one every time.", placeholder="Random"),
         pick("device", "Run on", [dict(value="auto", label="Auto"), dict(value="cuda", label="Graphics card"), dict(value="cpu", label="Processor")], "auto", "Auto uses the graphics card when there is one."),
@@ -118,7 +120,7 @@ PRESETS = [
     dict(id="acc", label="Accuracy", note="Slow, centred, precise", set=dict(style_acc=100, bomb_amount="rare")),
     dict(id="dance", label="Dance", note="Flow, walls and movement", set=dict(style_midspeed=100, wall_amount="lots", arc_amount="lots")),
     dict(id="wild", label="Wild", note="Surprising and risky", set=dict(temp=1.15, xtc=0.6, cfg=1.2, dry=2, chain_amount="lots", copy=1)),
-    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(star_tries=1, rhythm_tries=4, lights="rules")),
+    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(candidates=1, star_tries=1, rhythm_tries=4, lights="rules")),
 ]
 
 
@@ -174,7 +176,7 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
         setattr(a, f"{k}_amount", None if v == "auto" else v)
         if v == "none" and k != "chain":
             setattr(a, f"no_{k}s", True)
-    same = ("walls", "arc_boost", "candidates", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
+    same = ("walls", "arc_boost", "candidates", "playtest", "resets", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
             "rhythm_cfg", "no_rhythm", "off_grid", "cfg", "temp", "top_p", "min_p", "xtc", "copy", "repeat", "dry", "max_loop", "music_fit",
             "pass_rating", "acc_rating", "tech_rating", "bpm", "offset_ms", "no_follow", "environment", "title", "artist", "format", "replay", "parallel",
             "turn", "hold", "ranked_spread")

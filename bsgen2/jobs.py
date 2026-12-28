@@ -11,6 +11,9 @@ LINE = re.compile(r"(?:(\w+): )?([\d.]+)★, NJS ([\d.]+): (\d+) notes, ([\d.]+)
 STAGES = ("queued", "listening", "rhythm", "mapping", "lights", "replay", "saving", "done")
 
 
+CARD = threading.Lock()  # held by whatever uses the graphics card: a map being made or a preview
+
+
 class Stopped(Exception):
     pass
 
@@ -106,7 +109,8 @@ class Queue:
                     self.wake.wait()
                 job = todo[0]
                 job.state, job.stage, job.began = "running", "listening", time.time()
-            self._run(job)
+            with CARD:
+                self._run(job)
 
     def _run(self, job):
         try:

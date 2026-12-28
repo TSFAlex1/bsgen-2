@@ -69,9 +69,20 @@ def options(kind):
     return out
 
 
+def kept(kind, i):
+    """The weights of a model saved under Models, or None."""
+    p = home() / "models" / i / f"{kind}.safetensors"
+    return p if i.isalnum() and p.exists() else None
+
+
 def pick(kind):
     want = choice(kind)
     have = options(kind)
+    if want.startswith("saved:"):
+        p = kept(kind, want[6:])
+        if p:
+            return p
+        want = "auto"
     if want == "base":
         return None
     if want != "auto":

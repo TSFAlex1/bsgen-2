@@ -1,3 +1,4 @@
+import preview from './preview.js';
 import {fill, $, h, api, toast, oops, clock, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
 import {wave} from './charts.js';
 import {app as _app, follow} from './app.js';
@@ -131,10 +132,10 @@ export default async function studio(root, app) {
   function summary() {
     const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), ready = (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt;
     const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
-    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (!value('critic') ? 1 : cuda ? 6 : 2), tries = value('star_tries') ?? (cuda ? 3 : 1);
+    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1);
     fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, star(l.stars)))),
-      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None']].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None']].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, 'Make the map'),
       !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
       h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); presetsBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === 0))); summary(); }}, 'Reset all settings')));
@@ -148,9 +149,21 @@ export default async function studio(root, app) {
   }
   const STAGE = {queued: 'Waiting', listening: 'Listening to the song', rhythm: 'Writing the rhythm', mapping: 'Placing notes', lights: 'Making the lights', replay: 'Playing the map', saving: 'Saving', done: 'Done'};
   let logOpen = false;
+  // a finished map plays right here
+  const doneBox = h('section', {class: 'finished', hidden: true}), NAMES = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus'];
+  let show3d = null, doneFor = null;
+  function drawDone(j) {
+    if (j?.state !== 'done' || !j.result) { if (doneFor) { doneFor = null; show3d.close(); doneBox.hidden = true; doneBox.replaceChildren(); } return; }
+    if (doneFor === j.id) return;
+    show3d?.close(); doneFor = j.id; doneBox.hidden = false; show3d = preview({cover: n => `api/library/${encodeURIComponent(n)}/cover`});
+    const levels = NAMES.filter(n => j.what.names.includes(n)), tabs = h('div', {class: 'tabs', role: 'tablist'});
+    const pick = n => { fill(tabs, levels.map(x => h('button', {role: 'tab', 'aria-selected': String(x === n), onclick: () => pick(x)}, x.replace('ExpertPlus', 'Expert+'), star(j.what.stars[j.what.names.indexOf(x)])))); show3d.show(j.result, n); };
+    fill(doneBox, h('header', null, h('div', {class: 'grow'}, h('h2', null, 'Your map is ready'), h('p', null, j.title)), levels.length > 1 && tabs, h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Full report')), show3d.box);
+    pick(levels.at(-1));
+  }
   let loginAgain = null;
   function drawJob(j) {
-    if (!j) return fill(live, );
+    drawDone(j); if (!j) return fill(live, );
     const on = ['queued', 'running'].includes(j.state);
     fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on && j.left != null ? `about ${clock(j.left)} left` : clock(j.seconds))),
       h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
@@ -164,8 +177,8 @@ export default async function studio(root, app) {
   app.listeners.add(drawJob);
 
   side.append(h('div', {class: 'panel'}, sum, live));
-  root.append(pickFile, coverIn, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Settings'), h('p', null, 'Start from a preset, then change anything.')), search), presetsBox, list, none)), side));
+  root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Settings'), h('p', null, 'Start from a preset, then change anything.')), search), presetsBox, list, none)), side));
   drawSong(); drawLevels(); drawGroups(); summary(); drawJob(app.job); if (S.song?.id) listen();
   api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});
-  return () => app.listeners.delete(drawJob);
+  return () => { app.listeners.delete(drawJob); show3d?.close(); };
 }

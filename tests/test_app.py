@@ -50,24 +50,16 @@ def test_models_can_be_switched():
 
 def test_training_page_works_without_data():
     d = web.get("/api/train").json()
-    assert d["maps"] == 0 and [s["id"] for s in d["steps"]] == ["data", "rhythm", "map", "check", "fakes", "critic"]
+    assert d["maps"] == 0 and [s["id"] for s in d["steps"]] == ["data", "rhythm", "map", "phrases", "check", "fakes", "critic"]
 
 
-def test_only_the_replayer_may_read_maps_from_outside():
+def test_other_sites_cannot_read_maps():
     (paths.LIBRARY / "one.zip").write_bytes(b"0123456789")
     (paths.LIBRARY / "one Expert.bsor").write_bytes(b"0123456789")
-    site, other = {"origin": server.REPLAYER}, {"origin": "https://example.com"}
     try:
-        r = web.get("/api/library/one/zip", headers=site)
-        assert r.status_code == 200 and r.headers["access-control-allow-origin"] == server.REPLAYER
-        r = web.get("/api/library/one/replay/one Expert.bsor", headers=dict(site, range="bytes=2-5"))
-        assert r.status_code == 206 and r.content == b"2345" and "content-range" in r.headers["access-control-expose-headers"].lower()
-        r = web.options("/api/library/one/zip", headers=dict(site, **{"access-control-request-method": "GET"}))
-        assert r.status_code == 204 and r.headers["access-control-allow-private-network"] == "true"
-        assert "access-control-allow-origin" not in web.get("/api/library/one/zip", headers=other).headers
-        for path in ("/api/library", "/api/meta", "/api/system", "/api/library/one/report"):
-            assert "access-control-allow-origin" not in web.get(path, headers=site).headers
-        assert web.post("/api/library/one/watch/Expert", headers=site).status_code == 403
+        for origin in ("https://example.com", "https://replayer.beatleader.com"):
+            assert "access-control-allow-origin" not in web.get("/api/library/one/zip", headers={"origin": origin}).headers
+            assert web.post("/api/library/one/watch/Expert", headers={"origin": origin}).status_code == 403
         w = web.get("/api/library/one/watch/Expert").json()
         assert w["state"] == "ready" and w["replay"].endswith(".bsor") and web.get("/" + w["replay"]).status_code == 200
         assert web.get("/api/library/one/watch/Hard").json()["state"] == "none"
@@ -83,7 +75,8 @@ def test_older_maps_are_made_readable_for_the_replayer():
         z.writestr("song.egg", b"abc")
     try:
         names = lambda r: zipfile.ZipFile(io.BytesIO(r.content))
-        z = names(web.get("/api/library/old/zip", headers={"origin": server.REPLAYER}))
+        from bsgen2 import relay
+        z = names(TestClient(relay.make(server.hosts, server.in_library, server.readable)).get("/bsgen/old/map.zip"))
         assert "千本桜 7★" in z.read("Info.dat").decode() and z.read("song.egg") == b"abc"
         assert web.get("/api/library/old/zip").content == p.read_bytes()
     finally:
