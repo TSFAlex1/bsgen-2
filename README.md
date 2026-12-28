@@ -50,6 +50,19 @@ ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wik
 [BeatLeader's current page](https://beatleader.wiki/en/ranking/rules/criteria) could only be read through search excerpts, with gaps filled from its
 [older 2022 wiki](https://github.com/BeatLeader/Ranking-Criteria/wiki). Rules marked "(2022)" are from there, so check those against the site.
 
+## Is it better than bsgen 1.5.3?
+
+Measured on 88 maps uploaded after 1.5.3 was released, so neither its models nor these have seen them (262 phrases, 95% intervals in brackets):
+
+| | One draft, as in 1.5.3 | The critic's pick of four | The human's map |
+|---|---|---|---|
+| Looks mapped by a person, marked by a second critic trained on other songs | -0.65 | **-0.07** | 1.41 |
+| Distance from the human's habits, no model involved (lower is better) | 0.99 | **0.95** | |
+
+- The gain in the first row is 0.58 [0.51, 0.65], which closes 28% of the gap to human maps. In the second it is a small but clear 0.04 [0.02, 0.07].
+- The critic still prefers the human's phrase over a draft 93% of the time, so these are not human maps yet.
+- The map model itself is the released 1.5 one until you train it on your card. No players have compared the maps side by side.
+
 <!-- results -->
 
 ## An 8 GB card such as an RTX 4060 laptop

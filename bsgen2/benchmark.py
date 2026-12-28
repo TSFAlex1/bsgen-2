@@ -45,6 +45,7 @@ def critic_part(a):
     from . import critic
     from .data import sets
     from .train.critic import load_windows
+    torch.set_num_threads(1)  # many tiny batches; more threads only get in each other's way
     songs = load_windows(a.data, "test", sets.diffs(a.data, "test"))
     A, B = critic.load(a.a), critic.load(a.b)
     main = critic.load(a.main) if a.main else None
