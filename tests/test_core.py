@@ -135,3 +135,14 @@ def test_released_rhythm_model_is_untouched_by_the_new_input():
             torch.full((1, 64), old.vocab.bos), torch.zeros(1, 64, dtype=torch.bool), torch.tensor([1.5]), torch.tensor([[5.0, 5.0]]))
     with torch.no_grad():
         assert torch.equal(old(T(f)[None], *rest), new(T(g)[None], *rest))
+
+
+def test_info_has_no_escape_codes(tmp_path):
+    """BeatLeader's replayer strips \\uXXXX from Info.dat, which breaks the file."""
+    import json
+    import numpy as np
+    from bsgen import export
+    notes = np.zeros(1, [("beat", "f8"), ("line", "i1"), ("layer", "i1"), ("color", "i1"), ("cut_dir", "i1")])
+    export.write_pack(tmp_path / "m", b"", 120.0, "千本桜 é", [dict(difficulty="Expert", stars=7, label="7★", njs=17, notes=notes)])
+    raw = (tmp_path / "m" / "Info.dat").read_bytes().decode("utf-8")
+    assert "\\u" not in raw and "千本桜 é" in raw and json.loads(raw)["_songName"] == "千本桜 é"

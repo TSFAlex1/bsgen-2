@@ -353,9 +353,30 @@ def map_cover(name: str):
     return Response(member(name, cover), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
 
+def readable(path):
+    """The zip with plain UTF-8 in Info.dat if it holds \\u escapes, which the replayer can't read. Older maps and other tools have them."""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            info = next(n for n in z.namelist() if n.lower().endswith("info.dat"))
+            raw = z.read(info).decode("utf-8-sig")
+            if "\\u" not in raw:
+                return None
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as o:
+                for n in z.namelist():
+                    o.writestr(n, json.dumps(json.loads(raw), ensure_ascii=False).encode() if n == info else z.read(n))
+        return out.getvalue()
+    except Exception:
+        return None
+
+
 @app.get("/api/library/{name}/zip")
-def map_zip(name: str):
+def map_zip(name: str, request: Request):
     p = in_library(name)
+    if request.headers.get("origin") == REPLAYER and (fixed := readable(p)):
+        return Response(fixed, media_type="application/zip")
     return FileResponse(p, filename=p.name)
 
 

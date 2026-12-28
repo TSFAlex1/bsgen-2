@@ -74,3 +74,17 @@ def test_only_the_replayer_may_read_maps_from_outside():
         assert web.post("/api/library/one/watch/..", headers={}).status_code in (400, 404, 405)
     finally:
         (paths.LIBRARY / "one.zip").unlink(), (paths.LIBRARY / "one Expert.bsor").unlink()
+
+
+def test_older_maps_are_made_readable_for_the_replayer():
+    p = paths.LIBRARY / "old.zip"
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("Info.dat", json.dumps({"_songName": "千本桜 7★"}))
+        z.writestr("song.egg", b"abc")
+    try:
+        names = lambda r: zipfile.ZipFile(io.BytesIO(r.content))
+        z = names(web.get("/api/library/old/zip", headers={"origin": server.REPLAYER}))
+        assert "千本桜 7★" in z.read("Info.dat").decode() and z.read("song.egg") == b"abc"
+        assert web.get("/api/library/old/zip").content == p.read_bytes()
+    finally:
+        p.unlink()

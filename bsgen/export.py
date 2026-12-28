@@ -122,7 +122,7 @@ def write_pack(folder: Path, audio: bytes, bpm: float, title: str, levels, tempo
             } for lv in levels],
         }],
     }
-    (folder / "Info.dat").write_text(json.dumps(info, indent=1))
+    (folder / "Info.dat").write_text(json.dumps(info, indent=1, ensure_ascii=False), encoding="utf-8")  # BeatLeader's replayer can't read \\u escapes
     files = ["Info.dat"]
     if cover:
         (folder / "cover.jpg").write_bytes(cover)
