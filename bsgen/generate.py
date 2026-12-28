@@ -169,8 +169,9 @@ def parser():
     ap.add_argument("--top-p", type=float, default=None, help="default: by the stars (sample.MAP_TOP_P)")
     ap.add_argument("--candidates", type=int, default=None,
                     help="windows drawn for every 32 beats; the critic keeps the one that reads most like a person mapped it "
-                         f"(default: {CANDIDATES} on a GPU, {CANDIDATES_CPU} without one)")
-    ap.add_argument("--critic", type=float, default=1.0, help="how much the critic's word counts between those windows (0: off, as in bsgen 1.5.3)")
+                         f"(default: 1, or with --critic {CANDIDATES} on a GPU and {CANDIDATES_CPU} without one)")
+    ap.add_argument("--critic", type=float, default=0.0, help="how much the critic's word counts between those windows (0: off, as in bsgen 1.5.3; "
+                    "on whole unseen songs it made maps no better)")
     ap.add_argument("--ranked", choices=["scoresaber", "beatleader"], help="follow this site's ranking criteria as far as a program can (bsgen2/ranked.py)")
     ap.add_argument("--ranked-spread", action="store_true", help="with --ranked scoresaber, also add the easier difficulties that site asks for")
     ap.add_argument("--music-fit", action="store_true",
@@ -308,7 +309,7 @@ def octave_want(args):
 
 def make_map(args, model=None, log=print, progress=None, player=None, lighter=None):
     if args.candidates is None:
-        args.candidates = CANDIDATES if str(args.device).startswith("cuda") else CANDIDATES_CPU
+        args.candidates = 1 if not args.critic else CANDIDATES if str(args.device).startswith("cuda") else CANDIDATES_CPU
     if args.seed is None:
         args.seed = int(np.random.default_rng().integers(1_000_000))
     log(f"seed {args.seed}")
@@ -707,7 +708,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
                       levels, subtitle=sub, tempo_changes=changes, fmt=args.format, cover=cover, artist=artist,
                       environment=args.environment)
     details = dict(title=title, artist=artist, ranked=args.ranked, bpm=bpm, seed=args.seed, scene=args.environment, seconds=round(dur, 2),
-                   models={k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm", "critic")},
+                   models=dict({k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm")}, critic=str(hub.pick("critic")) if critic_model is not None else "off"),
                    settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser")},
                    levels=[dict(difficulty=lv["difficulty"], asked=lv["stars"], est=lv["est"], njs=lv["njs"], fixes=lv.get("fixes") or [], on_sound=round(float(lv["on"]), 4),
                                 critic=lv.get("critic") or []) for lv in levels])

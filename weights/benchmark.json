@@ -1,20 +1,26 @@
 {
- "note": "88 maps uploaded after bsgen 1.5.3 came out, so no model has seen them. One draft per phrase against the critic's pick of four, by the same map model.",
+ "note": "48 maps kept out of the training here, a minute of each: one draft per phrase as in 1.5.3, against four drafts with the critic picking. Nothing came out clearly better, so the critic is off by default.",
  "rows": [
   {
-   "name": "Drafts look mapped by a person",
-   "about": "Marked by a second critic that learned from other songs. Higher is better.",
-   "old": "-0.65",
-   "new": "-0.07",
-   "human": "1.41",
-   "verdict": "better"
+   "name": "Numbers inside the human range",
+   "about": "Share of the map page's measurements that fall where most human maps of the same stars do. Higher is better.",
+   "old": "84.0%",
+   "new": "84.0%",
+   "verdict": "same"
   },
   {
-   "name": "Distance from the human mapper's habits",
-   "about": "Directions, lanes, rows, crossovers, travel and repeats in the same phrase, in standard deviations. No model involved. Lower is better.",
-   "old": "0.99",
-   "new": "0.95",
-   "verdict": "better"
+   "name": "Distance from the human's own map",
+   "about": "The same measurements against the human's map of the same minute, in standard deviations. Lower is better.",
+   "old": "0.76",
+   "new": "0.81",
+   "verdict": "worse"
+  },
+  {
+   "name": "Star miss",
+   "about": "How far the finished map is from the stars asked for, with one try per map. Lower is better.",
+   "old": "0.94",
+   "new": "0.94",
+   "verdict": "same"
   }
  ]
 }

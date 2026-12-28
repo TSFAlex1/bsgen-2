@@ -171,12 +171,39 @@ def make_one(x):
 
     from . import analysis
     args = ["--audio", audio, "--stars", str(stars), "--difficulty", "ExpertPlus", "--seed", str(seed), "--out", folder, "--no-lookup", "--star-tries", "1",
-            "--device", "cpu", *(["--candidates", "1", "--critic", "0"] if mode == "old" else ["--candidates", "4"])]
+            "--device", "cpu", *(["--candidates", "1", "--critic", "0"] if mode == "old" else ["--candidates", "4", "--critic", "1"])]
     a = generate.parser().parse_args(args)
     out = generate.run(a, generate.load_map_model(None, None, "cpu"), log=lambda *_: None)
     lv = analysis.report(out, wave=False)["levels"][0]
     m = {r["key"]: r["value"] for r in lv["metrics"]}
     return mode, dict(asked=stars, stars=lv["stars"], score=lv["score"], problems=100 * sum(p["level"] != "info" for p in lv["problems"]) / lv["counts"]["notes"], **m)
+
+
+def human_clip(f, info, row, start, end):
+    """The human's own map of the same stretch, in the same numbers."""
+    from bsgen import beatmap
+
+    from . import analysis
+    d = beatmap.read_difficulty(f, info, "Standard", row["name"])
+    cut = lambda x: x[(x["time"] >= start) & (x["time"] < end)]
+    return analysis.measure(cut(d.notes), cut(d.bombs), cut(d.walls), d.njs, info.bpm, row["name"])[0]
+
+
+def compare(rows):
+    """Whole maps, song by song. `apart` is how far a map is from the human's map of the same minute, over all the numbers the map page shows."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["song"], {})[r["mode"]] = r
+    by = [v for v in by.values() if len(v) == 3]
+    keys = [k for k in by[0]["human"] if k in by[0]["old"] and k not in ("mode", "song", "asked", "stars", "nps", "hps", "peak_nps", "on_sound")]  # rhythm is the same model on both sides
+    sd = {k: np.std([v["human"][k] for v in by]) + 1e-6 for k in keys}
+    miss = lambda v, m, k: min(abs(v[m][k] - v["human"][k]) / sd[k], 4.0)
+    out = {}
+    for name, f in dict(apart=lambda v, m: np.mean([miss(v, m, k) for k in keys]), score=lambda v, m: v[m]["score"], problems=lambda v, m: v[m]["problems"],
+                        star_miss=lambda v, m: abs(v[m]["stars"] - v[m]["asked"]), **{k: (lambda v, m, k=k: miss(v, m, k)) for k in keys}).items():
+        old, new = (np.array([f(v, m) for v in by]) for m in ("old", "new"))
+        out[name] = dict(old=round(float(old.mean()), 3), new=round(float(new.mean()), 3), change=spread(new - old))
+    return out
 
 
 def maps_part(a):
@@ -187,7 +214,7 @@ def maps_part(a):
 
     from .data import prepare, sets
     rows = {}
-    for r in sets.diffs(a.data, "test"):
+    for r in sets.diffs(a.data, a.split):
         if 4 <= r["stars"] <= 11 and r["seconds"] > 80:
             rows.setdefault(r["id"], r)
     ids = sorted(rows)
@@ -205,6 +232,7 @@ def maps_part(a):
                 info = beatmap.read_info(f)
                 src = Path(t) / f"{i}.ogg"
                 src.write_bytes(f.read(beatmap._member(f, info.audio_file)))
+                out.append(dict(human_clip(f, info, rows[i], 15, 15 + a.seconds), mode="human", song=i, asked=rows[i]["stars"], stars=rows[i]["stars"]))
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "15", "-t", str(a.seconds), "-i", str(src), str(wav)], check=True)
             for mode in ("old", "new"):
                 todo.append((str(wav), round(rows[i]["stars"] * 2) / 2, mode, str(Path(t) / f"{mode}{k}"), 100 + k, new))
@@ -230,7 +258,7 @@ def main():
     a = ap.parse_args()
     t0 = time.time()
     got = dict(critic=critic_part, rhythm=rhythm_part, write=write_part, maps=maps_part)[a.part](a)
-    print(json.dumps(got, indent=1) if a.part != "maps" else f"{len(got)} maps", f"\n{time.time() - t0:.0f} s")
+    print(json.dumps(got if a.part != "maps" else compare(got), indent=1), f"\n{time.time() - t0:.0f} s")
     if a.out:
         Path(a.out).write_text(json.dumps(got, indent=1))
 

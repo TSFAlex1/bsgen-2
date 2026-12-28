@@ -518,7 +518,7 @@ def remove_map(name: str):
 # models
 
 ABOUT = dict(map=("Map model", "Places every note, bomb, wall and arc"), rhythm=("Rhythm model", "Decides when notes come, hearing the whole song"),
-             critic=("Critic", "Picks the most human draft of every phrase"))
+             critic=("Critic", "Picks between drafts when Critic strength is above 0"))
 
 
 CHECKS = {"better": "Writes better than the original on test songs", "same": "Not clearly better than the original on test songs",
@@ -573,7 +573,7 @@ STEPS = [
          options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
     dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs. Do this again after training the map model.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
-    dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from the human maps.",
+    dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from the human maps. Only matters if you turn Critic strength up.",
          options=[dict(key="epochs", label="Rounds", default=30, min=2, max=200)]),
 ]
 

@@ -1,8 +1,9 @@
 # BSGen 2
 
 Makes Beat Saber maps from any song, on your own computer. It is an independent fork of
-[cata02222/bsgen](https://github.com/cata02222/bsgen) 1.5.3 with a critic that picks between drafts, training you can run
-yourself, ranked-rules checks and a full app around it.
+[cata02222/bsgen](https://github.com/cata02222/bsgen) 1.5.3 with a full app around it, ranked-rules repairs and checks,
+training you can run yourself and an optional critic that picks between drafts. The maps themselves are about as good as 1.5.3's; the
+measurements are [below](#are-the-maps-better-than-bsgen-153).
 
 ## Start it
 
@@ -50,28 +51,32 @@ ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wik
 [BeatLeader's current page](https://beatleader.wiki/en/ranking/rules/criteria) could only be read through search excerpts, with gaps filled from its
 [older 2022 wiki](https://github.com/BeatLeader/Ranking-Criteria/wiki). Rules marked "(2022)" are from there, so check those against the site.
 
-## Is it better than bsgen 1.5.3?
+## Are the maps better than bsgen 1.5.3?
 
-Measured on 88 maps uploaded after 1.5.3 was released, so neither its models nor these have seen them (262 phrases, 95% intervals in brackets):
+**No, not measurably.** By default the notes come from the same released models as 1.5.3. What this project adds is around them: ranked
+rules with repairs, more settings, the map report, filters for training and training on your own card. Two ways of improving the notes were tried:
 
-| | One draft, as in 1.5.3 | The critic's pick of four | The human's map |
-|---|---|---|---|
-| Looks mapped by a person, marked by a second critic trained on other songs | -0.65 | **-0.07** | 1.41 |
-| Distance from the human's habits, no model involved (lower is better) | 0.99 | **0.95** | |
+- **A critic that picks between drafts.** Phrase by phrase its picks were slightly closer to the human's (0.99 to 0.95 standard deviations, 88
+  unseen maps). On whole maps that gain was gone. The first version even made them worse, by favouring fast one-handed bursts. After a fix, a
+  minute each of 48 maps kept out of the training here gave:
 
-- The gain in the first row is 0.58 [0.51, 0.65], which closes 28% of the gap to human maps. In the second it is a small but clear 0.04 [0.02, 0.07].
-- The critic still prefers the human's phrase over a draft 93% of the time, so these are not human maps yet.
-- A retrained rhythm model was tried and left out. It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 of
-  the same maps were no closer to the human's: hits matched equally well (80% and 81%), and density and note spacing were slightly further off.
-  So the rhythm model is still the released 1.5 one too.
-- The map model itself is the released 1.5 one until you train it on your card. No players have compared the maps side by side.
+  | | One draft, as in 1.5.3 | Critic's pick of four | Change [95% interval] |
+  |---|---|---|---|
+  | Numbers inside the human range (higher is better) | 84.0% | 84.0% | 0.0 [-2.7, 2.6] |
+  | Distance from the human's own map (lower is better) | 0.76 | 0.81 | +0.05 [0.00, 0.09] |
+  | Star miss, one try (lower is better) | 0.94 | 0.94 | 0.00 [-0.11, 0.11] |
 
-<!-- results -->
+  So it is off. "Critic strength" turns it on. 32 of these maps are from after 1.5.3's release; the other 16 were only held back from
+  training here, so 1.5.3 may have seen them.
+- **A retrained rhythm model.** It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 unseen maps were
+  no closer to the human's, and density and note spacing were slightly further off. It isn't included.
+
+The map model has not been retrained here, because that needs a graphics card. No players have compared the maps side by side.
 
 ## An 8 GB card such as an RTX 4060 laptop
 
-The defaults are meant for it: half precision, 6 drafts per phrase and as many maps side by side as free memory allows. If memory
-still runs out, lower "Maps at the same time" first, then "Drafts per phrase". Training splits a batch that doesn't fit by itself.
+The defaults are meant for it: half precision and as many maps side by side as free memory allows. If memory
+still runs out, lower "Maps at the same time". Training splits a batch that doesn't fit by itself.
 
 ## Train it further
 
@@ -108,8 +113,8 @@ difficulty between 7 and 12 stars. Maps you already have stay in the set, so rem
 python launch.py train data --maps 300 --filters "{\"styles\": [\"tech\"], \"ranked\": \"beatleader\", \"stars\": [7, 12]}"
 ```
 
-The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model gains the most from a night
-on a graphics card. Every trainer keeps the best step by a set of songs held back from training.
+The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model is the one that needs a
+graphics card, and a night suits it. Every trainer keeps the best step by a set of songs held back from training.
 
 Guessing a mapper's next note better doesn't always mean writing better songs, so the rhythm and map models are also checked: the new
 and the original version write the same unseen songs, and the new one is used only if it ends up closer to what the human did. This runs
@@ -119,8 +124,8 @@ at the end of training; `check` is for training you stopped early. The Models pa
 
 1. Timing finds the tempo and beat grid, following songs that drift.
 2. The rhythm model decides when notes come.
-3. A pattern plan and the map model place notes, bombs, walls and arcs, 32 beats at a time, in several drafts.
-4. The critic scores the drafts and the best one is kept.
+3. A pattern plan and the map model place notes, bombs, walls and arcs, 32 beats at a time.
+4. If the critic is on, several drafts are written and it picks one.
 5. A star model rates the result, and it is made again if it is far from the stars asked for.
 6. The lighting model writes the show.
 

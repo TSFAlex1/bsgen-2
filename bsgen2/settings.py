@@ -53,8 +53,8 @@ GROUPS = [
         num("arc_boost", "Arc push", -3, 6, 0.25, 0, "Makes arcs more likely wherever one is allowed."),
     ]),
     dict(id="quality", title="Quality", note="Time spent against polish", items=[
-        num("candidates", "Drafts per phrase", 1, 16, 1, None, "Ways to map each 32 beats that get written before the critic picks one. More drafts take longer and use more video memory.", auto=True),
-        num("critic", "Critic strength", 0, 3, 0.1, 1.0, "How much the critic's word counts when drafts are compared. 0 picks by note count alone."),
+        num("candidates", "Drafts per phrase", 1, 16, 1, None, "Ways to map each 32 beats that get written before one is kept. Auto writes one, or several with the critic on. More take longer and use more video memory.", auto=True),
+        num("critic", "Critic strength", 0, 3, 0.1, 0.0, "An experiment: a second model picks between drafts. In tests it made whole maps no better, so it is off. 1 is what was tested."),
         num("star_tries", "Maps per difficulty", 1, 5, 1, None, "Whole maps made for each difficulty. The one closest to the stars you asked for is kept.", auto=True),
         num("star_climb", "Star overshoot", 0, 5, 0.25, 2.5, "How far above the asked stars a retry may aim to land on them."),
         num("rhythm_tries", "Rhythm drafts", 1, 64, 1, 16, "Rhythms written for each difficulty before one is picked."),
@@ -111,14 +111,14 @@ GROUPS = [
 
 PRESETS = [
     dict(id="balanced", label="Balanced", note="A bit of everything", set={}),
-    dict(id="scoresaber", label="ScoreSaber", note="By its ranking criteria", set=dict(ranked="scoresaber", candidates=8, critic=1.2, temp=0.85, xtc=0.15, turn=4)),
-    dict(id="beatleader", label="BeatLeader", note="By its ranking criteria", set=dict(ranked="beatleader", candidates=8, critic=1.2, temp=0.9, xtc=0.2, turn=3)),
-    dict(id="tech", label="Tech", note="Angles and crossovers", set=dict(style_tech=100, candidates=8, arc_amount="normal", chain_amount="rare")),
+    dict(id="scoresaber", label="ScoreSaber", note="By its ranking criteria", set=dict(ranked="scoresaber", temp=0.85, xtc=0.15, turn=4)),
+    dict(id="beatleader", label="BeatLeader", note="By its ranking criteria", set=dict(ranked="beatleader", temp=0.9, xtc=0.2, turn=3)),
+    dict(id="tech", label="Tech", note="Angles and crossovers", set=dict(style_tech=100, arc_amount="normal", chain_amount="rare")),
     dict(id="speed", label="Speed", note="Streams and fast swings", set=dict(style_speed=100, wall_amount="rare", arc_amount="rare")),
     dict(id="acc", label="Accuracy", note="Slow, centred, precise", set=dict(style_acc=100, bomb_amount="rare")),
     dict(id="dance", label="Dance", note="Flow, walls and movement", set=dict(style_midspeed=100, wall_amount="lots", arc_amount="lots")),
     dict(id="wild", label="Wild", note="Surprising and risky", set=dict(temp=1.15, xtc=0.6, cfg=1.2, dry=2, chain_amount="lots", copy=1)),
-    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(candidates=1, star_tries=1, rhythm_tries=4, lights="rules")),
+    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(star_tries=1, rhythm_tries=4, lights="rules")),
 ]
 
 

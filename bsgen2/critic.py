@@ -3,6 +3,8 @@
 bsgen 1.5.3 writes each 32-beat window once and keeps it. Here the map model writes several and the critic keeps the one
 that reads most like a person mapped it. Human and generated training windows sit on the same songs and the same hit
 times, so it can only learn from the patterns, not from the rhythm.
+
+Phrase by phrase its picks are a little closer to the human's, but whole maps came out no better, so it is off unless asked for.
 """
 import json
 from pathlib import Path
@@ -133,13 +135,47 @@ def load(path, dev="cpu"):
     return m.to(dev).eval()
 
 
+TRAITS = ("swing_speed", "diagonals", "sideways", "dots", "top_row", "middle_row", "crossed", "doubles")
+STRAY = 2.0
+ENOUGH = 48  # notes before shares mean anything
+
+
+def human_range(stars):
+    """{trait: (low, high)} holding the middle 80% of human maps around these stars."""
+    from . import analysis
+    nm = analysis.norms()
+    if not nm["bands"]:
+        return {}
+    b = int(np.clip(np.searchsorted(nm["bands"], stars, "right") - 1, 0, len(nm["bands"]) - 2))
+    return {k: (q[0], q[2]) for k in TRAITS if (q := nm["metrics"].get(k, [None] * 99)[b])}
+
+
+def outside(ev, beat_times, offset, limits):
+    """How far a map as written so far strays out of the human range, over all traits; 1 is half the range's width in one of them."""
+    n = ev[ev["kind"] == NOTE]
+    if len(n) < ENOUGH or not limits:
+        return 0.0
+    d, x, row, hand = n["dir"], n["cell"] % 4, n["cell"] // 4, n["hand"]
+    sw = ev[(ev["kind"] == SWING) & ~ev["air"]]
+    speed = [30 / np.maximum(np.diff(beat_to_sec(np.unique(sw["tick"][sw["hand"] == h]) / TICKS + offset, beat_times)), 1e-3) for h in (0, 1)]
+    speed = np.concatenate(speed)
+    both = np.intersect1d(n["tick"][hand == 0], n["tick"][hand == 1])
+    m = dict(swing_speed=float(np.percentile(speed, 95)) if len(speed) else 0.0, diagonals=np.mean((d >= 4) & (d < 8)), sideways=np.mean((d == 2) | (d == 3)),
+             dots=np.mean(d == 8), top_row=np.mean(row == 2), middle_row=np.mean(row == 1), crossed=np.mean(((hand == 0) & (x >= 2)) | ((hand == 1) & (x <= 1))),
+             doubles=len(both) / max(len(np.unique(n["tick"])), 1))
+    far = 0.0
+    for k, (lo, hi) in limits.items():
+        far += min(max(lo - m[k], m[k] - hi, 0.0) / max((hi - lo) / 2, 1e-3), 2.0)
+    return far
+
+
 class Judge:
     """What the sampler calls to choose between the windows it drew."""
 
     def __init__(self, critic, logmel, fps, beat_times, offset, n_beats, stars, dev="cpu", strength=1.0):
         self.critic, self.bt, self.offset, self.stars, self.dev = critic, beat_times, offset, stars, dev
         self.detail = rhythm.song_detail(logmel, fps, beat_times, offset, n_beats).astype(np.float32)
-        self.strength = strength
+        self.strength, self.limits = strength, human_range(stars)
         self.log = []
 
     @torch.no_grad()
@@ -162,6 +198,9 @@ class Judge:
         counts = np.array([np.sum(w["kind"] == NOTE) for w in windows], float)
         # a critic can like an empty-looking window for the wrong reasons; stay near what the draws agree on
         off = np.abs(np.log((counts + 1) / (np.median(counts) + 1)))
-        s = self.strength * s - 2.0 * np.maximum(off - 0.2, 0)
+        # phrase by phrase the critic drifts to fast one-handed bursts and diagonals, so what a draft does to the whole map counts too
+        so_far = prev[prev["tick"] < new0]
+        stray = np.array([outside(np.concatenate([so_far, w]), self.bt, self.offset, self.limits) for w in windows])
+        s = self.strength * s - 2.0 * np.maximum(off - 0.2, 0) - STRAY * stray
         self.log.append(dict(beat=new0 / TICKS, best=float(s.max()), mean=float(s.mean()), n=len(s)))
         return s

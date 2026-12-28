@@ -30,3 +30,21 @@ def test_a_trained_model_is_used_only_after_it_passed(tmp_path, monkeypatch):
     assert hub.pick("map") is None
     monkeypatch.setenv("BSGEN2_MAP", "trained")
     assert hub.pick("map") == best
+
+
+def test_a_map_that_strays_from_human_habits_is_marked_down():
+    from bsgen.tokens import EVENT_DTYPE, NOTE, SWING, TICKS
+    from bsgen2 import critic
+    beat_times = np.arange(400) * 0.5
+
+    def song(step):
+        ev = np.zeros(2 * 80, EVENT_DTYPE)
+        for k in range(80):
+            for j, kind in enumerate((SWING, NOTE)):
+                e = ev[2 * k + j]
+                e["tick"], e["kind"], e["hand"], e["cell"], e["dir"] = k * step, kind, k % 2, 1 + k % 2, k // 2 % 2
+        return ev
+    limits = dict(swing_speed=(20.0, 160.0))
+    assert critic.outside(song(TICKS), beat_times, 0.0, limits) == 0
+    assert critic.outside(song(TICKS // 8), beat_times, 0.0, limits) > 1
+    assert critic.outside(song(TICKS // 8)[:20], beat_times, 0.0, limits) == 0  # too short to tell
