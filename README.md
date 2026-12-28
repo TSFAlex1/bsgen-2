@@ -61,6 +61,9 @@ Measured on 88 maps uploaded after 1.5.3 was released, so neither its models nor
 
 - The gain in the first row is 0.58 [0.51, 0.65], which closes 28% of the gap to human maps. In the second it is a small but clear 0.04 [0.02, 0.07].
 - The critic still prefers the human's phrase over a draft 93% of the time, so these are not human maps yet.
+- A retrained rhythm model was tried and left out. It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 of
+  the same maps were no closer to the human's: hits matched equally well (80% and 81%), and density and note spacing were slightly further off.
+  So the rhythm model is still the released 1.5 one too.
 - The map model itself is the released 1.5 one until you train it on your card. No players have compared the maps side by side.
 
 <!-- results -->
@@ -87,6 +90,10 @@ python launch.py train map --minutes 240 --batch 8
 ```
 
 ```bash
+python launch.py train check
+```
+
+```bash
 python launch.py train fakes --songs 400
 ```
 
@@ -102,8 +109,11 @@ python launch.py train data --maps 300 --filters "{\"styles\": [\"tech\"], \"ran
 ```
 
 The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model gains the most from a night
-on a graphics card. Every trainer keeps the best step by a set of songs held back from training, and the Models page switches between
-the released, shipped and home-trained versions.
+on a graphics card. Every trainer keeps the best step by a set of songs held back from training.
+
+Guessing a mapper's next note better doesn't always mean writing better songs, so the rhythm and map models are also checked: the new
+and the original version write the same unseen songs, and the new one is used only if it ends up closer to what the human did. This runs
+at the end of training; `check` is for training you stopped early. The Models page shows the result and lets you choose any version yourself.
 
 ## How it works
 

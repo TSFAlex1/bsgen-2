@@ -50,7 +50,7 @@ def test_models_can_be_switched():
 
 def test_training_page_works_without_data():
     d = web.get("/api/train").json()
-    assert d["maps"] == 0 and [s["id"] for s in d["steps"]] == ["data", "rhythm", "map", "fakes", "critic"]
+    assert d["maps"] == 0 and [s["id"] for s in d["steps"]] == ["data", "rhythm", "map", "check", "fakes", "critic"]
 
 
 def test_only_the_replayer_may_read_maps_from_outside():

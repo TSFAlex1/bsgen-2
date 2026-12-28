@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, sample
 
-from .. import paths
+from .. import check, paths
 from ..data import sets, windows
 from . import common
 
@@ -117,6 +117,8 @@ def main():
                 break
     log(event="done", step=step, best=best, before=base)
     (log.folder / "result.json").write_text(json.dumps(dict(before=base, after=best, steps=step, maps=len(rows))))
+    del model, avg, opt
+    check.after_training(a.out, "map", a.data, dev)
 
 
 if __name__ == "__main__":

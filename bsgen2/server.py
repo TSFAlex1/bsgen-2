@@ -521,6 +521,10 @@ ABOUT = dict(map=("Map model", "Places every note, bomb, wall and arc"), rhythm=
              critic=("Critic", "Picks the most human draft of every phrase"))
 
 
+CHECKS = {"better": "Writes better than the original on test songs", "same": "Not clearly better than the original on test songs",
+          "worse": "Worse than the original on test songs", "unsure": "Too few test songs to judge it", None: "Not checked against the original yet"}
+
+
 @app.get("/api/models")
 def models():
     from bsgen import hub
@@ -528,7 +532,10 @@ def models():
     for kind, (name, does) in ABOUT.items():
         opts = [dict(value="auto", label="Best available")]
         for n, p in hub.options(kind):
-            opts.append(dict(value=n, label={"trained": "Trained here", "shipped": "Comes with the app"}[n], size=p.stat().st_size))
+            opt = dict(value=n, label={"trained": "Trained here", "shipped": "Comes with the app"}[n], size=p.stat().st_size)
+            if n == "trained" and kind in hub.CHECKED:
+                opt["note"] = CHECKS[(hub.checked(kind) or {}).get("verdict")]
+            opts.append(opt)
         opts.append(dict(value="base", label="None" if kind == "critic" else "bsgen 1.5 as released"))
         now = hub.pick(kind)
         facts = {}
@@ -558,10 +565,12 @@ async def choose_models(request: Request):
 STEPS = [
     dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads well-rated maps from BeatSaver and reads them. The songs' zips are deleted once read. No account or token is needed.",
          options=[dict(key="maps", label="Maps", default=1500, min=20, max=8000)], filters=catalog.FILTERS),
-    dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Continues from the best rhythm model you have.",
+    dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Continues from the rhythm model in use, then checks whether the result writes better.",
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=1440), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
-    dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it.",
+    dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it. It is checked against the original at the end.",
          options=[dict(key="minutes", label="Minutes", default=240, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
+    dict(id="check", name="Check the trained models", module="bsgen2.check", note="Training does this by itself when it runs to the end. Do it here if you stopped it early. The app only uses a model that writes better than the original on songs it hasn't seen.",
+         options=[dict(key="songs", label="Songs", default=40, min=12, max=300)]),
     dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs. Do this again after training the map model.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
     dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from the human maps.",

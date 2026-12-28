@@ -3,7 +3,8 @@
     python -m bsgen2.data.fakes --split test --songs 90      # drafts by the map model on unseen songs
     python -m bsgen2.train.critic --half a --out runs/critic-a   (and b)
     python -m bsgen2.benchmark critic --a runs/critic-a/best.pt --b runs/critic-b/best.pt
-    python -m bsgen2.benchmark rhythm --new runs/rhythm/best.pt
+    python -m bsgen2.benchmark rhythm --new runs/rhythm/best.pt   # guessing the human's next beat
+    python -m bsgen2.benchmark write --new runs/rhythm/best.pt --songs 60   # writing whole rhythms alone
     python -m bsgen2.benchmark maps --songs 12               # whole maps by both, a minute of each song
 """
 import argparse
@@ -110,6 +111,56 @@ def rhythm_part(a):
     return dict(difficulties=len(got), old=spread(v[:, 0]), new=spread(v[:, 1]), change=spread(v[:, 1] - v[:, 0]), better=round(float(np.mean(v[:, 1] < v[:, 0])), 3))
 
 
+def rhythm_marks(t, human, logmel, fps, bt, off):
+    """A whole rhythm next to the one a person wrote for the same song and stars."""
+    from bsgen import rhythm
+    from bsgen.tokens import TICKS
+    t = np.unique(t)
+    near = lambda a, b: np.min(np.abs(a[:, None] - b[None]), 1) <= 2  # 1/24 of a beat
+    p, r = near(t, human).mean(), near(human, t).mean()
+    gaps = lambda x: np.histogram(np.log2(np.clip(np.diff(x) / TICKS, 1 / 16, 16)), np.arange(-4, 4.26, 0.25))[0] / max(len(x) - 1, 1)
+    return dict(match=2 * p * r / max(p + r, 1e-9), gaps=np.abs(gaps(t) - gaps(human)).sum() / 2, density=abs(np.log(len(t) / len(human))),
+                on_sound=rhythm.on_accents(t, rhythm.accents(logmel, fps), bt, off), repeats=abs(rhythm.bar_repeat(t) - rhythm.bar_repeat(human)),
+                loudness=abs(rhythm.loud_corr(t, logmel, fps, bt, off) - rhythm.loud_corr(human, logmel, fps, bt, off)))
+
+
+def write_one(x):
+    import torch
+
+    from .data import sets
+    row, which, tries, hot, *dev = x
+    dev = dev[0] if dev else "cpu"
+    torch.set_num_threads(1)
+    from bsgen import hub, rhythm
+    m = rhythm.loaded(str(which or hub.base_rhythm()), dev)
+    with np.load(row["file"]) as z:
+        logmel, fps, notes, bt = z["logmel"], float(z["fps"]), z[f"{row['name']}.notes"], z[f"{row['name']}.beat_times"]
+    human, off = sets.hit_ticks(notes, row["offset"]), row["offset"]
+    if hot is not None:
+        m.temp_add = hot
+    t = rhythm.best_of(m, logmel, fps, bt, off, row["n_beats"], row["stars"], tries, dev=dev, gen=torch.Generator(device=dev).manual_seed(7))
+    return row["id"], bool(which), rhythm_marks(np.asarray(t), human, logmel, fps, bt, off) if len(t) > 9 else None
+
+
+def write_part(a):
+    """Both rhythm models write whole songs by themselves, the way the app uses them. Unlike `rhythm`, nobody hands them the human's last beats."""
+    from .data import sets
+    by = {}
+    for r in sets.diffs(a.data, a.split):
+        if r["n_beats"] <= 700:
+            by.setdefault(r["id"], []).append(r)
+    ids = sorted(by)
+    ids = [ids[i] for i in np.random.default_rng(5).permutation(len(ids))][a.skip:a.skip + a.songs]
+    todo = [(by[i][k % len(by[i])], w, a.tries, a.temp_add if w else None) for k, i in enumerate(ids) for w in (None, a.new)]
+    got = {}
+    with ProcessPoolExecutor(a.workers) as ex:
+        for i, w, m in ex.map(write_one, todo):
+            got.setdefault(i, {})[w] = m
+            print(len(got), i, "new" if w else "old", m and {k: round(float(v), 3) for k, v in m.items()}, flush=True)
+    v = [g for g in got.values() if g.get(False) and g.get(True)]
+    return {k: dict(old=spread([g[False][k] for g in v]), new=spread([g[True][k] for g in v]), change=spread([g[True][k] - g[False][k] for g in v])) for k in v[0][False]}
+
+
 def make_one(x):
     """One song, one difficulty, by one of the two set-ups, starting from the same audio, stars, tempo search and seed."""
     audio, stars, mode, folder, seed, new = x
@@ -166,16 +217,19 @@ def maps_part(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("part", choices=["critic", "rhythm", "maps"])
+    ap.add_argument("part", choices=["critic", "rhythm", "write", "maps"])
     ap.add_argument("--data", default=str(paths.DATA))
     ap.add_argument("--out", help="also write the numbers here")
     ap.add_argument("--a"), ap.add_argument("--b"), ap.add_argument("--main"), ap.add_argument("--new")
     ap.add_argument("--songs", type=int, default=12), ap.add_argument("--skip", type=int, default=0)
     ap.add_argument("--seconds", type=int, default=60), ap.add_argument("--workers", type=int, default=os.cpu_count())
+    ap.add_argument("--tries", type=int, default=8, help="rhythms written before the best is kept")
+    ap.add_argument("--split", default="test", help="val to tune on, test only to report")
+    ap.add_argument("--temp-add", type=float, help="added to the new rhythm model's sampling temperature")
     ap.add_argument("--new-map"), ap.add_argument("--new-rhythm"), ap.add_argument("--new-critic")
     a = ap.parse_args()
     t0 = time.time()
-    got = dict(critic=critic_part, rhythm=rhythm_part, maps=maps_part)[a.part](a)
+    got = dict(critic=critic_part, rhythm=rhythm_part, write=write_part, maps=maps_part)[a.part](a)
     print(json.dumps(got, indent=1) if a.part != "maps" else f"{len(got)} maps", f"\n{time.time() - t0:.0f} s")
     if a.out:
         Path(a.out).write_text(json.dumps(got, indent=1))

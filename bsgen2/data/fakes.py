@@ -25,13 +25,13 @@ def human_events(z, r):
     return tokens.add_chains(ev, g("chains"), r["offset"])[0]
 
 
-def write(r, out, windows=WINDOWS, draws=DRAWS, map_ckpt=None, threads=1):
+def write(r, out, windows=WINDOWS, draws=DRAWS, map_ckpt=None, threads=1, dev=None):
     import torch
     from bsgen import hub, pattern, sample, songstars
     from bsgen.tokens import CONTEXT, TICKS, WINDOW
     if "map" not in _m:
         torch.set_num_threads(threads)
-        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        dev = dev or ("cuda" if torch.cuda.is_available() else "cpu")
         _m.update(map=sample.load_model(map_ckpt or hub.map_model(), dev), plan=pattern.load_plan(hub.pattern_plan()), dev=dev)
     with np.load(r["file"]) as z:
         lm, fps, bt = z["logmel"], float(z["fps"]), z[f"{r['name']}.beat_times"]

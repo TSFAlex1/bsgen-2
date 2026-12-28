@@ -8,7 +8,7 @@ export async function models(root) {
     const b = d.benchmark;
     fill(root, head('Models', 'What writes your maps, and which version of each is in use.'),
       h('div', {class: 'trio'}, d.models.map(m => h('section', {class: 'panel model'}, h('header', null, h('h2', null, m.name), h('p', null, m.does)),
-        h('div', {class: 'choices', role: 'radiogroup', 'aria-label': m.name}, m.options.map(o => h('label', null, h('input', {type: 'radio', name: m.kind, checked: m.choice === o.value, onchange: async () => { try { draw(await api('models', {[m.kind]: o.value})); toast(`${m.name} switched`); } catch (e) { oops(e); draw(d); } }}), h('span', null, h('b', null, o.label), o.size && h('small', null, bytes(o.size)))))),
+        h('div', {class: 'choices', role: 'radiogroup', 'aria-label': m.name}, m.options.map(o => h('label', null, h('input', {type: 'radio', name: m.kind, checked: m.choice === o.value, onchange: async () => { try { draw(await api('models', {[m.kind]: o.value})); toast(`${m.name} switched`); } catch (e) { oops(e); draw(d); } }}), h('span', null, h('b', null, o.label), o.size && h('small', null, bytes(o.size)), o.note && h('small', {class: 'why'}, o.note))))),
         dl([['In use', m.using === 'base' ? (m.kind === 'critic' ? 'None' : 'bsgen 1.5 as released') : /runs|best/.test(m.using) ? 'Trained here' : 'Comes with the app'], ...Object.entries(m.facts).filter(([, v]) => typeof v !== 'object').map(([k, v]) => [({before: 'Surprise before training', after: 'Surprise after training', steps: 'Training steps', maps: 'Difficulties learned from', auc: 'Tells human from AI', windows: 'Phrases learned from'})[k] || k, k === 'auc' ? Math.round(v * 100) + '%' : typeof v === 'number' ? (v % 1 ? fix(v, 3) : count(v)) : v])])))),
       b && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Measured against bsgen 1.5.3'), h('p', null, b.note)),
         h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, ['Measurement', 'bsgen 1.5.3', 'BSGen 2', 'Human maps', 'Result'].map(x => h('th', null, x)))), h('tbody', null, b.rows.map(r => h('tr', null, h('td', null, h('b', null, r.name), h('small', null, r.about)), h('td', null, r.old), h('td', null, r.new), h('td', null, r.human ?? '–'), h('td', null, h('span', {class: 'verdict ' + r.verdict}, {better: 'Better', same: 'No clear change', worse: 'Worse'}[r.verdict])))))))));
@@ -19,7 +19,7 @@ export async function models(root) {
 export async function train(root) {
   const val = store.get('train', {}); let timer, stop = false, busy = false;
   const steps = h('div', {class: 'steps'}), side = h('div', {class: 'stack'}), tail = h('pre', {id: 'log', class: 'tall'}), dataset = h('section', {class: 'panel'}), curves = h('div', {class: 'trio two'});
-  root.append(head('Train', 'Teach the models more, on your own graphics card. Do the steps in order; each one can be stopped and the best result so far is kept and used.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, steps, curves), side));
+  root.append(head('Train', 'Teach the models more, on your own graphics card. Do the steps in order; each one can be stopped and the best result so far is kept. A new rhythm or map model is used once it writes better than the original.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, steps, curves), side));
   side.append(dataset, h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Output')), tail));
   let shape = '';
   // which maps to download

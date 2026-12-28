@@ -1,0 +1,174 @@
+"""Finds out whether a model trained here really writes better than the original, on songs it didn't learn from.
+
+    python -m bsgen2.check            # the rhythm and map models trained on this computer
+    python -m bsgen2.check --kinds map --songs 60
+
+A model can get better at guessing a mapper's next note and still write worse songs by itself. So both versions write the same
+songs, and what counts is how far each ends up from what the human did there. Only a model that comes out ahead is used by itself.
+"""
+import argparse
+import json
+import multiprocessing
+import os
+import tempfile
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from bsgen import hub
+
+from . import benchmark, paths
+
+FEWEST = 12  # songs; with fewer, luck decides
+KINDS = ("rhythm", "map")
+NAMES = dict(rhythm="rhythm model", map="map model")
+
+
+def songs_for(data, songs, longest=None):
+    """One difficulty per song, from the songs kept aside for testing first and the ones held back from training after them."""
+    from .data import sets
+    out, seen = [], set()
+    for split in ("test", "val"):
+        by = {}
+        for r in sets.diffs(data, split):
+            if r["song"] not in seen and (longest is None or r["n_beats"] <= longest):
+                by.setdefault(r["song"], []).append(r)
+        names = sorted(by)
+        for k, i in enumerate(np.random.default_rng(11).permutation(len(names))):
+            if len(out) < songs:
+                rows = sorted(by[names[i]], key=lambda r: r["stars"])
+                out.append(rows[k % len(rows)])
+                seen.add(names[i])
+    return out
+
+
+def pool(device):
+    # started fresh, because a forked process can't use the graphics card
+    n = 1 if device.startswith("cuda") else max(min(os.cpu_count() or 2, 4), 1)
+    return ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"))
+
+
+def rhythm_far(rows, new, device, say):
+    """How far each version's rhythm is from the human's, song by song: hits, gaps between them, density, repetition and loudness."""
+    got = {}
+    with pool(device) as ex:
+        for k, (i, mine, m) in enumerate(ex.map(benchmark.write_one, [(r, w, 8, None, device) for r in rows for w in (None, new)])):
+            got.setdefault(i, {})[mine] = m
+            if k % 10 == 9:
+                say(f"rhythm model: {(k + 1) // 2} of {len(rows)} songs")
+    pairs = [g for g in got.values() if g.get(False) and g.get(True)]
+    keys = ("miss", "gaps", "density", "repeats", "loudness")
+    table = lambda mine: np.array([[1 - g[mine]["match"] if k == "miss" else g[mine][k] for k in keys] for g in pairs]).reshape(-1, len(keys))
+    old, mine = table(False), table(True)
+    usual = old.mean(0) + 1e-6
+    return [("Distance from the human", (old / usual).mean(1), (mine / usual).mean(1))]
+
+
+def map_far(rows, new, device, say):
+    """How far each version's drafts are from the human's phrase in the same place, first by the critic's marks and then, so that nothing
+    wins by fooling the critic, by plain counts of directions, lanes, rows, travel and repeats."""
+    import torch
+
+    from . import critic
+    from .data import fakes
+    from .train.critic import load_windows
+    judge = critic.load(hub.critic_model()) if hub.critic_model() else None
+
+    @torch.no_grad()
+    def behind(h, fs):
+        m = judge.score(critic.collate([h, *fs]))[0].numpy()
+        return float(m[0] - m[1:].mean())
+    found, marks = {}, {}
+    with tempfile.TemporaryDirectory() as t:
+        for mine, ckpt in ((False, str(hub.base_map())), (True, str(new))):
+            folder = Path(t) / str(mine) / "fakes" / "check"
+            folder.mkdir(parents=True)
+            with pool(device) as ex:
+                todo = [(r, folder / f"{r['id']}_{r['name']}.npz", dict(map_ckpt=ckpt, dev=device)) for r in rows]
+                for k, (_, err) in enumerate(ex.map(fakes._work, todo)):
+                    if err:
+                        print(err, flush=True)
+                    if k % 5 == 4:
+                        say(f"map model: {k + 1} of {len(rows)} songs by the {'new' if mine else 'original'} one")
+            songs = load_windows(folder.parent.parent, "check", rows)
+            found[mine] = {i: [(benchmark.traits(g[0][0]), [benchmark.traits(f) for f in g[0][1]]) for g in gs] for i, gs in songs}
+            marks[mine] = {i: np.mean([behind(*g[0]) for g in gs]) for i, gs in songs} if judge else {}
+    ids = sorted(set(found[False]) & set(found[True]))
+    if not ids:
+        return [("Distance from the human", np.zeros(0), np.zeros(0))]
+    humans = [h for i in ids for h, _ in found[False][i]]
+    sd = {k: np.std([h[k] for h in humans]) + 1e-6 for k in humans[0]}
+    far = lambda gs: np.mean([np.mean([abs(f[k] - h[k]) / sd[k] for k in sd]) for h, fs in gs for f in fs])
+    out = [("Distance from the human's habits", *(np.array([far(found[m][i]) for i in ids]) for m in (False, True)))]
+    if judge:
+        out.insert(0, ("Behind the human in the critic's marks", *(np.array([marks[m][i] for i in ids]) for m in (False, True))))
+    return out
+
+
+def verdict(measures):
+    """Better means clearly closer to the human by the first measure and not clearly further by any other."""
+    n = min(len(old) for _, old, _ in measures)
+    if n < FEWEST:
+        return dict(verdict="unsure", songs=n)
+    rows = [dict(name=k, old=round(float(old.mean()), 4), new=round(float(new.mean()), 4), change=benchmark.spread(new - old)) for k, old, new in measures]
+    worse = any(r["change"]["low"] > 0 for r in rows)
+    return dict(verdict="worse" if worse else "better" if rows[0]["change"]["high"] < 0 else "same", songs=n, measures=rows)
+
+
+SAYS = dict(better="writes better than the original, so the app uses it from now on.",
+            same="doesn't write clearly better than the original, so the app keeps using the original.",
+            worse="writes worse than the original, so the app keeps using the original.",
+            unsure=f"can't be judged: that takes at least {FEWEST} test songs. Download more maps. Until then the app uses the original.")
+
+
+def run(kinds=KINDS, songs=40, data=paths.DATA, device=None, say=lambda m: print(m, flush=True)):
+    import torch
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    out = {}
+    for kind in kinds:
+        best = hub.trained(kind)
+        if not best.exists():
+            continue
+        stamp = hub.stamp(best)
+        rows = songs_for(data, songs, 700 if kind == "rhythm" else None)
+        say(f"Checking the {NAMES[kind]} on {len(rows)} songs it didn't learn from")
+        far = dict(rhythm=rhythm_far, map=map_far)[kind]
+        got = verdict(far(rows, str(best), device, say)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
+        out[kind] = got
+        best.with_name("check.json").write_text(json.dumps(dict(got, stamp=stamp)))
+        for m in got.get("measures", ()):
+            c = m["change"]
+            say(f"{m['name']}: {m['old']:.3f} before, {m['new']:.3f} now, change {c['mean']:+.3f} (95% interval {c['low']:+.3f} to {c['high']:+.3f}). Lower is better.")
+        say(f"The {NAMES[kind]} trained here {SAYS[got['verdict']]}")
+    return out
+
+
+def after_training(out, kind, data, device):
+    """The last thing a trainer does, when it trained the model the app would use."""
+    if Path(out).resolve() == hub.trained(kind).parent.resolve():
+        import gc
+
+        import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        run((kind,), data=data, device=device)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default=str(paths.DATA))
+    ap.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
+    ap.add_argument("--songs", type=int, default=40)
+    ap.add_argument("--device")
+    a = ap.parse_args()
+    t0 = time.time()
+    if not run(a.kinds, a.songs, a.data, a.device):
+        print("Nothing to check yet. Train the rhythm or map model first.")
+    print(f"{time.time() - t0:.0f} s")
+
+
+if __name__ == "__main__":
+    main()

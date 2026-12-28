@@ -25,6 +25,9 @@ def fetch(*names):
     return [Path(hf_hub_download(REPO, n, revision=REVISION, token=False)) for n in names]
 
 
+CHECKED = ("rhythm", "map")  # trained here, these are only used by themselves once they wrote better than the original
+
+
 def choice(kind):
     """What the app's Models page was told to use: "auto", "base" (bsgen 1.5 as released) or a path."""
     env = os.environ.get(f"BSGEN2_{kind.upper()}")
@@ -37,9 +40,28 @@ def choice(kind):
         return "auto"
 
 
+def trained(kind):
+    return home() / "runs" / kind / "best.pt"
+
+
+def stamp(path):
+    s = Path(path).stat()
+    return [s.st_size, s.st_mtime_ns]
+
+
+def checked(kind):
+    """What bsgen2.check found about the model trained here, or None when that model has not been checked."""
+    p = trained(kind)
+    try:
+        got = json.loads(p.with_name("check.json").read_text())
+        return got if got["stamp"] == stamp(p) else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def options(kind):
     out = []
-    mine = home() / "runs" / kind / "best.pt"
+    mine = trained(kind)
     if mine.exists():
         out.append(("trained", mine))
     if (SHIPPED / f"{kind}.safetensors").exists():
@@ -58,6 +80,8 @@ def pick(kind):
                 return p
         if Path(want).exists():
             return Path(want)
+    if kind in CHECKED and (checked(kind) or {}).get("verdict") != "better":
+        have = [x for x in have if x[0] != "trained"]
     return have[0][1] if have else None
 
 

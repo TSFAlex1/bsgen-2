@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, rhythm
 
-from .. import paths
+from .. import check, paths
 from ..data import sets
 from . import common
 
@@ -134,6 +134,8 @@ def main():
         epoch += 1
     log(event="done", step=step, best=best, before=base)
     (log.folder / "result.json").write_text(json.dumps(dict(before=base, after=best, steps=step, maps=len(rows))))
+    del model, avg, opt
+    check.after_training(a.out, "rhythm", a.data, dev)
 
 
 if __name__ == "__main__":
