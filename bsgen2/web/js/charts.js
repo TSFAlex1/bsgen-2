@@ -40,7 +40,7 @@ export const legend = items => h('div', {class: 'legend'}, items.map(([n, c]) =>
 // columns; labels[i] names bar i
 export function bars(values, labels, {height = 130, color = 'var(--violet)', unit = '', every = 1, fmt = String} = {}) {
   const max = Math.max(...values, 1), total = values.reduce((a, b) => a + b, 0) || 1;
-  return h('div', {class: 'bars', style: {height: height + 'px'}}, values.map((v, i) => tipOn(h('div', null, h('i', {style: {height: v / max * 100 + '%', background: color}}), h('span', null, i % every ? '' : labels[i])),
+  return h('div', {class: 'bars', style: {height: height + 'px'}}, values.map((v, i) => tipOn(h('div', null, h('i', {style: {height: `calc((100% - 20px) * ${v / max})`, background: color}}), h('span', null, i % every ? '' : labels[i])),
     () => tipRows(`${labels[i]}${unit}`, [['', `${fmt(v)} (${Math.round(v / total * 100)}%)`]]))));
 }
 
