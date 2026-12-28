@@ -56,7 +56,7 @@ ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wik
 
 ## Are the maps better than bsgen 1.5.3?
 
-**They have fewer bad patterns. Otherwise they are about as good.** The notes still come from the released 1.5 models. New is a playtester made of plain
+**A little, by the measurements so far.** The notes still come from the released 1.5 models. New is a playtester made of plain
 rules: the model writes four versions of every 32 beats (two without a graphics card) and the one that plays best is kept. A half-minute from each of 40 songs held
 back from training here, with four drafts:
 
@@ -70,7 +70,11 @@ back from training here, with four drafts:
 
 Maps with at least one reset went from 22% to 10%. Human maps have more of most of these on purpose, so fewer isn't the same as more human: by the shapes and
 places of their notes the maps were as close to the human's as before (0.82 to 0.79 standard deviations, no clear change). The playtester picks by these same rules, so they show
-that it works, not how a map feels. No players have compared the maps side by side.
+that it works, not how a map feels.
+
+On finished maps the effect is smaller. In a minute each of 16 unseen songs, the maps came closer to the human's own (0.87 to 0.79 standard deviations, change
+-0.08 [-0.15, -0.01]), but resets were not clearly fewer (0.42 to 0.37 per 100 swings; human maps 0.59). That test was stopped early, so take it as a first
+look. No players have compared the maps side by side.
 
 Two other ways of improving the notes were tried and are not on:
 
