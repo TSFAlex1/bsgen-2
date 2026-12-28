@@ -596,6 +596,7 @@ async def rename_model(i: str, request: Request):
 def remove_model(i: str):
     if queue.busy() or train_running():
         raise HTTPException(409, "Wait for the map or training that is running to finish first.")
+    queue.forget_models()  # Windows keeps files that are in use
     kept.remove(i)
     p = paths.HOME / "models.json"
     if p.exists():  # whatever used it goes back to the best available
@@ -607,7 +608,6 @@ def remove_model(i: str):
 
 @app.get("/api/models/saved/{i}/export")
 def export_model(i: str):
-
     from starlette.background import BackgroundTask
     kept.where(i)
     f = tempfile.NamedTemporaryFile(dir=paths.HOME, suffix=".tmp", delete=False)

@@ -79,7 +79,6 @@ GROUPS = [
         num("repeat", "Keep the groove", 0, 10, 0.5, 4, "Keeps a returning part in the same feel, straight or triplet."),
         num("dry", "Avoid recycling", 0, 4, 0.1, 1, "Holds back note runs already used in parts that sound different."),
         num("max_loop", "Longest loop", 0, 64, 4, 16, "Beats a pattern may repeat back to back. 0 lifts the limit.", unit=" beats"),
-        pick("resets", "Resets", [dict(value="few", label="Only where needed"), dict(value="normal", label="As the model likes"), dict(value="never", label="Never by choice")], "few", "A reset makes a hand swing back without a note. People use them rarely; the model used them more than it had to."),
         num("turn", "Smooth flow", 0, 8, 0.5, 2.5, "Holds back swings that turn far from the natural way back."),
         num("hold", "Break up long streams", 0, 8, 0.5, 0, "Holds back one steady gap between hits going on too long."),
         flag("music_fit", "Pick drafts by the music", False, "Also prefers drafts whose biggest patterns land on the strongest hits."),
@@ -176,7 +175,7 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
         setattr(a, f"{k}_amount", None if v == "auto" else v)
         if v == "none" and k != "chain":
             setattr(a, f"no_{k}s", True)
-    same = ("walls", "arc_boost", "candidates", "playtest", "resets", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
+    same = ("walls", "arc_boost", "candidates", "playtest", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
             "rhythm_cfg", "no_rhythm", "off_grid", "cfg", "temp", "top_p", "min_p", "xtc", "copy", "repeat", "dry", "max_loop", "music_fit",
             "pass_rating", "acc_rating", "tech_rating", "bpm", "offset_ms", "no_follow", "environment", "title", "artist", "format", "replay", "parallel",
             "turn", "hold", "ranked_spread")

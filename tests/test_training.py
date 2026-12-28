@@ -179,3 +179,9 @@ def test_every_step_understands_what_its_plan_asks(plan, monkeypatch):
             importlib.import_module(s["module"]).main()
         for k, v in plan["options"][s["id"]].items():
             assert getattr(got.value.args[0], k) == v, (s["id"], k)
+
+
+def test_the_yardstick_covers_every_trait():
+    from bsgen2 import benchmark, check
+    t = dict(new=np.ones(4, int), dir=np.zeros(4, int), cont=np.zeros((4, 12)), hand=np.array([0, 1, 0, 1]), cell=np.arange(4))
+    assert set(benchmark.traits(t)) == set(check.SPREAD) and min(check.SPREAD.values()) > 0.01

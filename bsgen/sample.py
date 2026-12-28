@@ -382,15 +382,6 @@ def amount_push(have, notes, rate):
     return float(np.clip(AMOUNT_GAIN * np.log((rate * notes + 1) / (have + 1)), -AMOUNT_PULL, AMOUNT_PUSH))
 
 
-def reset_hook(amount):
-    """Holds back swings without a note, after which the hand has to cut the same way again. Where the rules need one it still comes."""
-    air = [VOCAB.swing(h, f, 1) for h in (0, 1) for f in (0, 1)]
-
-    def hook(lg, rules):
-        lg[:, air] -= amount
-    return hook
-
-
 def chain_hook(push, temp):
     def hook(lg, rules):
         sl = slice(VOCAB.chain0, VOCAB.chain0 + 2)

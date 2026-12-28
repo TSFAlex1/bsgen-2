@@ -171,7 +171,7 @@ def make_one(x):
 
     from . import analysis
     args = ["--audio", audio, "--stars", str(stars), "--difficulty", "ExpertPlus", "--seed", str(seed), "--out", folder, "--no-lookup", "--star-tries", "1",
-            "--device", "cpu", *(["--candidates", "1", "--playtest", "0", "--resets", "normal"] if mode == "old" else ["--candidates", "4"])]
+            "--device", "cpu", *(["--candidates", "1", "--playtest", "0"] if mode == "old" else ["--candidates", "4"])]
     a = generate.parser().parse_args(args)
     out = generate.run(a, generate.load_map_model(None, None, "cpu"), log=lambda *_: None)
     lv = analysis.report(out, wave=False)["levels"][0]

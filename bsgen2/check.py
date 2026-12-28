@@ -21,6 +21,10 @@ from bsgen import hub
 
 from . import benchmark, paths
 
+# how much each of benchmark.traits varies between 969 human phrases from 326 training songs. Fixed, because a few test songs can happen to
+# be all alike in one of them, which would make the tiniest difference there count for everything
+SPREAD = dict(dots=0.0976, diagonals=0.171, sideways=0.0755, top_row=0.115, middle_row=0.0976, outer=0.0943, crossed=0.113, travel=0.319, turn=0.0806,
+              repeat=0.0821, resets=0.0394)
 FEWEST = 12  # songs; with fewer, luck decides
 KINDS = ("rhythm", "map")
 NAMES = dict(rhythm="rhythm model", map="map model")
@@ -88,9 +92,7 @@ def map_far(rows, new, device, say, old=None):
     ids = sorted(set(found[False]) & set(found[True]))
     if not ids:
         return "Distance from the human", np.zeros(0), np.zeros(0)
-    humans = [h for i in ids for h, _ in found[False][i]]
-    sd = {k: np.std([h[k] for h in humans]) + 1e-6 for k in humans[0]}
-    far = lambda gs: np.mean([np.mean([abs(f[k] - h[k]) / sd[k] for k in sd]) for h, fs in gs for f in fs])
+    far = lambda gs: np.mean([np.mean([abs(f[k] - h[k]) / SPREAD[k] for k in SPREAD]) for h, fs in gs for f in fs])
     return "Distance from the human's habits", *(np.array([far(found[m][i]) for i in ids]) for m in (False, True))
 
 

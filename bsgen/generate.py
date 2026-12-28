@@ -74,7 +74,6 @@ HITS_UP = 0.45
 RHYTHM_AT_WANTED = False
 CANDIDATES, CANDIDATES_CPU = 6, 2  # with the critic
 TESTED, TESTED_CPU = 4, 2  # with the playtester alone
-RESETS = dict(normal=0.0, few=4.0, never=40.0)  # how hard a hand's empty way back is held off
 
 
 def pick_levels(stars, made, cost=None):
@@ -172,7 +171,6 @@ def parser():
     ap.add_argument("--candidates", type=int, default=None,
                     help=f"windows drawn for every 32 beats, of which the playtester keeps the best to play (default: {TESTED} on a GPU and {TESTED_CPU} without one)")
     ap.add_argument("--playtest", type=float, default=1.0, help="how much resets, twisted wrists, tangles and moves people don't map count against a window (0: off, as in bsgen 1.5.3)")
-    ap.add_argument("--resets", choices=list(RESETS), default="few", help="how freely the model may have a hand swing back without a note")
     ap.add_argument("--critic", type=float, default=0.0, help="how much the critic's word counts between those windows (0: off, as in bsgen 1.5.3; "
                     "on whole unseen songs it made maps no better)")
     ap.add_argument("--ranked", choices=["scoresaber", "beatleader"], help="follow this site's ranking criteria as far as a program can (bsgen2/ranked.py)")
@@ -533,7 +531,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             patterns = pattern.make_plan(pattern_plan, times, grid_times, 0.0, star, logmel, fps, song_summary,
                                          lift=(ask - star) * PLAN_LIFT + (0.0 if pattern_plan.get("style") else style_lift),
                                          rng=np.random.default_rng(args.seed), styles=styles)
-        hooks = [sample.reset_hook(RESETS[args.resets])] if RESETS[args.resets] else []
+        hooks = []
         judge = tester = None
         if critic_model is not None:
             from bsgen2 import critic

@@ -117,7 +117,7 @@ def put(kind, about, tensors, c, test=False):
     tmp = folder() / f".{i}"
     tmp.mkdir()
     try:
-        (tmp / f"{kind}.json").write_text(json.dumps(about, default=plain, ensure_ascii=False), encoding="utf-8")
+        (tmp / f"{kind}.json").write_text(json.dumps(about, default=plain), encoding="utf-8")
         save_file({k: v.contiguous().clone() for k, v in tensors.items()}, tmp / f"{kind}.safetensors")
         if test:
             try:
