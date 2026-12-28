@@ -454,7 +454,7 @@ def check(site, lv):
         add("Limits", "Map format before v4", "pass" if not str(lv.get("version", "3")).startswith("4") else "fail", note="v" + str(lv.get("version", "3")))
     else:
         span = float(np.ptp(nt))
-        add("R1.F", "At least 45 s from first to last note", "pass" if span >= s["notes_span"] else "fail", note=f"{span:.0f} s")
+        add("R1.F", "At least 45 s from first to last note", "pass" if span >= s["notes_span"] else "fail", note=f"{span:.1f} s")
         c = bad_chains(chains, notes)
         add("R6", "Chains are complete, not too early and leave time after them", "fail" if c else "pass", [(float(sec(chains["beat"][k])), "Chain " + x) for k, x in c])
 

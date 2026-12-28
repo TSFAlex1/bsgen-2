@@ -601,6 +601,8 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         if args.ranked and not args.no_lights and len(notes) and len(show) < np.ptp(notes["beat"]):
             show = lights.lightshow(notes, beat_times, logmel, fps, args.seed)
             say("lights: too few for a ranked map, so the simple rules wrote them")
+        if args.ranked and show and len(lv["bombs"]) and (early := float(lv["bombs"]["beat"].min())) < min(e[0] for e in show):
+            show = [(max(early - 1, 0.0), 4, 1), *show]  # the show starts with the notes, and bombs before them would be dark
         if show:
             say(f"lights: {len(show)} events, {len(show) / max(notes['beat'].max() - notes['beat'].min(), 1):.1f} per beat")
         lv["lights"] = show
