@@ -1,0 +1,142 @@
+import {fill, $, h, api, toast, oops, clock, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
+import {wave} from './charts.js';
+import {app as _app, follow} from './app.js';
+
+const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
+export default async function studio(root, app) {
+  const {meta} = app, defs = Object.fromEntries(meta.groups.flatMap(g => g.items).map(i => [i.key, i]));
+  const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, yt: '', cover: null, preset: store.get('preset', 'balanced')};
+  if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, njs: null, offset: null}));
+  const save = () => { store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
+  const value = k => S.values[k] ?? defs[k].default;
+  const njsFor = s => meta.njs[clamp(Math.round(s * 2), 0, 32)];
+
+  // song
+  const songBox = h('section', {class: 'song'});
+  const pickFile = h('input', {type: 'file', accept: AUDIO, id: 'song-file', class: 'sr', onchange: e => e.target.files[0] && load(e.target.files[0])});
+  async function load(file) {
+    if (/\.zip$/i.test(file.name)) { const f = new FormData(); f.append('file', file); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (e) { oops(e); } return; }
+    const f = new FormData(); f.append('file', file);
+    S.song = {name: file.name, state: 'sending'}; S.yt = ''; drawSong();
+    try { S.song = app.song = await api('songs', f); drawSong(); listen(); } catch (e) { S.song = app.song = null; drawSong(); oops(e); }
+  }
+  async function listen() {
+    const id = S.song.id;
+    while (S.song?.id === id && ['reading', 'timing'].includes(S.song.state) && root.isConnected) {
+      await new Promise(r => setTimeout(r, 600));
+      try { S.song = app.song = await api('songs/' + id); } catch (e) { S.song = app.song = null; oops(e); }
+      drawSong(); summary();
+    }
+  }
+  function drawSong() {
+    const s = S.song;
+    songBox.classList.toggle('empty-song', !s);
+    if (!s) {
+      const yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = e.target.value.trim(); summary(); }});
+      return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
+        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt)));
+    }
+    const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? fix(s.bpm, s.bpm % 1 ? 1 : 0) + ' BPM' : s.state === 'partly' ? '–' : '…'],
+      ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
+    fill(songBox, h('div', {class: 'songhead'}, s.cover ? h('img', {src: `api/songs/${s.id}/cover`, alt: ''}) : h('div', {class: 'nocover'}),
+      h('div', {class: 'grow'}, h('h1', null, s.title || s.name), h('p', null, s.artist || (s.state === 'sending' ? 'Loading…' : s.state === 'failed' ? '' : 'Unknown artist'))),
+      h('dl', {class: 'facts'}, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v)))),
+      h('button', {class: 'quiet', onclick: () => { S.song = app.song = null; drawSong(); summary(); }}, 'Change song')),
+      s.error && h('p', {class: 'note bad'}, s.error, s.state === 'partly' ? ' You can still make a map; set the BPM by hand if you know it.' : ''),
+      s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: fix(t.bpm, 0)})) : []}),
+      s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),
+        h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.stars = s.stars[l.name]); save(); drawLevels(); summary(); toast('Difficulties set to suit the song'); }}, 'Use these')));
+  }
+  for (const [ev, on] of [['dragover', 1], ['dragleave', 0], ['drop', 0]]) root.addEventListener(ev, e => { e.preventDefault(); root.classList.toggle('over', !!on); if (ev === 'drop' && e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
+
+  // difficulties
+  const levelsBox = h('section', {class: 'panel levels'});
+  function drawLevels() {
+    fill(levelsBox, h('header', null, h('h2', null, 'Difficulties'), h('p', null, 'Stars follow ranked maps. Note speed follows the stars until you set it.')),
+      h('div', {class: 'lhead'}, ['', 'Stars', '', 'Note speed', 'Jump offset', ''].map(x => h('span', null, x))),
+      S.levels.map((l, i) => {
+        const label = meta.difficulties[i].label, out = h('output'), njs = h('input', {type: 'number', step: .5, min: 6, max: 30, 'aria-label': `${label} note speed`}), off = h('input', {type: 'number', step: .1, min: -4, max: 4, placeholder: 'Auto', value: l.offset ?? '', 'aria-label': `${label} jump offset`});
+        const show = () => { fill(out, star(l.stars)); range.style.setProperty('--p', (l.stars - 1) / 14 * 100 + '%'); range.style.setProperty('--c', starHue(l.stars)); njs.placeholder = njsFor(l.stars); };
+        const range = h('input', {type: 'range', min: 1, max: 15, step: .5, value: l.stars, 'aria-label': `${label} stars`, oninput: e => { l.stars = +e.target.value; show(); save(); summary(); }});
+        njs.value = l.njs ?? ''; njs.onchange = () => { l.njs = njs.value === '' ? null : clamp(+njs.value, 6, 30); njs.value = l.njs ?? ''; save(); }; off.onchange = () => { l.offset = off.value === '' ? null : clamp(+off.value, -4, 4); off.value = l.offset ?? ''; save(); };
+        show();
+        const row = h('div', {class: 'level' + (l.on ? '' : ' off')}, h('label', {class: 'switch'}, h('input', {type: 'checkbox', checked: l.on, onchange: e => { l.on = e.target.checked; row.classList.toggle('off', !l.on); save(); summary(); }}), h('i'), h('b', null, label)), range, out, njs, off);
+        return row;
+      }));
+  }
+
+  // settings
+  const list = h('div', {class: 'groups'}), search = h('input', {type: 'search', id: 'find', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: () => filter()});
+  let mappers = null;
+  function control(d) {
+    const id = 'set-' + d.key, v = value(d.key), changed = () => S.values[d.key] !== undefined && S.values[d.key] !== d.default;
+    const row = h('div', {class: 'set ' + d.type, 'data-find': `${d.label} ${d.help}`.toLowerCase()});
+    const put = x => { if (x === d.default || x === '' || x == null) delete S.values[d.key]; else S.values[d.key] = x; S.preset = null; save(); row.classList.toggle('changed', changed()); presetsBox.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false')); summary(); };
+    const reset = h('button', {class: 'reset', title: `Back to ${d.auto ? 'auto' : 'the default'}`, 'aria-label': `Reset ${d.label}`, onclick: () => { put(null); row.replaceWith(control(d)); }}, icon(I.redo, 14));
+    let body;
+    if (d.type === 'range') {
+      const mid = v ?? ({temp: .9, top_p: .95, rhythm_temp: .8, rhythm_top_p: .95, rhythm_cfg: 1, candidates: 6, star_tries: 3, parallel: 3, nps: 5}[d.key] ?? (d.min + d.max) / 2);
+      const out = h('output', {for: id}), r = h('input', {type: 'range', id, min: d.min, max: d.max, step: d.step, value: mid});
+      const show = auto => { out.textContent = auto ? 'Auto' : +(+r.value).toFixed(2) + (d.unit || ''); r.style.setProperty('--p', (r.value - d.min) / (d.max - d.min) * 100 + '%'); r.classList.toggle('auto', auto); };
+      r.oninput = () => { show(false); put(+r.value); }; show(d.auto && v == null); body = [r, out];
+    } else if (d.type === 'switch') body = [h('label', {class: 'switch'}, h('input', {type: 'checkbox', id, checked: !!v, onchange: e => put(e.target.checked)}), h('i'))];
+    else if (d.type === 'select') body = d.options.length <= 5 ? [h('div', {class: 'seg', role: 'radiogroup', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'radio', name: id, checked: v === o.value, onchange: () => put(o.value)}), h('span', null, o.label))))]
+      : [h('select', {id, onchange: e => put(e.target.value)}, d.options.map(o => h('option', {value: o.value, selected: v === o.value}, o.label)))];
+    else if (d.type === 'mapper') { body = [h('input', {id, type: 'text', list: 'mappers', value: v || '', placeholder: 'Anyone', onchange: e => { const x = e.target.value.trim().toLowerCase(); if (x && mappers && !mappers.includes(x)) { toast('The model doesn’t know that mapper. Pick one from the list.', true); e.target.value = ''; put(''); } else put(x); }}), h('datalist', {id: 'mappers'}, (mappers || []).map(m => h('option', {value: m})))]; }
+    else body = [h('input', {id, type: d.type === 'number' ? 'number' : 'text', step: 'any', value: v ?? '', placeholder: d.placeholder || '', onchange: e => put(d.type === 'number' ? (e.target.value === '' ? null : +e.target.value) : e.target.value.trim())})];
+    row.append(h('div', {class: 'what'}, h('label', {for: id}, d.label), h('p', null, d.help)), h('div', {class: 'how'}, body), reset);
+    row.classList.toggle('changed', changed());
+    return row;
+  }
+  const open = new Set(store.get('open', ['ranked', 'style', 'objects', 'quality']));
+  function drawGroups() {
+    fill(list, ...meta.groups.map(g => h('details', {class: 'group', open: open.has(g.id), 'data-id': g.id, ontoggle: e => { if (search.value) return; e.target.open ? open.add(g.id) : open.delete(g.id); store.set('open', [...open]); }},
+      h('summary', null, h('b', null, g.title), h('span', null, g.note), h('em')), g.items.map(control))));
+  }
+  function filter() { const q = search.value.trim().toLowerCase(); let any = false; for (const g of list.children) { let n = 0; for (const s of g.querySelectorAll('.set')) { const ok = !q || s.dataset.find.includes(q); s.hidden = !ok; n += ok; } g.hidden = !n; any ||= n; g.open = q ? !!n : open.has(g.dataset.id); } none.hidden = !!any; }
+  const none = h('p', {class: 'dim', hidden: true}, 'No setting matches that.');
+  const presetsBox = h('div', {class: 'presets'}, meta.presets.map(p => h('button', {'aria-pressed': String(S.preset === p.id), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); presetsBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(meta.presets[i] === p))); summary(); }}, h('b', null, p.label), h('span', null, p.note))));
+
+  // make
+  const side = h('aside', {class: 'make'}), sum = h('div'), live = h('div', {class: 'live', 'aria-live': 'off'});
+  const coverIn = h('input', {type: 'file', id: 'cover', class: 'sr', accept: '.jpg,.jpeg,.png,.webp', onchange: e => { S.cover = e.target.files[0] || null; summary(); }});
+  function summary() {
+    const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), ready = (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt;
+    const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
+    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (cuda ? 6 : 2), tries = value('star_tries') ?? (cuda ? 3 : 1);
+    fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
+      h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, star(l.stars)))),
+      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None']].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, 'Make the map'),
+      !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
+      h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); presetsBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === 0))); summary(); }}, 'Reset all settings')));
+  }
+  async function make() {
+    const b = $('#go', side); b.disabled = true;
+    const f = new FormData(); f.append('request', JSON.stringify({song: S.song?.id, youtube: S.song ? null : S.yt, levels: S.levels.filter(l => l.on).map(({name, stars, njs, offset}) => ({name, stars, njs, offset})), settings: S.values}));
+    if (S.cover) f.append('cover', S.cover);
+    try { const j = await api('jobs', f); if (_app.following) toast('Added to the queue'); else { drawJob(j); follow(j.id); } } catch (e) { oops(e); }
+    b.disabled = false;
+  }
+  const STAGE = {queued: 'Waiting', listening: 'Listening to the song', rhythm: 'Writing the rhythm', mapping: 'Placing notes', lights: 'Making the lights', replay: 'Playing the map', saving: 'Saving', done: 'Done'};
+  let logOpen = false;
+  function drawJob(j) {
+    if (!j) return fill(live, );
+    const on = ['queued', 'running'].includes(j.state);
+    fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on && j.left != null ? `about ${clock(j.left)} left` : clock(j.seconds))),
+      h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
+      Object.entries(j.bars).map(([n, b]) => h('div', {class: 'mini'}, h('span', null, n.replace('ExpertPlus', 'Expert+')), h('div', {class: 'bar'}, h('i', {style: {width: b.done / b.total * 100 + '%'}})), h('em', null, Math.round(b.done / b.total * 100) + '%'))),
+      j.error && h('p', {class: 'note bad'}, j.error),
+      h('div', {class: 'row'}, on && h('button', {class: 'quiet', onclick: () => api(`jobs/${j.id}/stop`, undefined, 'POST').then(drawJobLater).catch(oops)}, 'Stop'), j.state === 'done' && h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Open the map'), j.state === 'done' && h('a', {class: 'button quiet', href: `api/library/${encodeURIComponent(j.result)}/zip`, download: ''}, 'Download zip')),
+      h('details', {class: 'log', open: logOpen, ontoggle: e => { logOpen = e.target.open; }}, h('summary', null, 'What it’s doing'), h('pre', {id: 'log'}, (j.log || []).map(([t, l]) => `${clock(t)}  ${l}`).join('\n'))));
+    const p = $('#log', live); if (p) p.scrollTop = p.scrollHeight;
+  }
+  const drawJobLater = j => { if (!_app.following) drawJob({..._app.job, ...j, log: _app.job?.log}); };
+  app.listeners.add(drawJob);
+
+  side.append(h('div', {class: 'panel'}, sum, live));
+  root.append(pickFile, coverIn, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Settings'), h('p', null, 'Start from a preset, then change anything.')), search), presetsBox, list, none)), side));
+  drawSong(); drawLevels(); drawGroups(); summary(); drawJob(app.job); if (S.song?.id) listen();
+  api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});
+  return () => app.listeners.delete(drawJob);
+}

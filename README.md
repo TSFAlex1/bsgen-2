@@ -1,0 +1,104 @@
+# BSGen 2
+
+Makes Beat Saber maps from any song, on your own computer. It is an independent fork of
+[cata02222/bsgen](https://github.com/cata02222/bsgen) 1.5.3 with a critic that picks between drafts, training you can run
+yourself, ranked-rules checks and a full app around it.
+
+## Start it
+
+Needs [Python 3.10 or newer](https://www.python.org/downloads/) and about 10 GB of disk. An NVIDIA card is used by itself when there is one.
+
+Windows: double-click `start.bat`. Linux:
+
+```bash
+./start.sh
+```
+
+The first start installs everything into a `.venv` folder here and downloads the released bsgen 1.5 weights, then opens
+<http://127.0.0.1:7860>. It only listens on your own computer.
+
+## What the app does
+
+- **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
+  50 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
+- **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
+  It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
+- **Watching a map**: maps open in [BeatLeader's replayer](https://replayer.beatleader.com/). A model of how people play makes the replay it needs.
+  Your browser may ask whether that site can reach your local network, because it reads the map from your computer. If your browser won't
+  allow it, download the replay and the zip and drop both onto the replayer.
+- **Library, Models, Train, System**: finished maps, which model does what, training with live curves, and what your computer can do.
+
+## Ranked rules
+
+Set "Make it by the rules of" to BeatLeader or ScoreSaber, or use one of the two presets. While making the map this:
+
+- keeps 1.5 s free at the start and 2 s at the end, adding silence to the song if needed
+- moves or turns notes that clash with the other hand, sit parallel in one swing or ask for two angles at once
+- removes bombs in a swing's way, bad walls, bad arcs, and chains (all of them for ScoreSaber, badly placed ones for BeatLeader)
+- keeps the names plain, moves remix and cover tags to the sub name, and makes sure there are enough lights
+- for ScoreSaber, adds the easier difficulties the song's length calls for
+
+The report then shows each rule as broken, worth a look or fine, with its place in the criteria. **Passing is not a promise that a map gets
+ranked.** Musical fit, emphasis, variety and metadata are judged by people. I found no rule on either site about maps made by a model,
+so ask the staff first and say how it was made. The mapper name stays "bsgen 2 (AI-generated)".
+
+ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wiki), read in December 2026.
+[BeatLeader's current page](https://beatleader.wiki/en/ranking/rules/criteria) could only be read through search excerpts, with gaps filled from its
+[older 2022 wiki](https://github.com/BeatLeader/Ranking-Criteria/wiki). Rules marked "(2022)" are from there, so check those against the site.
+
+<!-- results -->
+
+## An 8 GB card such as an RTX 4060 laptop
+
+The defaults are meant for it: half precision, 6 drafts per phrase and as many maps side by side as free memory allows. If memory
+still runs out, lower "Maps at the same time" first, then "Drafts per phrase". Training splits a batch that doesn't fit by itself.
+
+## Train it further
+
+The Train page does all of this with buttons. As commands, in order:
+
+```bash
+python launch.py train data --maps 1500
+```
+
+```bash
+python launch.py train rhythm --minutes 60 --batch 8
+```
+
+```bash
+python launch.py train map --minutes 240 --batch 8
+```
+
+```bash
+python launch.py train fakes --songs 400
+```
+
+```bash
+python launch.py train critic --epochs 30
+```
+
+The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model gains the most from a night
+on a graphics card. Every trainer keeps the best step by a set of songs held back from training, and the Models page switches between
+the released, shipped and home-trained versions.
+
+## How it works
+
+1. Timing finds the tempo and beat grid, following songs that drift.
+2. The rhythm model decides when notes come.
+3. A pattern plan and the map model place notes, bombs, walls and arcs, 32 beats at a time, in several drafts.
+4. The critic scores the drafts and the best one is kept.
+5. A star model rates the result, and it is made again if it is far from the stars asked for.
+6. The lighting model writes the show.
+
+## For developers
+
+```bash
+python -m pytest
+```
+
+`native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
+
+## Licence and credit
+
+AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
+Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

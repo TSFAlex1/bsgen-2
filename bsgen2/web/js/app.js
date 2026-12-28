@@ -1,0 +1,53 @@
+import {fill, $, $$, h, api, oops, clock, store, bytes} from './lib.js';
+import studio from './studio.js';
+import map from './viewer.js';
+import library from './library.js';
+import {models, train, system} from './lab.js';
+
+const PAGES = {studio, map, library, models, train, system};
+export const app = {meta: null, job: null, listeners: new Set(), go: to => { location.hash = to; }};
+let leave = null, turn = 0;
+
+async function route() {
+  const [name, ...rest] = location.hash.slice(1).split('/'), page = PAGES[name] ? name : 'studio', mine = ++turn;
+  if (leave) { try { leave(); } catch (e) { console.error(e); } leave = null; }
+  $$('#nav a').forEach(a => a.toggleAttribute('aria-current', a.hash === '#' + page));
+  const root = h('div', {class: 'page ' + page});
+  fill($('#page'), root); scrollTo(0, 0);
+  try {
+    const off = await PAGES[page](root, app, rest.map(decodeURIComponent));
+    if (mine === turn) leave = off; else off?.();
+  } catch (e) { fill(root, h('div', {class: 'empty'}, h('h2', null, 'This page couldn’t load'), h('p', null, e.message), h('button', {onclick: route}, 'Try again'))); }
+}
+
+// the job in progress is followed here, so it keeps going whatever page is open
+const lines = {};
+export async function follow(id) {
+  if (app.following === id) return;
+  app.following = id; lines[id] ||= [];
+  while (app.following === id) {
+    try {
+      const j = await api(`jobs/${id}?since=${lines[id].length}`);
+      lines[id].push(...j.log); j.log = lines[id]; app.job = j;
+      app.listeners.forEach(f => f(j)); chip(j);
+      if (!['queued', 'running'].includes(j.state)) { app.following = null; gpu(); next(); break; }
+    } catch (e) { if (/isn’t in the list/.test(e.message)) { app.following = null; app.job = null; break; } }
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+async function next() { const q = await api('jobs').catch(() => []); const j = q.filter(x => ['queued', 'running'].includes(x.state)).at(-1); if (j) follow(j.id); }
+function chip(j) {
+  const c = $('#chip'), on = ['queued', 'running'].includes(j.state);
+  c.className = j.state; c.style.setProperty('--p', j.part * 100 + '%');
+  fill(c, h('span', null, on ? `${Math.round(j.part * 100)}%  ${j.title}` : j.state === 'done' ? `Ready: ${j.title}` : j.state === 'failed' ? `Failed: ${j.title}` : ''));
+  c.hidden = j.state === 'stopped'; c.onclick = () => app.go(j.state === 'done' ? 'map/' + encodeURIComponent(j.result) : 'studio');
+}
+async function gpu() {
+  const d = await api('system').catch(() => null); if (!d) return; app.device = d;
+  const g = $('#gpu'); fill(g, h('i', {class: d.cuda ? 'good' : 'warn'}), h('span', null, d.cuda ? d.name.replace(/NVIDIA |GeForce /g, '') : 'No graphics card'), h('small', null, d.cuda ? `${bytes(d.total - d.free)} of ${bytes(d.total)}` : 'slow, on the processor'));
+}
+(async () => {
+  $('#chip').hidden = true;
+  try { app.meta = await api('meta'); } catch (e) { fill($('#page'), h('div', {class: 'empty'}, h('h2', null, 'Can’t reach the app'), h('p', null, e.message))); return; }
+  addEventListener('hashchange', route); route(); gpu(); next(); setInterval(() => document.hidden || gpu(), 15000);
+})().catch(oops);
