@@ -21,6 +21,10 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 - **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
   50 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
+- **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". Open "YouTube login" under the link box and pick the browser
+  you're signed in with. Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only
+  used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
+  used for downloads, so a spare one is safer. On the command line: `--cookies-from-browser firefox` or `--cookies FILE`.
 - **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
 - **Watching a map**: maps open in [BeatLeader's replayer](https://replayer.beatleader.com/). A model of how people play makes the replay it needs.

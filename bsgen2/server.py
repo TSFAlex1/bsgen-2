@@ -215,6 +215,44 @@ def song_cover(i: str):
     return Response(p.read_bytes(), media_type="image/jpeg")
 
 
+# YouTube sometimes only gives a video out to someone who is signed in
+
+COOKIES = paths.HOME / "youtube_cookies.txt"
+
+
+@app.get("/api/youtube")
+def youtube_login():
+    """Which login is used. The cookies themselves never leave the disk."""
+    p = paths.HOME / "youtube.json"
+    use = json.loads(p.read_text()).get("use", "none") if p.exists() else "none"
+    return dict(use="none" if use == "file" and not COOKIES.exists() else use, file=COOKIES.exists())
+
+
+@app.post("/api/youtube")
+async def set_youtube_login(request: Request):
+    from bsgen.youtube import BROWSERS
+    use = (await request.json()).get("use")
+    if use not in ("none", *BROWSERS):
+        raise HTTPException(400, "That browser isn't supported.")
+    COOKIES.unlink(missing_ok=True)
+    (paths.HOME / "youtube.json").write_text(json.dumps(dict(use=use)))
+    return youtube_login()
+
+
+@app.post("/api/youtube/cookies")
+async def add_youtube_cookies(file: UploadFile = File(...)):
+    from bsgen.youtube import youtube_cookies
+    raw = await file.read((8 << 20) + 1)
+    if len(raw) > 8 << 20:
+        raise HTTPException(413, "That file is too big to be a cookies.txt.")
+    text = youtube_cookies(raw.decode("utf-8-sig", "replace"))
+    COOKIES.unlink(missing_ok=True)
+    with open(os.open(COOKIES, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+    (paths.HOME / "youtube.json").write_text(json.dumps(dict(use="file")))
+    return youtube_login()
+
+
 # maps being made
 
 @app.post("/api/jobs")
@@ -237,6 +275,10 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         raise HTTPException(400, "Add a song first.")
     levels = r.get("levels") or []
     a = settings.to_args(r.get("settings") or {}, levels, audio, youtube, picture, paths.LIBRARY)
+    if youtube:
+        use = youtube_login()["use"]
+        a.cookies = str(COOKIES) if use == "file" else None
+        a.cookies_from_browser = use if use not in ("none", "file") else None
     if a.device.startswith("cuda") and not device_info()["cuda"]:
         raise HTTPException(400, "No CUDA graphics card was found. Set “Run on” to Auto or Processor, or see the System page.")
     if train_running():

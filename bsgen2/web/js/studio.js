@@ -5,7 +5,7 @@ import {app as _app, follow} from './app.js';
 const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
 export default async function studio(root, app) {
   const {meta} = app, defs = Object.fromEntries(meta.groups.flatMap(g => g.items).map(i => [i.key, i]));
-  const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, yt: '', cover: null, preset: store.get('preset', 'balanced')};
+  const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, yt: app.yt || '', cover: null, preset: store.get('preset', 'balanced')};
   if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, njs: null, offset: null}));
   const save = () => { store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
   const value = k => S.values[k] ?? defs[k].default;
@@ -17,7 +17,7 @@ export default async function studio(root, app) {
   async function load(file) {
     if (/\.zip$/i.test(file.name)) { const f = new FormData(); f.append('file', file); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (e) { oops(e); } return; }
     const f = new FormData(); f.append('file', file);
-    S.song = {name: file.name, state: 'sending'}; S.yt = ''; drawSong();
+    S.song = {name: file.name, state: 'sending'}; S.yt = app.yt = ''; drawSong();
     try { S.song = app.song = await api('songs', f); drawSong(); listen(); } catch (e) { S.song = app.song = null; drawSong(); oops(e); }
   }
   async function listen() {
@@ -28,13 +28,33 @@ export default async function studio(root, app) {
       drawSong(); summary();
     }
   }
+  // YouTube refuses some downloads until someone is signed in
+  function ytLogin(open) {
+    const names = {none: 'No login', firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave', opera: 'Opera', vivaldi: 'Vivaldi', chromium: 'Chromium', whale: 'Whale', safari: 'Safari'};
+    const said = h('p', {class: 'dim', 'aria-live': 'polite'}), id = open ? 'yt-file-2' : 'yt-file';
+    const sel = h('select', {'aria-label': 'Browser signed in to YouTube', onchange: () => api('youtube', {use: sel.value}).then(draw).catch(oops)});
+    const file = h('input', {type: 'file', accept: '.txt,text/plain', class: 'sr', id, onchange: async () => {
+      if (!file.files[0]) return;
+      const f = new FormData(); f.append('file', file.files[0]); file.value = '';
+      try { draw(await api('youtube/cookies', f)); } catch (e) { oops(e); }
+    }});
+    function draw(s) {
+      fill(sel, Object.entries(names).map(([v, n]) => h('option', {value: v}, n)), s.use === 'file' && h('option', {value: 'file'}, 'cookies.txt file'));
+      sel.value = s.use;
+      fill(said, s.use === 'none' ? 'Pick the browser you’re signed in to YouTube with. On Windows, Firefox is the one that works; Chrome and Edge usually block this.'
+        : s.use === 'file' ? 'Your cookies.txt is set up. Only its YouTube lines were kept, on this computer.' : `${names[s.use]}’s YouTube login is used when a video needs it.`);
+    }
+    api('youtube').then(draw).catch(() => {});
+    return h('details', {class: 'ytlogin', open: !!open}, h('summary', null, 'YouTube login'), h('div', {class: 'row'}, sel, file, h('label', {class: 'quiet button', for: id}, 'Use a cookies.txt')), said,
+      h('p', {class: 'dim'}, 'It’s only used if YouTube asks for a sign-in. YouTube can suspend accounts used for downloads, so a spare account is safer.'));
+  }
   function drawSong() {
     const s = S.song;
     songBox.classList.toggle('empty-song', !s);
     if (!s) {
-      const yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = e.target.value.trim(); summary(); }});
+      const yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = app.yt = e.target.value.trim(); summary(); }});
       return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
-        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt)));
+        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt), ytLogin()));
     }
     const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? fix(s.bpm, s.bpm % 1 ? 1 : 0) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
@@ -120,13 +140,14 @@ export default async function studio(root, app) {
   }
   const STAGE = {queued: 'Waiting', listening: 'Listening to the song', rhythm: 'Writing the rhythm', mapping: 'Placing notes', lights: 'Making the lights', replay: 'Playing the map', saving: 'Saving', done: 'Done'};
   let logOpen = false;
+  const loginAgain = ytLogin(true);
   function drawJob(j) {
     if (!j) return fill(live, );
     const on = ['queued', 'running'].includes(j.state);
     fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on && j.left != null ? `about ${clock(j.left)} left` : clock(j.seconds))),
       h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
       Object.entries(j.bars).map(([n, b]) => h('div', {class: 'mini'}, h('span', null, n.replace('ExpertPlus', 'Expert+')), h('div', {class: 'bar'}, h('i', {style: {width: b.done / b.total * 100 + '%'}})), h('em', null, Math.round(b.done / b.total * 100) + '%'))),
-      j.error && h('p', {class: 'note bad'}, j.error),
+      j.error && h('p', {class: 'note bad'}, j.error), j.state === 'failed' && /YouTube (wants a sign-in|login)/.test(j.error) && loginAgain,
       h('div', {class: 'row'}, on && h('button', {class: 'quiet', onclick: () => api(`jobs/${j.id}/stop`, undefined, 'POST').then(drawJobLater).catch(oops)}, 'Stop'), j.state === 'done' && h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Open the map'), j.state === 'done' && h('a', {class: 'button quiet', href: `api/library/${encodeURIComponent(j.result)}/zip`, download: ''}, 'Download zip')),
       h('details', {class: 'log', open: logOpen, ontoggle: e => { logOpen = e.target.open; }}, h('summary', null, 'What it’s doing'), h('pre', {id: 'log'}, (j.log || []).map(([t, l]) => `${clock(t)}  ${l}`).join('\n'))));
     const p = $('#log', live); if (p) p.scrollTop = p.scrollHeight;

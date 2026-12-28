@@ -12,4 +12,4 @@ scipy>=1.10
 soundfile>=0.12
 torch>=2.4
 uvicorn>=0.27
-yt-dlp>=2026.10.26
+yt-dlp[default,deno]>=2026.10.26

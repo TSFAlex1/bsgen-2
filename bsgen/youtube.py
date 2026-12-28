@@ -16,6 +16,41 @@ class YouTubeError(Exception):
     pass
 
 
+BROWSERS = ("firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "whale", "safari")
+SIGN_IN = r"sign in|not a bot|--cookies|login"
+SIGNED_IN = {"SAPISID", "__Secure-3PAPISID"}  # youtube.com has at least one of these in a signed-in browser
+
+
+def youtube_cookies(text):
+    """Only YouTube's lines of a cookies.txt, so that logins to other sites in the same file are never kept."""
+    keep, names = [], set()
+    for line in text.splitlines():
+        parts = line.rstrip("\r").split("\t")
+        host = parts[0].removeprefix("#HttpOnly_").lstrip(".").lower()
+        if len(parts) == 7 and (host == "youtube.com" or host.endswith(".youtube.com")):
+            keep.append("\t".join(parts))
+            names.add(parts[5])
+    if not keep:
+        raise ValueError("That file has no YouTube cookies. Export it on youtube.com, in the Netscape cookies.txt format.")
+    if not names & SIGNED_IN:
+        raise ValueError("Those YouTube cookies aren't from a signed-in browser. Sign in on youtube.com first, then export again.")
+    return "# Netscape HTTP Cookie File\n\n" + "\n".join(keep) + "\n"
+
+
+def why_not(got, browser=None):
+    """What yt-dlp said, as something a person can act on."""
+    b = (browser or "the browser").capitalize() if browser else "the browser"
+    if re.search(r"DPAPI|copy chrome cookie|decrypt", got, re.I):
+        return (f"Windows doesn't let other programs read {b}'s logins. Sign in to YouTube in Firefox and choose Firefox, "
+                "or use a cookies.txt file.")
+    if re.search(r"could not find .*(cookies|profile)|unsupported platform|unknown browser", got, re.I):
+        return f"No {b} logins were found on this computer. Choose the browser you're signed in to YouTube with."
+    if re.search(SIGN_IN, got, re.I):
+        return ("YouTube still wants a sign-in. Check that youtube.com is signed in and plays this video in that browser. "
+                "If you used a cookies.txt file, export a new one, since they expire.")
+    return "YouTube said: " + got.replace("ERROR: ", "")[:200]
+
+
 def video_url(text):
     text = (text or "").strip()
     if not re.match(r"^https?://", text, re.I):
@@ -109,6 +144,8 @@ def _fetch(yt_dlp, target, folder, extra):
             info = ydl.extract_info(target, download=True)
     except yt_dlp.utils.DownloadError as e:
         return None, re.sub(r"\x1b\[[0-9;]*m", "", str(e))
+    except yt_dlp.cookies.CookieLoadError as e:
+        return None, str(e.__cause__ or e.__context__ or e)
     if why:
         raise YouTubeError(why[-1])
     if info and "entries" in info:
@@ -121,18 +158,29 @@ def _fetch(yt_dlp, target, folder, extra):
     return (files[0], info) if files else (None, "no audio file came out")
 
 
-def download(text, folder, say=None):
+def download(text, folder, say=None, browser=None, cookies=None):
+    """The login (a browser's, or a cookies.txt) is only used when YouTube won't give the audio out without one."""
     url = video_url(text)
     if url is None:
         raise YouTubeError("That doesn't look like a YouTube link.")
     try:
         import yt_dlp
     except ImportError:
-        raise YouTubeError("YouTube links need yt-dlp: pip install yt-dlp") from None
+        raise YouTubeError("YouTube links need yt-dlp: pip install yt-dlp[default,deno]") from None
+    say = say or (lambda msg: None)
+    browser = browser or os.environ.get("BSGEN_COOKIES_FROM_BROWSER")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     path, got = _fetch(yt_dlp, url, folder, {})
     if path:
         return path, None
-    raise YouTubeError("Couldn't get that video's audio, so add the audio file instead. YouTube said: "
-                       + str(got).replace("ERROR: ", "")[:200])
+    if not re.search(SIGN_IN, got, re.I):
+        raise YouTubeError("Couldn't get that video's audio, so add the audio file instead. " + why_not(got))
+    if not (browser or cookies):
+        raise YouTubeError("YouTube wants a sign-in before it gives out this video. Set up the YouTube login and try again, "
+                           "or add the audio file instead.")
+    say("YouTube wants a sign-in, so trying again with your login")
+    path, got = _fetch(yt_dlp, url, folder, {"cookiefile": str(cookies)} if cookies else {"cookiesfrombrowser": (browser,)})
+    if path:
+        return path, None
+    raise YouTubeError("The YouTube login didn't work. " + why_not(got, None if cookies else browser))

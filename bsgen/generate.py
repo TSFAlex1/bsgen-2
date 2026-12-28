@@ -151,6 +151,8 @@ def parser():
                          "stars come from the song (bsgen/songstars.py)")
     ap.add_argument("--audio")
     ap.add_argument("--youtube", metavar="URL", help="a YouTube link to take the song from (instead of --audio)")
+    ap.add_argument("--cookies-from-browser", metavar="BROWSER", help="if YouTube wants a sign-in, use the login of this browser, such as firefox")
+    ap.add_argument("--cookies", metavar="FILE", help="the same with a cookies.txt file")
     ap.add_argument("--title", help="song title for artwork lookup (default: audio tags or filename)")
     ap.add_argument("--artist", help="song artist for artwork lookup (default: audio tags or filename)")
     ap.add_argument("--cover", help="cover image to use instead of an automatic lookup")
@@ -275,7 +277,7 @@ def run(args, model=None, log=print, progress=None, player=None, lighter=None):
     with tempfile.TemporaryDirectory(prefix="bsgen_youtube_") as folder:
         log("downloading the YouTube audio")
         try:
-            path, note = youtube.download(args.youtube, folder, say=log)
+            path, note = youtube.download(args.youtube, folder, log, getattr(args, "cookies_from_browser", None), getattr(args, "cookies", None))
             args.audio = str(path)
             if note:
                 log(note)
@@ -706,7 +708,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
                       environment=args.environment)
     details = dict(title=title, artist=artist, ranked=args.ranked, bpm=bpm, seed=args.seed, scene=args.environment, seconds=round(dur, 2),
                    models={k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm", "critic")},
-                   settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map")},
+                   settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser")},
                    levels=[dict(difficulty=lv["difficulty"], asked=lv["stars"], est=lv["est"], njs=lv["njs"], fixes=lv.get("fixes") or [], on_sound=round(float(lv["on"]), 4),
                                 critic=lv.get("critic") or []) for lv in levels])
     (folder / "details.json").write_text(json.dumps(details, default=str))
