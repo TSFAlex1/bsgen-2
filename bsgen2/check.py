@@ -63,24 +63,15 @@ def rhythm_far(rows, new, device, say):
     table = lambda mine: np.array([[1 - g[mine]["match"] if k == "miss" else g[mine][k] for k in keys] for g in pairs]).reshape(-1, len(keys))
     old, mine = table(False), table(True)
     usual = old.mean(0) + 1e-6
-    return [("Distance from the human", (old / usual).mean(1), (mine / usual).mean(1))]
+    return "Distance from the human", (old / usual).mean(1), (mine / usual).mean(1)
 
 
 def map_far(rows, new, device, say):
-    """How far each version's drafts are from the human's phrase in the same place, first by the critic's marks and then, so that nothing
-    wins by fooling the critic, by plain counts of directions, lanes, rows, travel and repeats."""
-    import torch
-
-    from . import critic
+    """How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows,
+    travel and repeats. The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up."""
     from .data import fakes
     from .train.critic import load_windows
-    judge = critic.load(hub.critic_model()) if hub.critic_model() else None
-
-    @torch.no_grad()
-    def behind(h, fs):
-        m = judge.score(critic.collate([h, *fs]))[0].numpy()
-        return float(m[0] - m[1:].mean())
-    found, marks = {}, {}
+    found = {}
     with tempfile.TemporaryDirectory() as t:
         for mine, ckpt in ((False, str(hub.base_map())), (True, str(new))):
             folder = Path(t) / str(mine) / "fakes" / "check"
@@ -92,29 +83,23 @@ def map_far(rows, new, device, say):
                         print(err, flush=True)
                     if k % 5 == 4:
                         say(f"map model: {k + 1} of {len(rows)} songs by the {'new' if mine else 'original'} one")
-            songs = load_windows(folder.parent.parent, "check", rows)
-            found[mine] = {i: [(benchmark.traits(g[0][0]), [benchmark.traits(f) for f in g[0][1]]) for g in gs] for i, gs in songs}
-            marks[mine] = {i: np.mean([behind(*g[0]) for g in gs]) for i, gs in songs} if judge else {}
+            found[mine] = {i: [(benchmark.traits(g[0][0]), [benchmark.traits(f) for f in g[0][1]]) for g in gs]
+                           for i, gs in load_windows(folder.parent.parent, "check", rows)}
     ids = sorted(set(found[False]) & set(found[True]))
     if not ids:
-        return [("Distance from the human", np.zeros(0), np.zeros(0))]
+        return "Distance from the human", np.zeros(0), np.zeros(0)
     humans = [h for i in ids for h, _ in found[False][i]]
     sd = {k: np.std([h[k] for h in humans]) + 1e-6 for k in humans[0]}
     far = lambda gs: np.mean([np.mean([abs(f[k] - h[k]) / sd[k] for k in sd]) for h, fs in gs for f in fs])
-    out = [("Distance from the human's habits", *(np.array([far(found[m][i]) for i in ids]) for m in (False, True)))]
-    if judge:
-        out.insert(0, ("Behind the human in the critic's marks", *(np.array([marks[m][i] for i in ids]) for m in (False, True))))
-    return out
+    return "Distance from the human's habits", *(np.array([far(found[m][i]) for i in ids]) for m in (False, True))
 
 
-def verdict(measures):
-    """Better means clearly closer to the human by the first measure and not clearly further by any other."""
-    n = min(len(old) for _, old, _ in measures)
-    if n < FEWEST:
-        return dict(verdict="unsure", songs=n)
-    rows = [dict(name=k, old=round(float(old.mean()), 4), new=round(float(new.mean()), 4), change=benchmark.spread(new - old)) for k, old, new in measures]
-    worse = any(r["change"]["low"] > 0 for r in rows)
-    return dict(verdict="worse" if worse else "better" if rows[0]["change"]["high"] < 0 else "same", songs=n, measures=rows)
+def verdict(name, old, new):
+    if len(old) < FEWEST:
+        return dict(verdict="unsure", songs=len(old))
+    change = benchmark.spread(new - old)
+    word = "better" if change["high"] < 0 else "worse" if change["low"] > 0 else "same"
+    return dict(verdict=word, songs=len(old), name=name, old=round(float(old.mean()), 4), new=round(float(new.mean()), 4), change=change)
 
 
 SAYS = dict(better="writes better than the original, so the app uses it from now on.",
@@ -123,7 +108,7 @@ SAYS = dict(better="writes better than the original, so the app uses it from now
             unsure=f"can't be judged: that takes at least {FEWEST} test songs. Download more maps. Until then the app uses the original.")
 
 
-def run(kinds=KINDS, songs=40, data=paths.DATA, device=None, say=lambda m: print(m, flush=True)):
+def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print(m, flush=True)):
     import torch
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     out = {}
@@ -135,12 +120,12 @@ def run(kinds=KINDS, songs=40, data=paths.DATA, device=None, say=lambda m: print
         rows = songs_for(data, songs, 700 if kind == "rhythm" else None)
         say(f"Checking the {NAMES[kind]} on {len(rows)} songs it didn't learn from")
         far = dict(rhythm=rhythm_far, map=map_far)[kind]
-        got = verdict(far(rows, str(best), device, say)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
+        got = verdict(*far(rows, str(best), device, say)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
         out[kind] = got
         best.with_name("check.json").write_text(json.dumps(dict(got, stamp=stamp)))
-        for m in got.get("measures", ()):
-            c = m["change"]
-            say(f"{m['name']}: {m['old']:.3f} before, {m['new']:.3f} now, change {c['mean']:+.3f} (95% interval {c['low']:+.3f} to {c['high']:+.3f}). Lower is better.")
+        if "change" in got:
+            c = got["change"]
+            say(f"{got['name']}: {got['old']:.3f} before, {got['new']:.3f} now, change {c['mean']:+.3f} (95% interval {c['low']:+.3f} to {c['high']:+.3f}). Lower is better.")
         say(f"The {NAMES[kind]} trained here {SAYS[got['verdict']]}")
     return out
 
@@ -161,7 +146,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=str(paths.DATA))
     ap.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
-    ap.add_argument("--songs", type=int, default=40)
+    ap.add_argument("--songs", type=int, default=60)
     ap.add_argument("--device")
     a = ap.parse_args()
     t0 = time.time()

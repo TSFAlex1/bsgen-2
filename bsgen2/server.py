@@ -570,7 +570,7 @@ STEPS = [
     dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it. It is checked against the original at the end.",
          options=[dict(key="minutes", label="Minutes", default=240, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
     dict(id="check", name="Check the trained models", module="bsgen2.check", note="Training does this by itself when it runs to the end. Do it here if you stopped it early. The app only uses a model that writes better than the original on songs it hasn't seen.",
-         options=[dict(key="songs", label="Songs", default=40, min=12, max=300)]),
+         options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
     dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs. Do this again after training the map model.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
     dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from the human maps.",

@@ -8,13 +8,10 @@ from bsgen2 import check
 
 def test_verdict_needs_a_clear_gain_on_enough_songs():
     old = np.random.default_rng(0).normal(1, 0.1, 40)
-    say = lambda *news: check.verdict([("m", old, new) for new in news])["verdict"]
-    wobble = old + np.tile([0.1, -0.1], 20)
-    assert say(old - 0.05) == "better" and say(old + 0.05) == "worse" and say(wobble) == "same"
-    assert say(old - 0.05, wobble) == "better"
-    assert say(old - 0.05, old + 0.05) == "worse"  # it only fooled the critic
-    assert say(wobble, old - 0.05) == "same"
-    assert check.verdict([("m", old[:5], old[:5] - 1)])["verdict"] == "unsure"
+    say = lambda new, n=40: check.verdict("m", old[:n], new[:n])["verdict"]
+    assert say(old - 0.05) == "better" and say(old + 0.05) == "worse"
+    assert say(old + np.tile([0.1, -0.1], 20)) == "same"
+    assert say(old - 1, 5) == "unsure"
 
 
 def test_a_trained_model_is_used_only_after_it_passed(tmp_path, monkeypatch):
