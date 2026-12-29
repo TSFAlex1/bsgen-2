@@ -1,4 +1,5 @@
 import hashlib
+import json
 import struct
 import time
 import zipfile
@@ -290,9 +291,16 @@ def outdated(path):
 
 
 def map_hash(zip_path, info):
+    """The name BeatSaver, BeatLeader and ScoreSaber know a map by. Newer maps (version 4) also count the audio data and the lights."""
     with zipfile.ZipFile(zip_path) as z:
         names = {n.lower(): n for n in z.namelist()}
-        h = hashlib.sha1(z.read(names["info.dat"]))
-        for d in info.difficulties:
-            h.update(z.read(names[d["filename"].lower()]))
+        raw = z.read(names["info.dat"])
+        files = [d["filename"] for d in info.difficulties]
+        new = json.loads(raw.decode("utf-8-sig"))
+        if "difficultyBeatmaps" in new:
+            files = [new["audio"].get("audioDataFilename")] + [f for d in new["difficultyBeatmaps"] for f in (d["beatmapDataFilename"], d.get("lightshowDataFilename"))]
+        h = hashlib.sha1(raw)
+        for f in files:
+            if f and f.lower() in names:
+                h.update(z.read(names[f.lower()]))
     return h.hexdigest().upper()

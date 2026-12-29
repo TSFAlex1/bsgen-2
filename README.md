@@ -41,10 +41,9 @@ The first start installs everything into a `.venv` folder here and downloads the
 - **Replay statistics and pp**: under each replay on that page ("Statistics and pp" under a preview takes you there). Score, accuracy, combo and mistakes, what each
   hand earned before, after and at the centre of its cuts, timing, accuracy through the song, cuts by place and direction, and how the body moved. Click a mistake to
   jump to it.
-- **If a person had set this score**: what it would be worth on BeatLeader and ScoreSaber, as it is, as a full combo and at any other accuracy. Maps by other people use
-  the sites' own ratings, asked for by the map's hash at BeatLeader and BeatSaver and kept for a week. Where there are none, as for maps made here, the stars are
-  estimated from the notes on your computer and the pp marked with "~": on rated maps left out of the fit, 4 in 5 came within about 8% on BeatLeader and 20% on
-  ScoreSaber. Only ranked maps give pp, and the bot's replays aren't scores to submit.
+- **If a person had set this score**: the pp it would earn on BeatLeader and ScoreSaber, as it is, as a full combo and at any other accuracy. Only for difficulties
+  that are ranked there: the ratings come from both sites, asked for by the map's hash and at most six hours old, and nothing is estimated. Maps made here aren't
+  ranked, so they show no pp and aren't looked up. The bot's replays aren't scores to submit.
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
   `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.

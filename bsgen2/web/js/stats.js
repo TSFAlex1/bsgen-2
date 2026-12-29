@@ -7,28 +7,27 @@ const tile = (k, v, note) => h('div', null, h('span', null, k), h('b', null, v),
 const panel = (title, note, ...kids) => h('section', {class: 'panel'}, h('header', null, h('h2', null, title), note && h('p', null, note)), kids);
 const at = (xs, ys, x) => { let i = xs.findIndex(v => v >= x); if (i < 0) return ys.at(-1); if (!i) return ys[0]; const t = (x - xs[i - 1]) / (xs[i] - xs[i - 1]); return ys[i - 1] + t * (ys[i] - ys[i - 1]); };
 
-// what the score is worth if a person had set it
-function worth(P, S) {
-  const sites = [['bl', 'BeatLeader', BL], ['ss', 'ScoreSaber', SS]].filter(([k]) => P[k]);
-  if (!sites.length) return panel('If a person had set this score', null, h('p', {class: 'dim'}, 'This map has too few notes to say what it would be worth.'));
-  const guess = k => P[k].kind === 'estimate', KIND = {ranked: 'Ranked', rated: 'Not ranked, but BeatLeader has rated it', estimate: 'Stars estimated from the notes'};
-  const about = (k, v) => (guess(k) ? '~' : '') + num(v), boxes = {}, out = h('output', {for: 'what-acc'});
-  const slide = h('input', {type: 'range', id: 'what-acc', min: 60, max: 100, step: .05, oninput: () => draw(+slide.value / 100, true)}), back = h('button', {class: 'quiet', onclick: () => { slide.value = S.acc * 100; draw(S.acc); }}, 'Back to the replay');
-  function draw(acc, moved) {
-    out.textContent = pct(acc, 2); slide.style.setProperty('--p', (acc * 100 - 60) / 40 * 100 + '%'); back.hidden = !moved;
-    for (const [k] of sites) boxes[k].textContent = about(k, at(P.accs, P[k].curve, acc));
+// what the score would have earned a person, on the sites that ranked the map
+function worth(P, S, made) {
+  const all = [['bl', 'BeatLeader', BL], ['ss', 'ScoreSaber', SS]], sites = all.filter(([k]) => P[k].state === 'ranked'), names = s => all.filter(([k]) => P[k].state === s).map(x => x[1]);
+  const lost = names('unreachable'), not = names('unranked'), more = [not.length && sites.length && `Not ranked on ${not[0]}.`, lost.length && `${lost.join(' and ')} couldn’t be reached to see if this is ranked. Open this again when you’re online.`].filter(Boolean).join(' ');
+  if (!sites.length) return panel('If a person had set this score', null, h('p', {class: 'dim'}, made ? 'Maps made here aren’t ranked, so there are no pp.' : [not.length && `This difficulty isn’t ranked on ${not.join(' or ')}, so it gives no pp there.`, more].filter(Boolean).join(' ')));
+  const boxes = {}, out = h('output', {for: 'what-acc'});
+  const slide = h('input', {type: 'range', id: 'what-acc', min: 60, max: 100, step: .05, oninput: () => draw(+slide.value / 100)}), back = h('button', {class: 'quiet', onclick: () => { slide.value = S.acc * 100; draw(); }}, 'Back to the replay');
+  function draw(acc) {
+    const a = acc ?? S.acc; out.textContent = pct(a, 2); slide.style.setProperty('--p', (a * 100 - 60) / 40 * 100 + '%'); back.hidden = acc == null;
+    for (const [k] of sites) boxes[k].textContent = fix(acc == null ? P[k].now.total : at(P.accs, P[k].curve, acc), 1);
   }
   const cards = sites.map(([k, name, color]) => { const p = P[k]; boxes[k] = h('b');
     return h('div', {class: 'site', style: {'--c': color}}, h('h3', null, name), h('div', {class: 'pp'}, boxes[k], h('span', null, 'pp')),
-      h('p', null, `${guess(k) ? '~' : ''}${fix(p.stars, 2)}★`, h('small', null, KIND[p.kind])),
-      h('dl', {class: 'plan'}, [['As a full combo', !S.full_combo && `${about(k, p.fc)} pp`], ['From passing', p.now.pass != null && about(k, p.now.pass)], ['From accuracy', p.now.acc != null && about(k, p.now.acc)], ['From tech', p.now.tech != null && about(k, p.now.tech)],
-        ['Pass, acc, tech rating', p.ratings && [p.ratings.pass, p.ratings.acc, p.ratings.tech].map(v => fix(v)).join(', ')], ['Accuracy expected of a good player', p.predicted && pct(p.predicted)], ['4 in 5 estimates are', guess(k) && `within ${p.off}%`]].filter(r => r[1]).map(([a, b]) => h('div', null, h('dt', null, a), h('dd', null, b))))); });
+      h('p', null, `${fix(p.stars, 2)}★`, h('small', null, p.old ? `Ranked. Rating from ${new Date(p.at * 1000).toLocaleDateString()}, the site couldn’t be reached now` : 'Ranked')),
+      h('dl', {class: 'plan'}, [['As a full combo', !S.full_combo && `${fix(p.fc, 1)} pp`], ['From passing', p.now.pass != null && fix(p.now.pass, 1)], ['From accuracy', p.now.acc != null && fix(p.now.acc, 1)], ['From tech', p.now.tech != null && fix(p.now.tech, 1)],
+        ['Pass, acc, tech rating', p.ratings && [p.ratings.pass, p.ratings.acc, p.ratings.tech].map(v => fix(v, 2)).join(', ')], ['Accuracy expected of a good player', p.predicted && pct(p.predicted)]].filter(r => r[1]).map(([a, b]) => h('div', null, h('dt', null, a), h('dd', null, b))))); });
   const from = P.accs.findIndex(a => a >= Math.min(.9, S.acc - .02)), x = P.accs.slice(from);
-  const any = sites.some(([k]) => P[k].kind !== 'ranked'), box = panel('If a person had set this score', any ? 'Only ranked maps give pp. This is what it would be worth if the map were ranked.' : 'What this accuracy earns on both sites, without modifiers.',
-    h('div', {class: 'sites'}, cards), h('div', {class: 'whatif'}, h('label', {for: 'what-acc'}, 'What if the accuracy was'), slide, out, back),
-    h('h3', null, 'pp by accuracy'), legend(sites.map(([, n, c]) => [n, c])), lines(sites.map(([k, n, c]) => ({name: n, color: c, x: x.map(v => v * 100), y: P[k].curve.slice(from)})), {xFmt: v => fix(v, 1) + '%', yFmt: num, xName: 'pp at', height: 200}),
-    !P.asked && h('p', {class: 'dim'}, 'BeatLeader and BeatSaver couldn’t be reached, so the stars are estimated. Open this again later for the real ones.'));
-  box.classList.add('worth'); slide.value = S.acc * 100; draw(S.acc);
+  const box = panel('If a person had set this score', `What it would earn on this ranked map, without modifiers. ${more}`.trim(),
+    h('div', {class: sites.length > 1 ? 'sites' : ''}, cards), h('div', {class: 'whatif'}, h('label', {for: 'what-acc'}, 'What if the accuracy was'), slide, out, back),
+    h('h3', null, 'pp by accuracy'), sites.length > 1 && legend(sites.map(([, n, c]) => [n, c])), lines(sites.map(([k, n, c]) => ({name: n, color: c, x: x.map(v => v * 100), y: P[k].curve.slice(from)})), {xFmt: v => fix(v, 1) + '%', yFmt: num, xName: 'pp at', height: 200}));
+  box.classList.add('worth'); slide.value = S.acc * 100; draw();
   return box;
 }
 
@@ -41,7 +40,7 @@ const TURN = [180, 0, 90, 270, 135, 225, 45, 315], WAY = ['Up', 'Down', 'Left', 
 const ways = w => h('div', {class: 'cuts'}, [4, 0, 5, 2, 8, 3, 6, 1, 7].map(d => tipOn(h('div', {style: heat(w[d])}, d === 8 ? h('svg', {viewBox: '0 0 20 20'}, h('circle', {cx: 10, cy: 10, r: 4})) : h('svg', {viewBox: '0 0 20 20', style: `transform:rotate(${TURN[d]}deg)`}, h('path', {d: 'M4 7l6 6 6-6'})),
   h('span', null, w[d] == null ? '–' : fix(w[d], 1))), () => tipRows(WAY[d], [['Average cut', w[d] == null ? 'No such note' : fix(w[d], 2)]]))));
 
-export default function stats({stats: S, pp}, {seek} = {}) {
+export default function stats({stats: S, pp, made_here}, {seek} = {}) {
   const [l, r] = S.hands, slips = S.missed + S.bad + S.bombs + S.walls, SLIP = {missed: 'Missed', bad: 'Bad cut', bomb: 'Bomb hit', wall: 'In a wall'};
   const row = (name, f, title) => h('tr', {title}, h('th', {scope: 'row'}, name), h('td', null, f(l)), h('td', null, f(r)));
   const cut = S.line.filter(p => p[2] != null), x = S.line.map(p => p[0]), low = Math.min(...S.line.slice(2).map(p => p[1]), S.acc);
@@ -51,7 +50,7 @@ export default function stats({stats: S, pp}, {seek} = {}) {
     h('div', {class: 'tiles'}, h('div', {class: 'hero', style: {'--c': 'var(--ink)'}}, h('span', null, 'Accuracy'), h('b', null, fix(S.acc * 100, 2), h('i', null, '%')), h('small', null, `rank ${S.rank}`)),
       tile('Score', num(S.score), `of ${num(S.most)}`), tile(S.full_combo ? 'Full combo' : 'Mistakes', S.full_combo ? 'Yes' : slips, S.full_combo ? `${num(S.good)} notes` : `${pct(S.fc_acc, 2)} without them`), tile('Longest combo', num(S.max_combo), `of ${num(S.notes)} notes`), tile('Average cut', fix(S.average, 2), 'of 115'), tile('Perfect cuts', num(S.perfect), `${S.perfect_streak} in a row`),
       tile('Missed', S.missed), tile('Bad cuts', S.bad), tile('Bombs hit', S.bombs), tile('Walls hit', S.walls), tile('Lowest energy', pct(S.lowest_energy, 0), S.failed ? 'would have failed' : 'passed')),
-    worth(pp, S),
+    worth(pp, S, made_here),
     h('div', {class: 'read'},
       panel('Accuracy through the song', 'The score so far, next to the most possible by then.', lines([{name: 'Accuracy', color: 'var(--ink)', x, y: S.line.map(p => p[1] * 100)}], {xFmt: clock, yFmt: v => fix(v, 1) + '%', yMin: Math.floor(low * 100 - .5), yMax: 100, onpick: seek})),
       panel('Average cut through the song', 'Of 115. A miss counts as 0, and the links of chains are left out.', lines([{name: 'Average cut', color: 'var(--ink)', x: cut.map(p => p[0]), y: cut.map(p => p[2])}], {xFmt: clock, yFmt: v => fix(v, 0), yMin: Math.min(100, Math.floor(Math.min(...cut.map(p => p[2])) / 5) * 5), yMax: 115, onpick: seek})),

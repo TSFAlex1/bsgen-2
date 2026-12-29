@@ -1,6 +1,5 @@
 """The statistics of a replay, and the pp its score would be worth."""
 import json
-import time
 
 import numpy as np
 import pytest
@@ -96,38 +95,80 @@ def played(tmp_path):
 
 
 RATED = dict(difficultyName="Expert", modeName="Standard", accRating=11.0, passRating=6.0, techRating=5.0, stars=9.0, predictedAcc=0.97, sliderPercentage=0,
-             noteSpan=200.0, notes=900, status=3)
+             noteSpan=200.0, notes=120, status=3, maxScore=100000)
 
 
-def test_a_ranked_map_uses_the_sites_own_ratings(played, monkeypatch):
-    asked = []
-
+def sites(monkeypatch, bl=3, ss=True, seen=None):
     def ask(url):
-        asked.append(url)
+        if seen is not None:
+            seen.append(url)
         if "beatleader" in url:
-            return dict(leaderboards=[dict(difficulty=RATED)])
-        return dict(versions=[dict(hash="AB" * 20, diffs=[dict(characteristic="Standard", difficulty="Expert", stars=8.5)])])
+            return dict(leaderboards=[dict(difficulty=dict(RATED, modeName="OneSaber", stars=1)), dict(difficulty=dict(RATED, status=bl))])
+        if "/scores?" in url:
+            return dict(scores=[dict(pp=8.5021 * scorestats.scoresaber(0.95, 1), baseScore=95000, modifiers=""), dict(pp=9999, baseScore=95000, modifiers="GN")])
+        return dict(ranked=ss, stars=8.5, maxScore=100000)
     monkeypatch.setattr(replaystats, "_ask", ask)
+
+
+def pp(name):
+    r = web.get(f"/api/replays/{name}/stats/Expert")
+    assert r.status_code == 200, r.text
+    return r.json()["pp"]
+
+
+def test_a_ranked_map_gives_the_sites_own_pp(played, monkeypatch):
+    seen = []
+    sites(monkeypatch, seen=seen)
     name = played("Someone")
-    r = web.get(f"/api/replays/{name}/stats/Expert").json()
-    assert (r["pp"]["bl"]["kind"], r["pp"]["ss"]["kind"], r["pp"]["ss"]["stars"], r["pp"]["bl"]["stars"]) == ("ranked", "ranked", 8.5, 9.0)
-    assert r["pp"]["bl"]["now"]["total"] == pytest.approx(r["pp"]["bl"]["curve"][-1], abs=0.1) and r["stats"]["acc"] == 1
-    web.get(f"/api/replays/{name}/stats/Expert")
-    assert len(asked) == 2  # kept for a week
+    p = pp(name)
+    assert p["bl"]["state"] == p["ss"]["state"] == "ranked" and p["bl"]["stars"] == 9 and p["ss"]["stars"] == pytest.approx(8.5, abs=0.0051)
+    assert p["ss"]["stars"] == pytest.approx(8.5021) and p["ss"]["now"]["total"] == pytest.approx(scorestats.scoresaber(1, p["ss"]["stars"]))
+    pp(name)
+    assert len(seen) == 3  # not asked again for some hours
 
 
-def test_nothing_is_asked_about_a_map_made_here(played, monkeypatch):
+def test_only_the_site_that_ranked_it_gives_pp(played, monkeypatch):
+    sites(monkeypatch, bl=0)
+    p = pp(played("Someone"))
+    assert p["bl"] == dict(state="unranked") and p["ss"]["state"] == "ranked"
+    (paths.HOME / "ratings.json").unlink()
+    sites(monkeypatch, ss=False)
+    p = pp(played("Someone"))
+    assert p["ss"] == dict(state="unranked") and p["bl"]["state"] == "ranked"
+
+
+def test_a_map_made_here_gives_none_and_is_not_looked_up(played, monkeypatch):
     monkeypatch.setattr(replaystats, "_ask", lambda url: pytest.fail("asked"))
-    r = web.get(f"/api/replays/{played('bsgen 2 (AI-generated)')}/stats/Expert").json()
-    assert r["made_here"] and r["pp"]["bl"]["kind"] == r["pp"]["ss"]["kind"] == "estimate" and r["pp"]["bl"]["now"]["total"] > 0
+    p = pp(played("bsgen 2 (AI-generated)"))
+    assert p["bl"] == p["ss"] == dict(state="unranked")
 
 
-def test_without_internet_the_stars_are_estimated(played, monkeypatch):
+def test_without_internet_the_last_ratings_count(played, monkeypatch):
     def ask(url):
         raise OSError
     monkeypatch.setattr(replaystats, "_ask", ask)
-    r = web.get(f"/api/replays/{played('Someone')}/stats/Expert").json()
-    assert not r["pp"]["asked"] and r["pp"]["bl"]["kind"] == "estimate" and not (paths.HOME / "ratings.json").exists()
+    name = played("Someone")
+    p = pp(name)
+    assert p["bl"] == p["ss"] == dict(state="unreachable") and not (paths.HOME / "ratings.json").exists()
+    sites(monkeypatch)
+    pp(name)
+    monkeypatch.setattr(replaystats, "FRESH", -1)
+    monkeypatch.setattr(replaystats, "_ask", ask)
+    p = pp(name)
+    assert p["bl"]["state"] == "ranked" and p["bl"]["old"] and p["bl"]["now"]["total"] > 0
+
+
+def test_the_name_of_a_newer_map_counts_its_audio_data_and_lights(tmp_path):
+    import hashlib
+    import zipfile
+    info = json.dumps(dict(version="4.0.1", song=dict(title="s", author="a"), audio=dict(songFilename="s.ogg", audioDataFilename="Audio.dat", bpm=120),
+                           difficultyBeatmaps=[dict(characteristic="Standard", difficulty="Hard", beatmapDataFilename="H.dat", lightshowDataFilename="L.dat")]))
+    with zipfile.ZipFile(tmp_path / "m.zip", "w") as z:
+        for n, d in (("Info.dat", info), ("Audio.dat", "one"), ("H.dat", "two"), ("L.dat", "three"), ("s.ogg", "x")):
+            z.writestr(n, d)
+    with beatmap.open_map(tmp_path / "m.zip") as z:
+        i = beatmap.read_info(z)
+    assert bsor.map_hash(tmp_path / "m.zip", i) == hashlib.sha1((info + "onetwothree").encode()).hexdigest().upper()
 
 
 def test_no_statistics_without_a_replay():
