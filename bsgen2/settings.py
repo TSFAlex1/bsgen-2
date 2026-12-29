@@ -162,10 +162,9 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
     names = [d["name"] for d in DIFFICULTIES]
     levels = [lv for lv in levels if lv.get("name") in names][:5]
     a = generate.parser().parse_args([])
-    a.stars = [min(max(float(lv["stars"]), 0.5), 16.0) for lv in levels]
+    a.stars = [min(max(float(lv["stars"]), 0.5), 16.0) if lv.get("stars") is not None else None for lv in levels]  # None: from the song
     a.difficulty = [lv["name"] for lv in levels]
-    from bsgen import export
-    a.njs = [float(lv["njs"]) if lv.get("njs") else export.typical_njs(x) for lv, x in zip(levels, a.stars)]
+    a.njs = [float(lv["njs"]) if lv.get("njs") else None for lv in levels]
     a.jump_offset = [float(lv["offset"]) if lv.get("offset") not in (None, "") else None for lv in levels]
     styles = {k: s[f"style_{k}"] / 100 for k in tokens.STYLES if s[f"style_{k}"]}
     a.style = ",".join(f"{k}={v}" for k, v in styles.items()) or None

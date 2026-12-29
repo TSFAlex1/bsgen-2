@@ -22,7 +22,8 @@ UNKNOWN, JOIN, NEW_FORE, NEW_BACK = 0, 1, 2, 3
 PLAY_ACCURACY = 0.975
 OBJECT_DTYPE = np.dtype([("time", "f8"), ("end", "f8"), ("kind", "i1"), ("line", "i1"), ("layer", "i1"),
                          ("dir", "i1"), ("width", "i1"), ("height", "i1"), ("plan", "i1"),
-                         ("offset_x", "f4"), ("offset_y", "f4"), ("scoring_type", "i1")])
+                         ("offset_x", "f4"), ("offset_y", "f4"), ("scoring_type", "i1"),
+                         ("last_x", "i1"), ("last_y", "i1")])  # from a chain's head to its last link, set on that link only
 REPLAY_DTYPE = np.dtype([("start", "i8"), ("frames", "i4"), ("t0", "f8"), ("map", "i4"), ("height", "f4"),
                          ("njs", "f4"), ("stars", "f4"), ("val", "?")])
 
@@ -67,6 +68,7 @@ def objects_from_map(notes, bombs, walls, beat_times, plan=None, chains=None, se
         v = (u * squish)[:, None]
         xy = 2 * (1 - v) * v * control + v * v * tail
         o["offset_x"], o["offset_y"] = xy.T
+        o["last_x"][-1], o["last_y"][-1] = tail
         links.append(o)
     if links:
         out = np.concatenate([out, *links])

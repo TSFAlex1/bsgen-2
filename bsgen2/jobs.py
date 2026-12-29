@@ -70,6 +70,11 @@ class Job:
             return round(at + 0.78 * sum(maps) / max(self.what["levels"], len(maps)), 4)
         return at
 
+    def now(self):
+        """What is being made: automatic stars are known once the song was heard, and ranked rules can add difficulties."""
+        a = self.args
+        return dict(self.what, stars=a.stars, names=a.difficulty, levels=len(a.stars)) if getattr(a, "stars", None) and len(a.stars) == len(a.difficulty or ()) else self.what
+
     def view(self, since=0):
         now = self.ended or time.time()
         spent, part = (now - self.began if self.began else 0), self.part()
@@ -80,7 +85,7 @@ class Job:
             part = self.shown = max(self.shown, min(round(part, 4), 0.99))  # the bar never runs backwards
         return dict(id=self.id, title=self.title, state=self.state, stage=self.stage, part=part, error=self.error, result=self.result,
                     seconds=round(spent, 1), left=None if left is None else round(left),
-                    bars={k: dict(done=d, total=t) for k, (d, t) in self.bars.items()}, log=list(self.log)[since:], lines=len(self.log), what=self.what)
+                    bars={k: dict(done=d, total=t) for k, (d, t) in self.bars.items()}, log=list(self.log)[since:], lines=len(self.log), what=self.now())
 
 
 class Queue:

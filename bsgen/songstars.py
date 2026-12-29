@@ -36,6 +36,18 @@ def stars(logmel, fps):
     return out
 
 
+def fill(names, wanted, song):
+    """The stars left open (None), from the song. The ones that were set stay, and the open ones keep in order around them."""
+    out = [song[n] if s is None else s for n, s in zip(names, wanted)]
+    order = sorted(range(len(names)), key=lambda i: NAMES.index(names[i]))
+    for at, i in enumerate(order):
+        if wanted[i] is None:
+            low = max([1.0] + [wanted[j] + GAP / 2 for j in order[:at] if wanted[j] is not None])
+            high = min([15.0] + [wanted[j] - GAP / 2 for j in order[at + 1:] if wanted[j] is not None])
+            out[i] = float(round(np.clip(out[i], low, high) * 2) / 2) if low <= high else (low + high) / 2
+    return out
+
+
 def load():
     if "m" not in _models:
         from . import hub, timing

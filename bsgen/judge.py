@@ -43,6 +43,7 @@ class Notes:
         objects = as_objects(objects)
         n = objects[objects["kind"] <= BLUE]
         self.scoring_type = n["scoring_type"]
+        self.last = np.stack([n["last_x"], n["last_y"]], 1).astype(np.int64)
         self.time = n["time"].astype(np.float64)
         self.color = n["kind"].astype(np.int64)
         self.line, self.layer = n["line"].astype(np.int64), n["layer"].astype(np.int64)
@@ -447,6 +448,8 @@ def note_events(notes, motion, height, hits=None):
         speed = float(np.linalg.norm(v))
         out.append((sec, x, y, c, d, kind, f / FPS, saber, float(before), float(after),
                     abs(float(normal @ (centre - h))), speed, v / (speed + 1e-9), normal))
+    # the game files a chain's last link under the chain's end and the others under its head, and only finds them there
+    out = [(e[0], int(e[1] + notes.last[k, 0]), int(e[2] + notes.last[k, 1])) + e[3:] for k, e in enumerate(out)]
     return [e + (int(notes.scoring_type[k]),) if notes.scoring_type[k] else e for k, e in enumerate(out)]
 
 

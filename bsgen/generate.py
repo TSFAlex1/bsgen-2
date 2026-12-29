@@ -163,8 +163,9 @@ def parser():
     ap.add_argument("--bpm", type=float, help="default: detected from the audio")
     ap.add_argument("--offset-ms", type=float, help="song time of the first beat (with --bpm; default: found in the audio)")
     ap.add_argument("--no-follow", action="store_true", help="one tempo per section, also where the song floats around it")
-    ap.add_argument("--stars", type=float, nargs="+",
-                    help="one difficulty per value, all in one level (e.g. --stars 4.5 7.5 10)")
+    ap.add_argument("--stars", type=lambda v: None if v == "auto" else float(v), nargs="+",
+                    help="one difficulty per value, all in one level (e.g. --stars 4.5 7.5 10); auto takes it from the song "
+                         "and needs --difficulty")
     ap.add_argument("--cfg", type=float, default=1.5)
     ap.add_argument("--temp", type=float, default=None, help="default: by the stars (sample.MAP_TEMP)")
     ap.add_argument("--top-p", type=float, default=None, help="default: by the stars (sample.MAP_TOP_P)")
@@ -303,8 +304,9 @@ def octave_want(args):
     style = style_name(args)
     if style:
         return STYLE_OCTAVE.get(style)
-    if args.stars:
-        return "fast" if max(args.stars) >= AUTO_FAST_STARS else None
+    known = [x for x in args.stars or () if x is not None]
+    if known and (len(known) == len(args.stars) or max(known) >= AUTO_FAST_STARS):
+        return "fast" if max(known) >= AUTO_FAST_STARS else None
     return "fast" if set(args.difficulty or ()) & {"Expert", "ExpertPlus"} else None
 
 
@@ -405,11 +407,10 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         log("\n".join(model.mappers) or "this model has no mapper control")
         return None
     stars = args.stars
-    if not stars:
-        if not args.difficulty:
+    if not stars or None in stars:
+        if not args.difficulty or stars and len(stars) != len(args.difficulty):
             raise ValueError("give --stars, or --difficulty to take each one's stars from the song")
-        by_song = songstars.stars(logmel, fps)
-        stars = [by_song[name] for name in args.difficulty]
+        stars = songstars.fill(args.difficulty, stars or [None] * len(args.difficulty), getattr(args, "song_stars", None) or songstars.stars(logmel, fps))
         log("stars from the song: " + ", ".join(f"{n} {s:g}★" for n, s in zip(args.difficulty, stars)))
     if args.ranked == "scoresaber" and args.ranked_spread:
         full = ranked.add_lower(stars, dur)
@@ -420,6 +421,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             args.difficulty = export.difficulty_names(stars)
             args.njs = [(given.get(x) or (None, None))[0] or export.typical_njs(x) for x in stars]
             args.jump_offset = [(given.get(x) or (None, None))[1] for x in stars]
+    args.stars = stars
     if args.ranked and ranked.SITES[args.ranked]["notes_span"] > dur - 3:
         log(f"ranked rules: {ranked.SITES[args.ranked]['name']} needs 45 s of notes, and this song is too short for that")
     if len(stars) > len(export.DIFF_RANK):
@@ -430,7 +432,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         raise ValueError("give one --difficulty per --stars value, and one --njs or one per --stars value")
     if len(set(names)) < len(names):
         raise ValueError(f"two difficulties would share a name ({', '.join(names)}); name them with --difficulty")
-    njs = njs * len(stars) if len(njs) == 1 else njs
+    njs = [v or export.typical_njs(x) for v, x in zip(njs * len(stars) if len(njs) == 1 else njs, stars)]
     jump = args.jump_offset or [None]
     jump = jump * len(stars) if len(jump) == 1 else jump
     if len(jump) != len(stars):

@@ -216,6 +216,7 @@ class _Writer:
 
 
 LANES = (-0.9, -0.3, 0.3, 0.9)
+WRITER = "0.0.2"  # goes up when replays written before should be written again
 
 
 def write_bsor(path, meta, pos, quat, events, fps=60):
@@ -224,7 +225,7 @@ def write_bsor(path, meta, pos, quat, events, fps=60):
     w.int(MAGIC)
     w.byte(1)
     w.byte(0)
-    for s in ("0.0.1", "1.40.0", str(int(time.time())), "0", meta["player"], "bsgen", "generated", "generated",
+    for s in (WRITER, "1.40.0", str(int(time.time())), "0", meta["player"], "bsgen", "generated", "generated",
               "generated", meta["hash"], meta["song"], meta["mapper"], meta["difficulty"]):
         w.str(s)
     w.int(meta["score"])
@@ -259,7 +260,7 @@ def write_bsor(path, meta, pos, quat, events, fps=60):
             w.float(speed)
             w.floats(list(sdir))
             w.int(saber)
-            w.float(t - sec)
+            w.float(sec - t)  # the game's way round: players show the cut at the note's time minus this
             w.float(0.0)
             w.floats([LANES[min(max(x, 0), 3)], rows[min(max(y, 0), 2)], 0.0])
             w.floats(list(normal))
@@ -271,6 +272,21 @@ def write_bsor(path, meta, pos, quat, events, fps=60):
         w.byte(section)
         w.int(0)
     Path(path).write_bytes(bytes(w.b))
+
+
+def outdated(path):
+    """Whether an older version of this app wrote the replay. Other people's replays are left alone."""
+    with open(path, "rb") as f:
+        head = f.read(400)
+    try:
+        r = _Reader(head)
+        if r.unpack("I") != MAGIC or r.unpack("B") != 1 or r.unpack("B") != 0:
+            return False
+        version, _, _, _ = (r.string() for _ in range(4))
+        r.name()
+        return r.string() == "bsgen" and version != WRITER
+    except (BsorError, struct.error):
+        return False
 
 
 def map_hash(zip_path, info):

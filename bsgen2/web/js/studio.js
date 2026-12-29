@@ -7,9 +7,17 @@ const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
 export default async function studio(root, app) {
   const {meta} = app, defs = Object.fromEntries(meta.groups.flatMap(g => g.items).map(i => [i.key, i]));
   const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, yt: app.yt || '', cover: null, preset: store.get('preset', 'balanced')};
-  if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, njs: null, offset: null}));
+  if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, auto: false, njs: null, offset: null}));
   const save = () => { store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
   const value = k => S.values[k] ?? defs[k].default;
+  // automatic stars are known once the song was heard, and keep in order around the ones set by hand (as songstars.fill does)
+  const starsOf = l => {
+    const s = S.song?.stars?.[l.name], at = S.levels.findIndex(x => x.name === l.name), set = x => x.on && !x.auto && x.name !== l.name;
+    if (!l.auto) return l.stars; if (s == null) return null;
+    const low = Math.max(1, ...S.levels.slice(0, at).filter(set).map(x => x.stars + .5)), high = Math.min(15, ...S.levels.slice(at + 1).filter(set).map(x => x.stars - .5));
+    return low <= high ? clamp(s, low, high) : (low + high) / 2;
+  };
+  const starTag = l => l.auto && starsOf(l) == null ? h('span', {class: 'star', style: {'--c': 'var(--dim)'}}, h('i'), 'Auto') : star(starsOf(l));
   const njsFor = s => meta.njs[clamp(Math.round(s * 2), 0, 32)];
 
   // song
@@ -26,7 +34,7 @@ export default async function studio(root, app) {
     while (S.song?.id === id && ['reading', 'timing'].includes(S.song.state) && root.isConnected) {
       await new Promise(r => setTimeout(r, 600));
       try { S.song = app.song = await api('songs/' + id); } catch (e) { S.song = app.song = null; oops(e); }
-      drawSong(); summary();
+      drawSong(); drawLevels(); summary();
     }
   }
   // YouTube refuses some downloads until someone is signed in
@@ -70,26 +78,29 @@ export default async function studio(root, app) {
     fill(songBox, h('div', {class: 'songhead'}, s.cover ? h('img', {src: `api/songs/${s.id}/cover`, alt: ''}) : h('div', {class: 'nocover'}),
       h('div', {class: 'grow'}, h('h1', null, s.title || s.name), h('p', null, s.artist || (s.state === 'sending' ? 'Loading…' : s.state === 'failed' ? '' : 'Unknown artist'))),
       h('dl', {class: 'facts'}, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v)))),
-      h('button', {class: 'quiet', onclick: () => { S.song = app.song = null; drawSong(); summary(); }}, 'Change song')),
+      h('button', {class: 'quiet', onclick: () => { S.song = app.song = null; drawSong(); drawLevels(); summary(); }}, 'Change song')),
       s.error && h('p', {class: 'note bad'}, s.error, s.state === 'partly' ? ' You can still make a map; set the BPM by hand if you know it.' : ''),
       s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: fix(t.bpm, 0)})) : []}),
       s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),
-        h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.stars = s.stars[l.name]); save(); drawLevels(); summary(); toast('Difficulties set to suit the song'); }}, 'Use these')));
+        h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.auto = true); save(); drawLevels(); summary(); toast('Stars set to auto'); }}, 'Use these')));
   }
   for (const [ev, on] of [['dragover', 1], ['dragleave', 0], ['drop', 0]]) root.addEventListener(ev, e => { e.preventDefault(); root.classList.toggle('over', !!on); if (ev === 'drop' && e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
 
   // difficulties
   const levelsBox = h('section', {class: 'panel levels'});
   function drawLevels() {
-    fill(levelsBox, h('header', null, h('h2', null, 'Difficulties'), h('p', null, 'Stars follow ranked maps. Note speed follows the stars until you set it.')),
-      h('div', {class: 'lhead'}, ['', 'Stars', '', 'Note speed', 'Jump offset', ''].map(x => h('span', null, x))),
+    const shows = [];
+    fill(levelsBox, h('header', null, h('div', {class: 'grow'}, h('h2', null, 'Difficulties'), h('p', null, 'Auto picks the stars people would map this song at. Note speed follows the stars until you set it.')),
+      h('button', {class: 'quiet', onclick: () => { const on = !S.levels.every(l => l.auto); S.levels.forEach(l => l.auto = on); save(); drawLevels(); summary(); }}, S.levels.every(l => l.auto) ? 'Set all by hand' : 'All auto')),
+      h('div', {class: 'lhead'}, ['', 'Stars', '', '', 'Note speed', 'Jump offset', ''].map(x => h('span', null, x))),
       S.levels.map((l, i) => {
         const label = meta.difficulties[i].label, out = h('output'), njs = h('input', {type: 'number', step: .5, min: 6, max: 30, 'aria-label': `${label} note speed`}), off = h('input', {type: 'number', step: .1, min: -4, max: 4, placeholder: 'Auto', value: l.offset ?? '', 'aria-label': `${label} jump offset`});
-        const show = () => { fill(out, star(l.stars)); range.style.setProperty('--p', (l.stars - 1) / 14 * 100 + '%'); range.style.setProperty('--c', starHue(l.stars)); njs.placeholder = njsFor(l.stars); };
-        const range = h('input', {type: 'range', min: 1, max: 15, step: .5, value: l.stars, 'aria-label': `${label} stars`, oninput: e => { l.stars = +e.target.value; show(); save(); summary(); }});
+        const auto = h('button', {class: 'autobtn', title: 'Take the stars from the song', 'aria-label': `${label} stars from the song`, onclick: () => { l.auto = !l.auto; if (!l.auto && starsOf({...l, auto: true}) != null) l.stars = starsOf({...l, auto: true}); drawLevels(); save(); summary(); }}, 'Auto');
+        const show = () => { const s = starsOf(l), at = s ?? l.stars; fill(out, starTag(l)); auto.setAttribute('aria-pressed', String(!!l.auto)); range.value = at; range.classList.toggle('auto', !!l.auto); range.style.setProperty('--p', (at - 1) / 14 * 100 + '%'); range.style.setProperty('--c', starHue(s)); njs.placeholder = s == null ? 'Auto' : njsFor(s); };
+        const range = h('input', {type: 'range', min: 1, max: 15, step: .5, value: l.stars, 'aria-label': `${label} stars`, oninput: e => { l.stars = +e.target.value; l.auto = false; shows.forEach(f => f()); save(); summary(); }});
         njs.value = l.njs ?? ''; njs.onchange = () => { l.njs = njs.value === '' ? null : clamp(+njs.value, 6, 30); njs.value = l.njs ?? ''; save(); }; off.onchange = () => { l.offset = off.value === '' ? null : clamp(+off.value, -4, 4); off.value = l.offset ?? ''; save(); };
-        show();
-        const row = h('div', {class: 'level' + (l.on ? '' : ' off')}, h('label', {class: 'switch'}, h('input', {type: 'checkbox', checked: l.on, onchange: e => { l.on = e.target.checked; row.classList.toggle('off', !l.on); save(); summary(); }}), h('i'), h('b', null, label)), range, out, njs, off);
+        shows.push(show); show();
+        const row = h('div', {class: 'level' + (l.on ? '' : ' off')}, h('label', {class: 'switch'}, h('input', {type: 'checkbox', checked: l.on, onchange: e => { l.on = e.target.checked; row.classList.toggle('off', !l.on); shows.forEach(f => f()); save(); summary(); }}), h('i'), h('b', null, label)), range, auto, out, njs, off);
         return row;
       }));
   }
@@ -139,7 +150,7 @@ export default async function studio(root, app) {
     const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
     const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[cuda ? 'map' : 'map_cpu'], secs = S.song?.seconds, takes = pace && secs && on.length ? pace[0] + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
     fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
-      h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, star(l.stars)))),
+      h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, starTag(l)))),
       h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, 'Make the map'),
       !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
@@ -152,7 +163,7 @@ export default async function studio(root, app) {
   }
   async function make() {
     const b = $('#go', side); b.disabled = true;
-    const f = new FormData(); f.append('request', JSON.stringify({song: S.song?.id, youtube: S.song ? null : S.yt, levels: S.levels.filter(l => l.on).map(({name, stars, njs, offset}) => ({name, stars, njs, offset})), settings: S.values}));
+    const f = new FormData(); f.append('request', JSON.stringify({song: S.song?.id, youtube: S.song ? null : S.yt, levels: S.levels.filter(l => l.on).map(({name, stars, auto, njs, offset}) => ({name, stars: auto ? null : stars, njs, offset})), settings: S.values}));
     if (S.cover) f.append('cover', S.cover);
     try { const j = await api('jobs', f); if (_app.following) toast('Added to the queue'); else { drawJob(j); follow(j.id); } } catch (e) { oops(e); }
     b.disabled = false;

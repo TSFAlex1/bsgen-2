@@ -275,6 +275,7 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         raise HTTPException(400, "Add a song first.")
     levels = r.get("levels") or []
     a = settings.to_args(r.get("settings") or {}, levels, audio, youtube, picture, paths.LIBRARY)
+    a.song_stars = s.get("stars") if r.get("song") else None  # what the page showed for automatic stars
     if youtube:
         use = youtube_login()["use"]
         a.cookies = str(COOKIES) if use == "file" else None
@@ -423,7 +424,9 @@ def map_replay(name: str, file: str):
     in_library(name)
     if not file.startswith(name) or not file.endswith(".bsor"):
         raise HTTPException(404)
-    return FileResponse(in_library(file[:-5], ".bsor"), filename=file)
+    p = in_library(file[:-5], ".bsor")
+    renew(p, name, p.stem.rsplit(" ", 1)[-1])
+    return FileResponse(p, filename=file)
 
 
 # replays, for the preview on the map page
@@ -435,11 +438,26 @@ def replay_of(name, difficulty):
     return next((p for p in sorted(paths.LIBRARY.glob(f"{re.sub(r'([][*?])', r'[\1]', name)}*.bsor")) if p.stem.endswith(f" {difficulty}")), None)
 
 
+def renew(p, name, difficulty):
+    """Replays from before 0.0.2 showed every hit late and the last link of a chain as missed. The same play is written again without that."""
+    from bsgen import bsor, botplay
+    with playing:
+        if bsor.outdated(p):
+            botplay.refresh(p, in_library(name), difficulty)
+
+
 def play_level(name, difficulty, w):
     mine = False
     try:
         from bsgen import botplay, hub
         zip_path = in_library(name)
+        if old := replay_of(name, difficulty):
+            try:
+                renew(old, name, difficulty)
+                w["state"] = "ready"
+                return
+            except Exception as e:
+                print(f"{old.name} couldn't be written again, so the map is played anew: {e}")
         with playing:
             # while a map is made or a model trains, the card's memory is spoken for
             mine = __import__("torch").cuda.is_available() and not train_running() and CARD.acquire(blocking=False)
@@ -448,7 +466,7 @@ def play_level(name, difficulty, w):
                 w["part"] = round(done / max(total, 1), 3)
             model = botplay.load_player(hub.player_model(), dev)
             motion = botplay.play_motion(model, zip_path, difficulty, dev=dev, progress=tick)
-            out = zip_path.with_name(f"{name} {difficulty}.bsor")
+            out = old or zip_path.with_name(f"{name} {difficulty}.bsor")
             tmp = out.with_suffix(".tmp")
             w["about"] = botplay.describe(botplay.save_replay(zip_path, difficulty, motion, tmp))
             tmp.replace(out)
@@ -462,9 +480,10 @@ def play_level(name, difficulty, w):
 
 def watch_view(name, difficulty):
     from urllib.parse import quote
+    from bsgen import bsor
     p, w = replay_of(name, difficulty), watching.get((name, difficulty), {})
     port = relay.state["port"] if relay.HERE.exists() else None
-    if p:
+    if p and not bsor.outdated(p):
         return dict(state="ready", relay=port, cut_off=relay.state["cut_off"], replay=f"api/library/{quote(name, safe='')}/replay/{quote(p.name, safe='')}")
     return dict(state=w.get("state", "none"), relay=port, cut_off=relay.state["cut_off"], part=w.get("part", 0), error=w.get("error"))
 
