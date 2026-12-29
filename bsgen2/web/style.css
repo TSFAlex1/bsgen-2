@@ -175,3 +175,4 @@ i.band{top:5px;height:8px;border-radius:3px;background:#4b4f5b}i.mid{top:3px;wid
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation-duration:3s!important}}
 .goes{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:14px 0 10px;font-size:14px;color:var(--soft)}
 .results{list-style:none;display:grid;gap:6px;margin:0 0 16px;padding:0;font-size:14px}.results li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}.results b{min-width:112px}
+@media(min-width:1181px){.trio.four{grid-template-columns:repeat(4,minmax(0,1fr))}}

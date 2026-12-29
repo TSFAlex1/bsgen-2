@@ -32,7 +32,7 @@ export async function models(root, app) {
   const draw = d => {
     D = d; const b = d.benchmark;
     fill(root, head('Models', 'What writes your maps, and which version of each is in use. Save trained models to keep them, or export them for another computer.', pick, bringB),
-      h('div', {class: 'trio'}, d.models.map(m => h('section', {class: 'panel model'}, h('header', null, h('h2', null, m.name), h('p', null, m.does)),
+      h('div', {class: 'trio four'}, d.models.map(m => h('section', {class: 'panel model'}, h('header', null, h('h2', null, m.name), h('p', null, m.does)),
         h('div', {class: 'choices', role: 'radiogroup', 'aria-label': m.name}, m.options.map(o => choice(m, o))),
         dl([['In use', m.source === 'saved' ? m.using : m.source === 'base' ? (m.kind === 'critic' ? 'None' : 'bsgen 1.5 as released') : m.source === 'trained' ? 'Trained here' : 'Comes with the app'], ...Object.entries(m.facts).filter(([k, v]) => k in fact && typeof v !== 'object').map(([k, v]) => [fact[k], k === 'auc' ? Math.round(v * 100) + '%' : typeof v === 'number' ? (v % 1 ? fix(v, 3) : count(v)) : v])])))),
       b && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Measured against bsgen 1.5.3'), h('p', null, b.note)),
