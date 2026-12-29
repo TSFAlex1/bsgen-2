@@ -217,7 +217,7 @@ def main():
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
         new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn)
         free(dev)
-        name, far = check.map_far(check.songs_for(a.data, a.songs, split=("val",)), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True))
+        name, far = check.map_far(check.songs_for(a.data, a.songs, split=check.CHOOSING), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True))
         old, now = far["earlier"], far["new"]
         got = check.verdict(name, old, now)
         ahead = "change" in got and got["change"]["mean"] < 0 and got["verdict"] != "worse"

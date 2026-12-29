@@ -48,3 +48,13 @@ def test_a_map_that_strays_from_human_habits_is_marked_down():
     assert critic.outside(song(TICKS), beat_times, 0.0, limits) == 0
     assert critic.outside(song(TICKS // 8), beat_times, 0.0, limits) > 1
     assert critic.outside(song(TICKS // 8)[:20], beat_times, 0.0, limits) == 0  # too short to tell
+
+
+def test_songs_to_choose_by_are_not_the_ones_to_judge_by(monkeypatch):
+    from bsgen2.data import sets
+    rows = {"test": [dict(song=f"new {i}", stars=5, n_beats=100) for i in range(80)], "val": [dict(song=f"old {i}", stars=5, n_beats=100) for i in range(30)]}
+    monkeypatch.setattr(sets, "diffs", lambda data, split: rows[split])
+    choose, judge = ({r["song"] for r in check.songs_for(None, 60, split=s)} for s in (check.CHOOSING, check.VERDICT))
+    assert not choose & judge and all(s.startswith("new") for s in choose | judge) and min(len(choose), len(judge)) > 25
+    rows["test"] = rows["test"][:4]
+    assert len(check.songs_for(None, 60)) > 25  # too few new songs, so the others help out

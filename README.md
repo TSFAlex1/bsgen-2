@@ -113,9 +113,11 @@ computer's own speed. The Studio does the same for maps.
 
 "Train everything" is set up to end with something better than the original, or to say that it didn't:
 
-- **Mixtures.** Training makes a model better at some things and lets it forget others. So weights that are 35% and 65% of the way from the original to
-  the trained one are tried as well, and whichever writes closest to people on held-back songs is kept.
-- **The test.** That one and the original then write the same songs, which neither was trained or picked on. Only a clear win counts.
+- **Mixtures.** Training makes a model better at some things and lets it forget others. So weights that are 20%, 40% and 70% of the way from the original to
+  the trained one are tried as well, and whichever writes closest to people is kept. This is judged on songs newer than bsgen 1.5.3, because older ones mislead: a rhythm
+  model trained for an hour here looked 20% closer to people than the original on songs like the ones it had learned from, and was 24% further off on 48 newer ones. The
+  mixture at 35% was level with the original there (2% closer, [-6, 11]).
+- **The test.** That one and the original then write other new songs, which it was neither trained nor picked on. Only a clear win counts.
 - **Extra goes.** If the map or rhythm model isn't clearly better by then, it is trained again, from the best so far when that is ahead, up to twice.
   You choose how often on the Train page. Because more tests are more chances to be lucky, each has to clear a higher bar.
 
@@ -182,7 +184,7 @@ python launch.py train critic --epochs 30
 
 **Training on whole phrases** is the step aimed at how maps feel. Learning to guess a mapper's next note never shows the model its own
 habits. Here it continues human maps from thousands of places, and learns to prefer the 32 beats the person mapped over the 32 it wrote. Each
-round is compared with the best so far on songs held back from training, and thrown away if it didn't get closer to people.
+round is compared with the best so far on new songs kept for choosing, and thrown away if it didn't get closer to people.
 
 To choose what kind of maps it learns from, use the filters on the Train page or `--filters`, for example tech maps ranked on BeatLeader with a
 difficulty between 7 and 12 stars. Maps you already have stay in the set, so remove them on the Train page first if you want one kind only.

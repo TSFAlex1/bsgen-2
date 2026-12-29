@@ -12,6 +12,7 @@ import multiprocessing
 import os
 import tempfile
 import time
+import zlib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -31,15 +32,21 @@ NAMES = dict(rhythm="rhythm model", map="map model", player="replay model")
 PLAY_SECONDS = 30
 
 
-def songs_for(data, songs, longest=None, split=("test", "val")):
-    """One difficulty per song, from the songs kept aside for testing first and, without enough of those, the ones held back from training."""
+VERDICT, CHOOSING = ("test", "val"), ("tune", "val")
+
+
+def songs_for(data, songs, longest=None, split=VERDICT):
+    """One difficulty per song. The songs kept aside for testing are all newer than bsgen 1.5.3. Half of them ("tune") are for choosing
+    between models and the other half ("test") only for the last word. Songs held back from training ("val") fill in when those are too few."""
     from .data import sets
     out, seen = [], set()
     for part in split:
         if len(out) >= FEWEST:
             break
         by = {}
-        for r in sets.diffs(data, part):
+        for r in sets.diffs(data, "val" if part == "val" else "test"):
+            if part != "val" and part != ("tune" if zlib.crc32(str(r["song"]).encode()) % 2 else "test"):
+                continue
             if r["song"] not in seen and (longest is None or r["n_beats"] <= longest):
                 by.setdefault(r["song"], []).append(r)
         names = sorted(by)
@@ -178,15 +185,16 @@ def mixed(kind, path, share, out):
     return out
 
 
-MIXES = (0.35, 0.65)  # besides the trained weights as they are
+MIXES = (0.2, 0.4, 0.7)  # besides the trained weights as they are
 TUNED_ON = 32  # songs
 
 
 def best_mix(kind, data, device, say, tick=lambda n: None):
     """Training makes a model better at some things and lets it forget others, and weights between the two are often better than either.
-    So a few mixtures and the trained model write songs held back from training, and the closest one is kept. Test songs aren't touched here."""
+    So a few mixtures and the trained model write new songs, and the closest one is kept. They have to be new: on songs like the ones it
+    learned from, a fully trained rhythm model looked 20% closer to people than the original, and on newer songs it was 24% further off."""
     best = hub.trained(kind)
-    rows = songs_for(data, TUNED_ON, 500 if kind == "rhythm" else None, split=("val",))
+    rows = songs_for(data, TUNED_ON, 500 if kind == "rhythm" else None, split=CHOOSING)
     if len(rows) < FEWEST:
         return
     say(f"Looking for the best mixture of the original and the trained {NAMES[kind]}")
@@ -196,7 +204,7 @@ def best_mix(kind, data, device, say, tick=lambda n: None):
         far = {k: float(np.mean(v)) for k, v in far.items() if len(v)}
         if not far:
             return
-        say(f"{name} on held-back songs: " + ", ".join(f"{k} {v:.3f}" for k, v in far.items()))
+        say(f"{name} on songs kept for choosing: " + ", ".join(f"{k} {v:.3f}" for k, v in far.items()))
         win = min((k for k in far if k != "original"), key=far.get)
         if win in files:
             os.replace(files[win], best)

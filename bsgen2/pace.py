@@ -17,7 +17,7 @@ USUAL = dict(maps=0.6, replays=0.6, check_rhythm=8, check_map=20, check_player=6
 SLOWER = 8  # without a graphics card, for all but the downloads
 DOWNLOADS = ("maps", "replays")
 CHECKED = 60  # songs a trainer checks its result on
-MIXED = 64  # and as many more, in time, to pick the best mixture with the original
+MIXED = 80  # and as many more, in time, to pick the best mixture with the original
 _lock = threading.Lock()
 
 
