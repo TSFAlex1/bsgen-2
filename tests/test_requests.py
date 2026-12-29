@@ -22,20 +22,20 @@ def test_viewer_gets_the_map_from_this_computer(monkeypatch):
         def __exit__(self, *a): pass
         def read(self): return b"stage"
     monkeypatch.setattr(relay.urllib.request, "urlopen", lambda q, timeout=0: asked.append(q.full_url) or Reply())
-    r = TestClient(relay.make(server.hosts, server.in_library, server.readable))
+    r = TestClient(relay.make(server.hosts, server.on_shelf, server.readable))
     (paths.LIBRARY / "Song #1 100%.zip").write_bytes(b"zip")
     (paths.LIBRARY / "Song #1 100% Expert.bsor").write_bytes(b"bsor")
     name = "thefirst.0123456789ab.bsenv.gz"
     try:
-        m = r.get("/bsgen/Song%20%231%20100%25/map.zip")
+        m = r.get("/bsgen/library/Song%20%231%20100%25/map.zip")
         assert m.content == b"zip" and "connect-src 'self' blob: data:;" in m.headers["content-security-policy"]
-        assert r.get("/bsgen/Song%20%231%20100%25/replay/Song%20%231%20100%25%20Expert.bsor").content == b"bsor"
+        assert r.get("/bsgen/library/Song%20%231%20100%25/replay/Song%20%231%20100%25%20Expert.bsor").content == b"bsor"
         assert not asked  # nobody is told what is being watched
         assert r.get("/data/" + name).content == b"stage" and r.get("/data/" + name).content == b"stage"
         assert asked == [relay.STAGES + name]  # once, then kept
-        for bad in ("/bsgen/nope/map.zip", "/bsgen/x/replay/models.json", "/data/..%2f..%2fmodels.json", "/data/evil.exe", "/proxy/api.beatleader.com/user"):
+        for bad in ("/bsgen/library/nope/map.zip", "/bsgen/library/x/replay/models.json", "/data/..%2f..%2fmodels.json", "/data/evil.exe", "/proxy/api.beatleader.com/user"):
             assert r.get(bad).status_code == 404, bad
-        assert r.get("/bsgen/nope/map.zip", headers={"host": "evil.example"}).status_code == 403
+        assert r.get("/bsgen/library/nope/map.zip", headers={"host": "evil.example"}).status_code == 403
     finally:
         for p in paths.LIBRARY.glob("Song #1*"):
             p.unlink()
@@ -212,7 +212,7 @@ def test_downloading_goes_on_until_enough_maps_fit(monkeypatch, tmp_path):
 
 
 def test_the_built_in_replayer_is_complete():
-    r = TestClient(relay.make(server.hosts, server.in_library, server.readable))
+    r = TestClient(relay.make(server.hosts, server.on_shelf, server.readable))
     page = r.get("/")
     assert page.status_code == 200 and (relay.HERE / "LICENSE").exists() and "BeatLeader-Replayer" in (relay.HERE / "SOURCE.md").read_text()
     for at in set(__import__("re").findall(r'(?:src|href)="\.?/?([^"#?:]+\.(?:js|css|wasm))"', page.text)):

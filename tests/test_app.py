@@ -76,7 +76,7 @@ def test_older_maps_are_made_readable_for_the_replayer():
     try:
         names = lambda r: zipfile.ZipFile(io.BytesIO(r.content))
         from bsgen2 import relay
-        z = names(TestClient(relay.make(server.hosts, server.in_library, server.readable)).get("/bsgen/old/map.zip"))
+        z = names(TestClient(relay.make(server.hosts, server.on_shelf, server.readable)).get("/bsgen/library/old/map.zip"))
         assert "千本桜 7★" in z.read("Info.dat").decode() and z.read("song.egg") == b"abc"
         assert web.get("/api/library/old/zip").content == p.read_bytes()
     finally:

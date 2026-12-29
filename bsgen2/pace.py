@@ -123,18 +123,19 @@ def told(since):
 def maps():
     """What the last few maps took: seconds before the first note, then for each second of song the placing (by Map.work) and the rest."""
     b = _read(book())
-    return {k: [median(x[i] for x in b[k]) for i in range(3)] if b.get(k) else None for k in ("map", "map_cpu")}
+    return {k: [median(x[i] for x in b[k]) for i in range(3)] if b.get(k) else None for k in ("map", "map_cpu", "map_played", "map_played_cpu")}
 
 
 class Map:
     """The time one map takes: up to the first note, placing the notes, and everything after."""
 
-    def __init__(self, fast, levels, tries, drafts):
-        self.key = f"map{'' if fast else '_cpu'}"
+    def __init__(self, fast, levels, tries, drafts, played=False):
+        self.key = f"map{'_played' if played else ''}{'' if fast else '_cpu'}"  # with replays the end takes much longer
         self.work = levels * max(tries, 1) ** 0.7 * max(drafts, 1) ** 0.5  # tries and drafts share the card, so twice as many take less than twice as long
         self.seconds = None  # the song's length
         self.first = self.last = self.placing = None
         self.bars, self.est, self.at = {}, None, None
+        self.plays, self.playing = {}, None
 
     def bar(self, name, done, total):
         now, f = time.time(), done / max(total, 1)
@@ -143,6 +144,10 @@ class Map:
         if f < self.bars.get(name, 0) - 0.05:  # some difficulties are made again, nearer the stars asked for
             self.bars, self.placing = {}, now
         self.bars[name] = f
+
+    def play(self, name, done, total):
+        self.playing = self.playing or time.time()
+        self.plays[name] = done / max(total, 1)
 
     def ending(self):
         self.last = self.last or time.time()
@@ -158,6 +163,9 @@ class Map:
         now, u = time.time(), self.usual()
         if self.last:
             t = now - self.last
+            f = sum(self.plays.values()) / max(levels, len(self.plays))
+            if 0.05 < f < 1:
+                return (now - self.playing) / f * (1 - f)
             return max((u[2] if u else 0.1 * (self.last - began)) - t, 3)
         if self.first is None:
             return max(u[0] - (now - began), 3) + u[1] + u[2] if u else None

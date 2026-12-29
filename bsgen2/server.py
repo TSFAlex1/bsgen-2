@@ -14,11 +14,12 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.convertors import StringConvertor, register_url_convertor
 
-from . import __version__, pace, paths, relay, settings
+from . import __version__, pace, paths, relay, settings, shelf
 from .data import catalog
 from . import models as kept
 from .jobs import CARD, Job, Queue, explain
@@ -27,6 +28,13 @@ WEB = Path(__file__).with_name("web")
 AUDIO = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus", ".wma", ".aiff"}
 MAX_UPLOAD = 400 << 20
 app = FastAPI(title="BSGen 2", docs_url=None, redoc_url=None)
+
+
+class ShelfName(StringConvertor):
+    regex = "library|replays"
+
+
+register_url_convertor("shelf", ShelfName())
 queue = Queue()
 songs, reports, train = {}, {}, {}
 hosts = {"127.0.0.1", "localhost", "[::1]", "testserver"}
@@ -43,7 +51,7 @@ async def only_this_page(request: Request, call_next):
     if request.method not in ("GET", "HEAD") and origin and re.sub(r"^https?://", "", origin) != request.headers.get("host"):
         return JSONResponse({"detail": "Requests from other sites aren't allowed."}, 403)
     r = await call_next(request)
-    if not path.startswith("/api/library"):
+    if not path.startswith(("/api/library", "/api/replays")):
         r.headers["Cache-Control"] = "no-cache"
     return r
 
@@ -288,8 +296,13 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
     return job.view()
 
 
+def tidy_jobs():
+    queue.forget(lambda name: name and not (paths.LIBRARY / f"{name}.zip").exists())
+
+
 @app.get("/api/jobs")
 def jobs():
+    tidy_jobs()
     return [{k: v for k, v in queue.jobs[i].view().items() if k != "log"} for i in reversed(queue.order)]
 
 
@@ -301,6 +314,7 @@ def job(i):
 
 @app.get("/api/jobs/{i}")
 def one_job(i: str, since: int = 0):
+    tidy_jobs()
     return job(i).view(since)
 
 
@@ -312,10 +326,12 @@ def stop_job(i: str):
 
 # finished maps
 
-def in_library(name, ext=".zip"):
-    p = (paths.LIBRARY / f"{name}{ext}").resolve()
-    if p.parent != paths.LIBRARY.resolve() or not p.exists():
-        raise HTTPException(404, "That map isn't in the library.")
+def on_shelf(name, ext=".zip", on="library"):
+    if on not in ("library", "replays"):
+        raise HTTPException(404)
+    p = (shelf.folder(on) / f"{name}{ext}").resolve()
+    if p.parent != shelf.folder(on).resolve() or not p.exists():
+        raise HTTPException(404, "That map isn't here any more.")
     return p
 
 
@@ -327,7 +343,7 @@ def library():
         try:
             out.append(analysis.summary(p))
         except Exception as e:
-            out.append(dict(name=p.stem, title=p.stem, broken=str(e)[:120], made=p.stat().st_mtime, levels=[], size=p.stat().st_size, replays=[]))
+            out.append(dict(name=p.stem, title=p.stem, broken=str(e)[:120], made=p.stat().st_mtime, levels=[], size=p.stat().st_size, replays={}))
     return out
 
 
@@ -341,9 +357,7 @@ async def import_map(file: UploadFile = File(...)):
             analysis.summary(p)
         except Exception:
             raise HTTPException(400, "That zip doesn't hold a Beat Saber map.") from None
-        name, k = p.stem, 2
-        while (paths.LIBRARY / f"{name}.zip").exists():
-            name, k = f"{p.stem} {k}", k + 1
+        name = shelf.spare("library", p.stem)
         shutil.copyfile(p, paths.LIBRARY / f"{name}.zip")
     return dict(name=name)
 
@@ -351,7 +365,7 @@ async def import_map(file: UploadFile = File(...)):
 @app.get("/api/library/{name}/report")
 def map_report(name: str):
     from . import analysis
-    p = in_library(name)
+    p = on_shelf(name)
     key = (name, p.stat().st_mtime)
     if key not in reports:
         try:
@@ -363,10 +377,10 @@ def map_report(name: str):
     return Response(reports[key], media_type="application/json")
 
 
-def member(name, find):
+def member(name, find, on="library"):
     import zipfile
     from bsgen import beatmap
-    with zipfile.ZipFile(in_library(name)) as z:
+    with zipfile.ZipFile(on_shelf(name, on=on)) as z:
         try:
             return z.read(beatmap._member(z, find(z)))
         except Exception:
@@ -385,13 +399,13 @@ def map_audio(name: str, request: Request):
     return Response(data, 200, kind, "audio/ogg")
 
 
-@app.get("/api/library/{name}/cover")
-def map_cover(name: str):
+@app.get("/api/{on:shelf}/{name}/cover")
+def map_cover(on: str, name: str):
     def cover(z):
         from bsgen import beatmap
         d = json.loads(z.read(beatmap._member(z, "Info.dat")).decode("utf-8-sig"))
         return d.get("_coverImageFilename") or d.get("coverImageFilename") or "cover.jpg"
-    return Response(member(name, cover), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
+    return Response(member(name, cover, on), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
 
 def readable(path):
@@ -413,64 +427,80 @@ def readable(path):
         return None
 
 
-@app.get("/api/library/{name}/zip")
-def map_zip(name: str):
-    p = in_library(name)
+@app.get("/api/{on:shelf}/{name}/zip")
+def map_zip(on: str, name: str):
+    p = on_shelf(name, on=on)
     return FileResponse(p, filename=p.name)
 
 
-@app.get("/api/library/{name}/replay/{file}")
-def map_replay(name: str, file: str):
-    in_library(name)
-    if not file.startswith(name) or not file.endswith(".bsor"):
-        raise HTTPException(404)
-    p = in_library(file[:-5], ".bsor")
-    renew(p, name, p.stem.rsplit(" ", 1)[-1])
-    return FileResponse(p, filename=file)
+@app.get("/api/{on:shelf}/{name}/replay/{file}")
+def map_replay(on: str, name: str, file: str):
+    zip_path = on_shelf(name, on=on)
+    for difficulty, p in shelf.replays_of(zip_path).items():
+        if p.name == file:
+            renew(p, zip_path, difficulty)
+            return FileResponse(p, filename=file)
+    raise HTTPException(404, "That replay isn't here any more.")
 
 
-# replays, for the preview on the map page
+# replays: the bot plays a map from the library, or one that was only added for that
 
 watching, playing = {}, threading.Lock()
 
 
-def replay_of(name, difficulty):
-    return next((p for p in sorted(paths.LIBRARY.glob(f"{re.sub(r'([][*?])', r'[\1]', name)}*.bsor")) if p.stem.endswith(f" {difficulty}")), None)
+def replay_of(name, difficulty, on="library"):
+    return shelf.replays_of(shelf.folder(on) / f"{name}.zip").get(difficulty)
 
 
-def renew(p, name, difficulty):
+def renew(p, zip_path, difficulty):
     """Replays from before 0.0.2 showed every hit late and the last link of a chain as missed. The same play is written again without that."""
     from bsgen import bsor, botplay
     with playing:
         if bsor.outdated(p):
-            botplay.refresh(p, in_library(name), difficulty)
+            botplay.refresh(p, zip_path, difficulty)
 
 
-def play_level(name, difficulty, w):
+class Gone(Exception):
+    """The map was deleted while the bot played it."""
+
+
+def play_level(name, difficulty, w, on="library"):
     mine = False
     try:
         from bsgen import botplay, hub
-        zip_path = in_library(name)
-        if old := replay_of(name, difficulty):
+        zip_path = on_shelf(name, on=on)
+        if old := replay_of(name, difficulty, on):
             try:
-                renew(old, name, difficulty)
+                renew(old, zip_path, difficulty)
                 w["state"] = "ready"
                 return
             except Exception as e:
                 print(f"{old.name} couldn't be written again, so the map is played anew: {e}")
         with playing:
+            def tick(done, total):
+                if w.get("stop"):
+                    raise Gone()
+                w.setdefault("began", time.time())
+                w["part"] = round(done / max(total, 1), 3)
+            tick(0, 1)
+            w["waiting"] = False
             # while a map is made or a model trains, the card's memory is spoken for
             mine = __import__("torch").cuda.is_available() and not train_running() and CARD.acquire(blocking=False)
             dev = "cuda" if mine else "cpu"
-            def tick(done, total):
-                w["part"] = round(done / max(total, 1), 3)
             model = botplay.load_player(hub.player_model(), dev)
+            w["began"] = time.time()
             motion = botplay.play_motion(model, zip_path, difficulty, dev=dev, progress=tick)
             out = old or zip_path.with_name(f"{name} {difficulty}.bsor")
             tmp = out.with_suffix(".tmp")
-            w["about"] = botplay.describe(botplay.save_replay(zip_path, difficulty, motion, tmp))
-            tmp.replace(out)
+            try:
+                w["about"] = botplay.describe(botplay.save_replay(zip_path, difficulty, motion, tmp))
+                tick(1, 1)
+                tmp.replace(out)
+            finally:
+                tmp.unlink(missing_ok=True)
         w["state"] = "ready"
+    except Gone:
+        w["state"] = "none"
     except Exception as e:
         w.update(state="failed", error=explain(e))
     finally:
@@ -478,49 +508,102 @@ def play_level(name, difficulty, w):
             CARD.release()
 
 
-def watch_view(name, difficulty):
+def watch_view(name, difficulty, on="library"):
     from urllib.parse import quote
     from bsgen import bsor
-    p, w = replay_of(name, difficulty), watching.get((name, difficulty), {})
+    p, w = replay_of(name, difficulty, on), watching.get((on, name, difficulty), {})
     port = relay.state["port"] if relay.HERE.exists() else None
     if p and not bsor.outdated(p):
-        return dict(state="ready", relay=port, cut_off=relay.state["cut_off"], replay=f"api/library/{quote(name, safe='')}/replay/{quote(p.name, safe='')}")
-    return dict(state=w.get("state", "none"), relay=port, cut_off=relay.state["cut_off"], part=w.get("part", 0), error=w.get("error"))
+        return dict(state="ready", relay=port, cut_off=relay.state["cut_off"], replay=f"api/{on}/{quote(name, safe='')}/replay/{quote(p.name, safe='')}")
+    return dict(state=w.get("state", "none"), relay=port, cut_off=relay.state["cut_off"], error=w.get("error"), **going(w))
 
 
-@app.get("/api/library/{name}/watch/{difficulty}")
-def watch(name: str, difficulty: str):
-    in_library(name)
-    return watch_view(name, difficulty)
+def going(w):
+    """How far the bot is, and about how long it still needs."""
+    part, spent = w.get("part", 0), time.time() - w.get("began", time.time())
+    return dict(part=part, waiting=w.get("waiting", False), left=round(spent / part * (1 - part)) if part > 0.03 and spent > 3 else None)
 
 
-@app.post("/api/library/{name}/watch/{difficulty}")
-def start_watch(name: str, difficulty: str):
-    in_library(name)
-    if not re.fullmatch("Easy|Normal|Hard|Expert|ExpertPlus", difficulty):
+def forget_plays(name, on):
+    for k in [k for k in watching if k[:2] == (on, name)]:
+        watching.pop(k)["stop"] = True
+
+
+@app.get("/api/{on:shelf}/{name}/watch/{difficulty}")
+def watch(on: str, name: str, difficulty: str):
+    on_shelf(name, on=on)
+    return watch_view(name, difficulty, on)
+
+
+@app.post("/api/{on:shelf}/{name}/watch/{difficulty}")
+def start_watch(on: str, name: str, difficulty: str):
+    on_shelf(name, on=on)
+    if difficulty not in shelf.LEVELS:
         raise HTTPException(400, "No such difficulty.")
-    now = watch_view(name, difficulty)
+    now = watch_view(name, difficulty, on)
     if now["state"] in ("ready", "playing"):
         return now
-    w = watching[name, difficulty] = dict(state="playing", part=0)
-    threading.Thread(target=play_level, args=(name, difficulty, w), daemon=True).start()
-    return watch_view(name, difficulty)
+    w = watching[on, name, difficulty] = dict(state="playing", part=0, waiting=True)
+    threading.Thread(target=play_level, args=(name, difficulty, w, on), daemon=True).start()
+    return watch_view(name, difficulty, on)
 
 
-@app.delete("/api/library/{name}")
-def remove_map(name: str):
+@app.get("/api/replays")
+def replays():
+    """Every map with a replay or added for one, newest first."""
     from . import analysis
-    p = in_library(name)
-    try:
-        replays = analysis.summary(p)["replays"]
-    except Exception:
-        replays = []
-    for r in replays:
-        (paths.LIBRARY / r).unlink(missing_ok=True)
+    out = []
+    for on in ("replays", "library"):
+        for p in shelf.folder(on).glob("*.zip"):
+            going_on = {k[2]: going(w) for k, w in list(watching.items()) if k[:2] == (on, p.stem) and w["state"] == "playing"}
+            have = shelf.replays_of(p)
+            if on == "library" and not have and not going_on:
+                continue
+            try:
+                m = analysis.summary(p)
+            except Exception:
+                continue
+            m["levels"] = [x for x in m["levels"] if x["mode"].lower() == "standard"]
+            out.append(dict(m, shelf=on, playing=going_on, made=max([m["made"], *(r.stat().st_mtime for r in have.values())])))
+    return sorted(out, key=lambda m: -m["made"])
+
+
+@app.post("/api/replays")
+async def add_for_replay(file: UploadFile = File(...)):
+    with tempfile.TemporaryDirectory() as t:
+        p = await keep(file, Path(t), {".zip"})
+        shelf.playable(p)
+        name = shelf.spare("replays", p.stem)
+        shutil.copyfile(p, paths.PLAYED / f"{name}.zip")
+    return dict(name=name)
+
+
+@app.post("/api/replays/beatsaver")
+def add_by_key(what: dict = Body(...)):
+    return dict(name=shelf.fetch(what.get("key", ""), MAX_UPLOAD))
+
+
+@app.delete("/api/library/{name}/replays")
+def remove_replays(name: str):
+    """Only the replays; the map stays in the library."""
+    p = on_shelf(name)
+    forget_plays(name, "library")
+    for r in shelf.replays_of(p).values():
+        r.unlink(missing_ok=True)
+    return dict(ok=True)
+
+
+@app.delete("/api/{on:shelf}/{name}")
+def remove_map(on: str, name: str):
+    p = on_shelf(name, on=on)
+    forget_plays(name, on)
+    for r in shelf.replays_of(p).values():
+        r.unlink(missing_ok=True)
     p.unlink()
     side = p.with_suffix("")
     if side.is_dir():
         shutil.rmtree(side)
+    tidy_jobs()
     return dict(ok=True)
 
 
@@ -983,7 +1066,7 @@ def main():
     ensure_ffmpeg()
     if a.host not in ("127.0.0.1", "localhost"):
         hosts.clear()
-    relay.start(relay.make(hosts, in_library, readable), a.host, a.port)
+    relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
     if not a.no_browser:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")

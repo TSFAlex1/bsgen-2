@@ -17,7 +17,7 @@ export default async function viewer(root, app, [name, want]) {
 
   // the map being played, made on the first visit
   let redrawProblems = null;
-  const show3d = preview({cover: n => `api/library/${encodeURIComponent(n)}/cover`, onstate: () => redrawProblems?.()});
+  const show3d = preview({cover: (n, on) => `api/${on}/${encodeURIComponent(n)}/cover`, onstate: () => redrawProblems?.()});
 
   // the song with everything worth a look marked on it
   const marks = h('div', {class: 'marks'}), line = h('div', {class: 'timeline'}, wave(M.wave, {energy: M.bands, seconds: M.seconds, height: 64}), marks);

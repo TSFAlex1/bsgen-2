@@ -61,17 +61,17 @@ def make(hosts, find, readable):
         r.headers.setdefault("Cache-Control", "no-cache")
         return r
 
-    @app.get("/bsgen/{name}/map.zip")
-    def map_zip(name: str):
-        p = find(name, ".zip")
+    @app.get("/bsgen/{shelf}/{name}/map.zip")
+    def map_zip(shelf: str, name: str):
+        p = find(name, ".zip", shelf)
         fixed = readable(p)
         return Response(fixed, media_type="application/zip") if fixed else FileResponse(p, media_type="application/zip")
 
-    @app.get("/bsgen/{name}/replay/{file}")
-    def replay(name: str, file: str):
+    @app.get("/bsgen/{shelf}/{name}/replay/{file}")
+    def replay(shelf: str, name: str, file: str):
         if not file.endswith(".bsor"):
             raise HTTPException(404)
-        return FileResponse(find(file[:-5], ".bsor"), media_type="application/octet-stream")
+        return FileResponse(find(file[:-5], ".bsor", shelf), media_type="application/octet-stream")
 
     @app.get("/data/{name}")
     def data(name: str):

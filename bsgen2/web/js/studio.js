@@ -1,7 +1,7 @@
 import preview from './preview.js';
 import {fill, $, h, api, toast, oops, clock, about, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
 import {wave} from './charts.js';
-import {app as _app, follow} from './app.js';
+import {app as _app, follow, forget} from './app.js';
 
 const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
 export default async function studio(root, app) {
@@ -148,11 +148,13 @@ export default async function studio(root, app) {
   function summary() {
     const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), ready = (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt;
     const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
-    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[cuda ? 'map' : 'map_cpu'], secs = S.song?.seconds, takes = pace && secs && on.length ? pace[0] + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
+    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[(value('replay') ? 'map_played' : 'map') + (cuda ? '' : '_cpu')], secs = S.song?.seconds, takes = pace && secs && on.length ? pace[0] + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
     fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, starTag(l)))),
       h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
-      h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, 'Make the map'),
+      h('div', {class: 'what2'}, h('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'What to make'}, defs.replay.options.map(o => h('label', null, h('input', {type: 'radio', name: 'make-what', checked: value('replay') === o.value, onchange: () => { if (o.value) S.values.replay = true; else delete S.values.replay; save(); drawGroups(); summary(); $('.what2 input:checked', side)?.focus(); }}), h('span', null, o.label)))),
+        h('p', {class: 'dim'}, value('replay') ? 'The bot plays every difficulty too, so it takes longer.' : 'You can still make replays afterwards, from the finished map.')),
+      h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, value('replay') ? 'Make the map and replays' : 'Make the map'),
       !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
       h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
     drawDock(_app.job);
@@ -176,7 +178,7 @@ export default async function studio(root, app) {
   function drawDone(j) {
     if (j?.state !== 'done' || !j.result) { if (doneFor) { doneFor = null; show3d.close(); doneBox.hidden = true; doneBox.replaceChildren(); } return; }
     if (doneFor === j.id) return;
-    show3d?.close(); doneFor = j.id; doneBox.hidden = false; show3d = preview({cover: n => `api/library/${encodeURIComponent(n)}/cover`});
+    show3d?.close(); doneFor = j.id; doneBox.hidden = false; show3d = preview({cover: (n, on) => `api/${on}/${encodeURIComponent(n)}/cover`});
     const levels = NAMES.filter(n => j.what.names.includes(n)), tabs = h('div', {class: 'tabs', role: 'tablist'});
     const pick = n => { fill(tabs, levels.map(x => h('button', {role: 'tab', 'aria-selected': String(x === n), onclick: () => pick(x)}, x.replace('ExpertPlus', 'Expert+'), star(j.what.stars[j.what.names.indexOf(x)])))); show3d.show(j.result, n); };
     fill(doneBox, h('header', null, h('div', {class: 'grow'}, h('h2', null, 'Your map is ready'), h('p', null, j.title)), levels.length > 1 && tabs, h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Full report')), show3d.box);
@@ -201,6 +203,7 @@ export default async function studio(root, app) {
   side.append(h('div', {class: 'panel'}, sum, live));
   root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
   drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
+  if (app.job?.state === 'done') api('jobs/' + app.job.id).catch(e => { if (/isn't in the list/.test(e.message)) forget(app.job); }); // its map may be deleted by now
   api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});
   return () => { app.listeners.delete(drawJob); show3d?.close(); };
 }

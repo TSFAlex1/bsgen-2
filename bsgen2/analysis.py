@@ -9,7 +9,7 @@ import numpy as np
 
 from bsgen import beatmap, checks, labeler, rating
 
-from . import ranked
+from . import ranked, shelf
 
 NORMS = Path(__file__).with_name("norms.json")
 SHORT = {"Easy": "Easy", "Normal": "Normal", "Hard": "Hard", "Expert": "Expert", "ExpertPlus": "Expert+"}
@@ -269,7 +269,7 @@ def summary(path):
         info = beatmap.read_info(z)
     return dict(name=path.stem, title=re.sub(r" \(AI map\)$", "", info.song_name), artist=info.song_author, bpm=round(info.bpm, 2),
                 seconds=details.get("seconds"), made=path.stat().st_mtime, size=path.stat().st_size, seed=details.get("seed"),
-                levels=[dict(name=d["difficulty"], label=SHORT.get(d["difficulty"], d["difficulty"]), njs=d["njs"],
+                levels=[dict(name=d["difficulty"], mode=d["characteristic"], label=SHORT.get(d["difficulty"], d["difficulty"]), njs=d["njs"],
                              est=next((x["est"] for x in details.get("levels", []) if x["difficulty"] == d["difficulty"]), None))
                         for d in info.difficulties],
-                replays=[p.name for p in sorted(path.parent.glob(f"{path.stem.replace('[', '[[]')}*.bsor"))])
+                replays={k: p.name for k, p in shelf.replays_of(path).items()})

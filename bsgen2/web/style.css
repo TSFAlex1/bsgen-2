@@ -146,7 +146,16 @@ i.band{top:5px;height:8px;border-radius:3px;background:#4b4f5b}i.mid{top:3px;wid
 /* library */
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:16px}.card{background:var(--panel);border-radius:var(--r);overflow:hidden;display:flex;flex-direction:column}
 .art{position:relative;aspect-ratio:16/9;background:linear-gradient(135deg,#6d2432 50%,#24427a 50%);display:block}.art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}.art span{position:absolute;right:8px;bottom:8px;background:#101114e0;border-radius:5px;padding:1px 7px;font:500 15px var(--num)}
-.card>div{padding:14px 16px 16px;display:flex;flex-direction:column;gap:9px;flex:1}.card h3{font-size:17px;color:var(--ink);line-height:1.25;overflow-wrap:anywhere}.card h3 a{text-decoration:none}.card h3 a:hover{text-decoration:underline}.card p{color:var(--dim);font-size:13px;margin-top:-5px}.card footer{display:flex;gap:7px;margin-top:auto;padding-top:4px;flex-wrap:wrap}.card footer>*{height:32px;padding:0 11px;font-size:13px}.card footer button{margin-left:auto}
+.card>div{padding:14px 16px 16px;display:flex;flex-direction:column;gap:9px;flex:1}.card h3{font-size:17px;color:var(--ink);line-height:1.25;overflow-wrap:anywhere}.card h3 a{text-decoration:none}.card h3 a:hover{text-decoration:underline}.card p{color:var(--dim);font-size:13px;margin-top:-5px}.card footer{display:flex;gap:7px;margin-top:auto;padding-top:4px;flex-wrap:wrap}.card footer>*{height:32px;padding:0 11px;font-size:13px}.card footer .danger{margin-left:auto}
+
+/* replays */
+.adder{display:flex;flex-wrap:wrap;align-items:flex-end;gap:14px 22px}.adder.over{outline:2px dashed var(--soft)}.adder>div{display:grid;gap:7px}.adder>div>label:first-child,.adder>div>span{font-size:14px;font-weight:600;color:var(--ink)}.adder .row{flex-wrap:nowrap}.adder input[type=text]{width:230px;min-width:0;height:36px}.adder .or{color:var(--dim);line-height:36px}.adder>p{flex-basis:100%;margin:0;font-size:14px;overflow-wrap:anywhere}
+@media(max-width:620px){.adder>div{flex:1 1 100%;min-width:0}.adder .row input[type=text]{flex:1;width:0}.adder .or{display:none}}
+button.art{width:100%;height:auto;border-radius:0;padding:0}button.art:hover{filter:brightness(1.1)}.card.on{outline:2px solid var(--ink);outline-offset:-2px}
+.plays{display:grid;gap:6px}.got{display:flex;gap:6px}.got>*{height:30px;font-size:13px;padding:0 10px}.got button{flex:1;justify-content:flex-start}.plays .mini{height:30px;grid-template-columns:62px 1fr 52px}
+.finished .tabs i{width:8px;height:8px;border-radius:50%;background:var(--good)}.finished .tabs i.busy{background:none;border:2px solid var(--soft)}
+.under .row{gap:14px;flex-wrap:wrap;justify-content:flex-end}.under .row>span{color:var(--soft)}.under .button{color:var(--bg);height:32px;font-size:13px}.under .row button{height:32px;font-size:13px}
+.what2{display:grid;gap:8px}.what2 .seg{display:flex}.what2 .seg label{flex:1;text-align:center}.what2 p{margin:0;font-size:13px}
 
 /* models, train, system */
 .plan+h3{margin:16px 0 8px}.plan+.row{margin-top:14px}

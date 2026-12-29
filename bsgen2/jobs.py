@@ -30,7 +30,7 @@ class Job:
         fast = str(getattr(args, "device", "")).startswith("cuda")
         got = lambda k: getattr(args, k, None)
         drafts = got("candidates") or ((6 if fast else 2) if got("critic") else (4 if fast else 2) if got("playtest") else 1)
-        self.pace, self.shown = pace.Map(fast, what.get("levels", 1), got("star_tries") or (3 if fast else 1), drafts), 0.0
+        self.pace, self.shown = pace.Map(fast, what.get("levels", 1), got("star_tries") or (3 if fast else 1), drafts, bool(got("replay"))), 0.0
 
     def say(self, line):
         self.check()
@@ -57,8 +57,7 @@ class Job:
         self.check()
         self.bars[name] = (int(done), int(total))
         self.stage = "replay" if name.endswith("replay") else "mapping"
-        if self.stage == "mapping":
-            self.pace.bar(name, done, total)
+        (self.pace.bar if self.stage == "mapping" else self.pace.play)(name, done, total)
 
     def part(self):
         """Rough share done: listening 5%, mapping up to 85%, lights and saving the rest."""
@@ -114,6 +113,12 @@ class Queue:
         if job.state == "queued":
             job.state, job.ended = "stopped", time.time()
         return job
+
+    def forget(self, gone):
+        """Takes maps off the list that aren't in the library any more."""
+        with self.wake:
+            for i in [i for i in self.order if self.jobs[i].state == "done" and gone(self.jobs[i].result)]:
+                self.jobs.pop(i), self.order.remove(i)
 
     def forget_models(self):
         """After the choice of models changes, the next map loads them anew."""

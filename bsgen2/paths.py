@@ -8,9 +8,10 @@ DATA = Path(os.environ.get("BSGEN2_DATA", HOME / "dataset"))
 RUNS = HOME / "runs"
 LIBRARY = HOME / "library"
 UPLOADS = HOME / "uploads"
+PLAYED = HOME / "replays"  # maps added only for a replay
 WEIGHTS = ROOT / "weights"
 
 
 def ensure():
-    for p in (HOME, DATA, RUNS, LIBRARY, UPLOADS):
+    for p in (HOME, DATA, RUNS, LIBRARY, UPLOADS, PLAYED):
         p.mkdir(parents=True, exist_ok=True)

@@ -32,8 +32,12 @@ The first start installs everything into a `.venv` folder here and downloads the
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
 - **Preview**: a finished map plays right in the Studio and at the top of its report, in [BeatLeader's replayer](https://replayer.beatleader.com/).
   The app has its own copy, built from [its source](https://github.com/BeatLeader/BeatLeader-Replayer), so maps open straight from your computer and nothing is
-  looked up on BeatSaver. "Perfect" cuts every note at its best; "Played" is a model of how people play. Nothing starts before you press Play. Clicking a problem in the report jumps
+  looked up on BeatSaver. "Perfect" cuts every note at its best; "AI bot" is a model of how people play, and "Download replay" under it saves what it did as a `.bsor` file. Nothing starts before you press Play. Clicking a problem in the report jumps
   there. The game's stages come from BeatLeader the first time one is needed and are then kept. It needs a browser with WebGPU, such as a current Chrome or Edge.
+- **Only the map, or replays too**: above "Make the map" you choose. With "Only the map" it's done sooner, and the bot can play it any time later: press "Make a replay"
+  or "AI bot" under the map.
+- **Replays**: a page only for the bot. Type a BeatSaver key (`25f`, `!bsr 25f` or the map's address) or upload map zips, pick a difficulty, then watch or download the `.bsor`.
+  Maps added here stay out of the library. Only the key is sent to BeatSaver; replays aren't uploaded anywhere.
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
   `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.

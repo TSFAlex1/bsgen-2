@@ -2,9 +2,10 @@ import {fill, $, $$, h, api, oops, about, bytes} from './lib.js';
 import studio from './studio.js';
 import map from './viewer.js';
 import library from './library.js';
+import replays from './replays.js';
 import {models, train, system} from './lab.js';
 
-const PAGES = {studio, map, library, models, train, system};
+const PAGES = {studio, map, library, replays, models, train, system};
 export const app = {meta: null, job: null, listeners: new Set(), go: to => { location.hash = to; }};
 let leave = null, turn = 0;
 
@@ -17,11 +18,15 @@ async function route() {
   try {
     const off = await PAGES[page](root, app, rest.map(decodeURIComponent));
     if (mine === turn) leave = off; else off?.();
-  } catch (e) { fill(root, h('div', {class: 'empty'}, h('h2', null, 'This page couldn’t load'), h('p', null, e.message), h('button', {onclick: route}, 'Try again'))); }
+  } catch (e) { if (mine === turn) fill(root, h('div', {class: 'empty'}, h('h2', null, 'This page couldn’t load'), h('p', null, e.message), h('button', {onclick: route}, 'Try again'))); }
 }
 
 // the job in progress is followed here, so it keeps going whatever page is open
 const lines = {};
+export function forget(j) { // its map was deleted
+  if (!j || app.job?.id !== j.id) return;
+  app.job = null; $('#chip').hidden = true; app.listeners.forEach(f => f(null));
+}
 export async function follow(id) {
   if (app.following === id) return;
   app.following = id; lines[id] ||= [];
@@ -31,7 +36,7 @@ export async function follow(id) {
       lines[id].push(...j.log); j.log = lines[id]; app.job = j;
       app.listeners.forEach(f => f(j)); chip(j);
       if (!['queued', 'running'].includes(j.state)) { app.following = null; gpu(); next(); break; }
-    } catch (e) { if (/isn’t in the list/.test(e.message)) { app.following = null; app.job = null; break; } }
+    } catch (e) { if (/isn't in the list/.test(e.message)) { app.following = null; forget(app.job); break; } }
     await new Promise(r => setTimeout(r, 700));
   }
 }

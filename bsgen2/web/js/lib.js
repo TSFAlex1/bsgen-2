@@ -68,3 +68,7 @@ export const tipRows = (title, rows) => [h('b', null, title), ...rows.map(([k, v
 export const icon = (d, size = 18) => h('svg', {viewBox: '0 0 24 24', width: size, height: size, class: 'icon', 'aria-hidden': 'true'}, h('path', {d}));
 export const I = {play: 'M7 4l13 8-13 8z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z', down: 'M12 3v12m-5-5l5 5 5-5M4 20h16', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z',
   redo: 'M4 12a8 8 0 108-8H7m0 0l4-4M7 4l4 4', plus: 'M12 5v14M5 12h14', full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5', dice: 'M5 5h14v14H5zM9 9h.01M15 15h.01M12 12h.01'};
+// a delete button that asks once more before it does anything
+export const sure = (label, go) => { const b = h('button', {class: 'quiet danger', 'aria-label': label, title: 'Delete', onclick: async () => {
+  if (!b.dataset.sure) { b.dataset.sure = 1; b.append(' Delete?'); setTimeout(() => { delete b.dataset.sure; b.lastChild?.nodeType === 3 && b.lastChild.remove(); }, 3500); return; }
+  try { await go(); } catch (e) { oops(e); } }}, icon(I.trash, 16)); return b; };

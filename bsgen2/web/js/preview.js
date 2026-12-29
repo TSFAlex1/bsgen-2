@@ -1,18 +1,23 @@
-import {fill, h, api, store, icon, I} from './lib.js';
+import {fill, h, api, about, store, icon, I} from './lib.js';
 
 // A map in BeatLeader's replayer, which runs from this computer (see relay.py). It shows the map straight from its zip, with every note
-// cut at its best. "Played" shows a replay instead, made once by a model of how people play. Nothing loads or plays before Play is pressed.
-export default function preview({cover, onstate} = {}) {
+// cut at its best. "AI bot" shows a replay instead, made once by a model of how people play. Nothing loads or plays before Play is pressed.
+// bot: for the Replays page, which starts with the replay and asks before making one; onplay is told when one is begun and when it is there.
+export default function preview({cover, onstate, bot, onplay} = {}) {
   const screen = h('div', {class: 'screen'}), bar = h('div', {class: 'under'}), box = h('section', {class: 'preview', 'aria-label': 'Map preview'}, screen, bar), wait = ms => new Promise(r => setTimeout(r, ms));
-  let W = {state: 'none'}, name = null, level = null, turn = 0, frame = null, shown = null, played = false, loaded = false, go = null; // go: null waits for Play, 'play' starts, 'still' opens paused at a moment
-  const here = () => `${location.protocol}//${location.hostname}:${W.relay}`, at = p => `${here()}/bsgen/${encodeURIComponent(name)}/${p}`;
+  let W = {state: 'none'}, shelf = 'library', bar0 = '', name = null, level = null, turn = 0, frame = null, shown = null, played = false, loaded = false, go = null; // go: null waits for Play, 'play' starts, 'still' opens paused at a moment
+  const here = () => `${location.protocol}//${location.hostname}:${W.relay}`, at = p => `${here()}/bsgen/${shelf}/${encodeURIComponent(name)}/${p}`;
   const link = () => { const q = new URLSearchParams(played ? {map: at('map.zip'), bsor: at('replay/' + W.replay.split('/').pop())} : {mapLink: at('map.zip'), difficulty: level, mode: 'Standard'}); return `${here()}/?${q}`; };
-  const curtain = (...kids) => { shown = frame = null; loaded = false; fill(screen, cover && h('img', {class: 'back', src: cover(name), alt: '', onerror: e => e.target.remove()}), h('div', {class: 'curtain'}, kids)); onstate?.(); };
+  const curtain = (...kids) => { shown = frame = null; loaded = false; fill(screen, cover && h('img', {class: 'back', src: cover(name, shelf), alt: '', onerror: e => e.target.remove()}), h('div', {class: 'curtain'}, kids)); onstate?.(); };
   const say = m => frame?.contentWindow.postMessage({version: 1, ...m}, here());
   function under() {
-    const pick = (on, text, title) => h('button', {'aria-pressed': String(played === on), title, onclick: () => { if (played !== on) { played = on; go = null; store.set('played', on); run(); } }}, text);
-    fill(bar, h('div', {class: 'seg2', role: 'group', 'aria-label': 'How it is played'}, pick(false, 'Perfect', 'Every note is cut at its best'), pick(true, 'Played', 'By a model of how people play, with their timing and misses')),
-      frame && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'));
+    const pick = (on, text, title) => h('button', {'aria-pressed': String(played === on), title, onclick: () => { if (played !== on) { played = on; go = null; bot || store.set('played', on); run(); } }}, text);
+    const key = [name, level, shelf, played, !!frame, W.state, W.replay, W.part, W.relay].join('|'); if (key === bar0) return; bar0 = key; // drawn again only when something changed, so a button keeps its focus
+    fill(bar, h('div', {class: 'seg2', role: 'group', 'aria-label': 'How it is played'}, pick(false, 'Perfect', 'Every note is cut at its best'), pick(true, 'AI bot', 'By a model of how people play, with their timing and misses')),
+      h('div', {class: 'row'}, frame && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'),
+        W.state === 'ready' ? h('a', {class: 'button', href: W.replay, download: '', title: 'The bot’s replay of this difficulty as a .bsor file'}, icon(I.down, 16), 'Download replay')
+          : W.state === 'playing' ? !played && h('span', null, `Making the replay, ${Math.round((W.part || 0) * 100)}%`)
+          : !played && h('button', {class: 'quiet', title: 'The bot plays this difficulty and you get a .bsor file', onclick: () => run(true)}, W.state === 'failed' ? 'The replay failed. Try again' : 'Make a replay')));
   }
   function draw() {
     if (!W.relay) curtain(h('b', null, 'The preview couldn’t start'), h('p', null, 'No free port was found next to the app’s own. Close other programs, or start the app with another --port.'));
@@ -22,18 +27,20 @@ export default function preview({cover, onstate} = {}) {
       if (!go) curtain(h('button', {class: 'playbig', 'aria-label': played ? 'Play the replay' : 'Play the map', onclick: () => { go = 'play'; draw(); }}, icon(I.play, 30)), h('p', null, played ? 'The replay is ready' : 'Every note cut at its best'));
       else if (shown !== to) { shown = to; loaded = false; frame = h('iframe', {src: `${to}&autoplay=${go === 'play'}`, title: 'Map preview', allow: 'autoplay; fullscreen'}); fill(screen, frame); onstate?.(); }
     } else if (W.state === 'failed') curtain(h('b', null, 'The replay didn’t work'), h('p', null, W.error), h('button', {onclick: () => run(true)}, 'Try again'));
-    else curtain(h('b', null, 'Playing the map'), h('p', null, W.part ? `${Math.round(W.part * 100)}% done` : 'A model of how people play makes a replay of it once.'), h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})));
+    else if (W.state === 'none') curtain(h('b', null, 'No replay yet'), h('p', null, 'The bot plays this difficulty once, the way people play. After that you can watch and download it.'), h('button', {onclick: () => run(true)}, 'Make the replay'));
+    else curtain(h('b', null, W.waiting ? 'Waiting for the replay before it' : 'Playing the map'), h('p', null, W.left != null ? `${about(W.left)} left` : W.part ? `${Math.round(W.part * 100)}% done` : 'A model of how people play makes a replay of it once.'), h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})));
     under();
   }
   async function run(again) {
-    const me = ++turn, url = `library/${encodeURIComponent(name)}/watch/${level}`;
+    const me = ++turn, url = `${shelf}/${encodeURIComponent(name)}/watch/${level}`;
     try {
       let w = await (again ? api(url, {}) : api(url));
       if (me !== turn) return;
-      if (played && w.state === 'none') w = await api(url, {});
-      while (me === turn) {
-        W = w; draw();
-        if (!played || W.state !== 'playing') return;
+      if (played && !bot && w.state === 'none') w = await api(url, {});
+      for (let first = true, busy = false; me === turn; first = false) {
+        W = w; if (first || played) draw(); else under();
+        if (busy ? W.state !== 'playing' : W.state === 'playing') onplay?.();
+        if (!(busy = W.state === 'playing')) return;
         await wait(700); if (me !== turn || !box.isConnected) return;
         w = await api(url);
       }
@@ -49,13 +56,15 @@ export default function preview({cover, onstate} = {}) {
   };
   // the shapes of the notes come from BeatLeader the first time, and without them the map would look empty
   async function reached() {
-    const me = turn, w = await api(`library/${encodeURIComponent(name)}/watch/${level}`).catch(() => null);
+    const me = turn, w = await api(`${shelf}/${encodeURIComponent(name)}/watch/${level}`).catch(() => null);
     if (me === turn && w?.cut_off) { curtain(h('b', null, 'BeatLeader can’t be reached'), h('p', null, 'The preview gets its notes and stages from there the first time, and keeps them. Connect to the internet and try again.'), h('button', {onclick: () => run()}, 'Try again')); under(); }
   }
   addEventListener('message', heard);
   return {
     box,
-    show(n, l) { if (n === name && l === level) return; name = n; level = l; next = go = null; played = store.get('played', false); run(); },
+    show(n, l, on = 'library') { if (n === name && l === level && on === shelf) return; name = n; level = l; shelf = on; next = go = null; played = bot || store.get('played', false); run(); },
+    again() { if (name) run(); },
+    clear() { turn++; name = level = shown = frame = go = null; loaded = false; W = {state: 'none'}; screen.replaceChildren(); },
     seek(t) { if (!this.ready) return; if (!frame) { go = 'still'; next = t; draw(); } else if (loaded) say({type: 'replayx:transport', transport: {time: t}}); else next = t; box.scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest'}); },
     close() { turn++; frame = go = null; W = {state: 'none'}; removeEventListener('message', heard); screen.replaceChildren(); },
     get ready() { return !!(W.relay && navigator.gpu && (!played || W.state === 'ready')); },
