@@ -18,10 +18,10 @@ from bsgen import hub
 
 from . import paths
 
-KINDS = dict(map="Map model", rhythm="Rhythm model", critic="Critic")
+KINDS = dict(map="Map model", rhythm="Rhythm model", player="Replay model", critic="Critic")
 FORMAT = 1
 BIGGEST = 4 << 30
-SKIP = ("model", "raw", "opt", "step", "best", "before", "spent", "held")
+SKIP = ("model", "raw", "opt", "step", "best", "before", "spent", "held", "mix")
 
 
 def folder():
@@ -49,9 +49,11 @@ def read(path):
 def kind_of(about):
     if "args" in about and "mappers" in about:
         return "map"
+    if "conds" in about.get("config", ()):
+        return "player"
     if "config" in about:
         return "rhythm" if "patterns" in about else "critic"
-    raise ValueError("This isn't a map, rhythm or critic model.")
+    raise ValueError("This isn't a map, rhythm, replay or critic model.")
 
 
 def try_out(kind, path):
@@ -62,6 +64,9 @@ def try_out(kind, path):
     elif kind == "rhythm":
         from bsgen import rhythm
         rhythm.load(path, "cpu")
+    elif kind == "player":
+        from bsgen import botplay
+        botplay.load_player(path, "cpu")
     else:
         from . import critic
         critic.load(path, "cpu")

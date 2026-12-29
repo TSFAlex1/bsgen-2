@@ -173,7 +173,8 @@ class MotionData(torch.utils.data.Dataset):
                     f = ((sp - r["t0"]) * HZ).astype(np.int64)
                     f = f[(f[:, 0] >= P) & (f[:, 1] < r["frames"] - F)]
                     rows[k].append(np.column_stack([np.full(len(f), i), f]))
-            self.spans = [np.concatenate(x) for x in rows]
+            self.spans = [x for x in map(np.concatenate, rows) if len(x)]
+            self.hard = hard if self.spans else 0.0
 
     def __len__(self):
         return self.size
@@ -194,7 +195,8 @@ class MotionData(torch.utils.data.Dataset):
         t = float(r["t0"] + s / HZ)
         mp = self.maps[r["map"]]
         ints, times, mask = object_features(window_objects(self.objects[mp["start"]: mp["start"] + mp["count"]], t), t)
-        cond = np.array([r["height"], r["njs"]], np.float32)
+        cond = [r["height"], r["njs"]] + ([accuracy_input(r["acc"])] if "acc" in self.reps.dtype.names else [])
+        cond = np.array(cond, np.float32)
         return dict(past=m[:P], future=m[P:], ints=ints, times=times, mask=mask, cond=cond)
 
 

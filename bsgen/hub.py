@@ -25,7 +25,7 @@ def fetch(*names):
     return [Path(hf_hub_download(REPO, n, revision=REVISION, token=False)) for n in names]
 
 
-CHECKED = ("rhythm", "map")  # trained here, these are only used by themselves once they wrote better than the original
+CHECKED = ("rhythm", "map", "player")  # trained here, these are only used by themselves once they wrote better than the original
 
 
 def choice(kind):
@@ -96,6 +96,18 @@ def pick(kind):
     return have[0][1] if have else None
 
 
+def base(kind):
+    return dict(map=base_map, rhythm=base_rhythm, player=base_player)[kind]()
+
+
+def start(kind):
+    """Where more training goes on from: the model trained here once it is ahead, even if that isn't certain yet."""
+    got = checked(kind) or {}
+    if choice(kind) == "auto" and got.get("verdict") in ("better", "same") and got["change"]["mean"] < 0:
+        return trained(kind)
+    return pick(kind) or base(kind)
+
+
 def base_map():
     return fetch("map.safetensors", "map.json")[0]
 
@@ -117,6 +129,10 @@ def critic_model():
 
 
 def player_model():
+    return pick("player") or base_player()
+
+
+def base_player():
     return fetch("player.safetensors", "player.json")[0]
 
 

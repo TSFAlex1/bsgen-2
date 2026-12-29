@@ -13,9 +13,11 @@ from statistics import median
 from . import paths
 
 # seconds for one of each on a laptop RTX 4060, before this computer has done any
-USUAL = dict(maps=0.6, check_rhythm=8, check_map=20, fakes=8, critic=15)
+USUAL = dict(maps=0.6, replays=0.6, check_rhythm=8, check_map=20, check_player=6, fakes=8, critic=15)
 SLOWER = 8  # without a graphics card, for all but the downloads
+DOWNLOADS = ("maps", "replays")
 CHECKED = 60  # songs a trainer checks its result on
+MIXED = 64  # and as many more, in time, to pick the best mixture with the original
 _lock = threading.Lock()
 
 
@@ -58,7 +60,7 @@ def one(key, fast=None):
     """Seconds for one of these."""
     fast = cuda() if fast is None else fast
     seen = _read(book()).get(f"{key}{'' if fast else '_cpu'}")
-    return median(seen) if seen else USUAL[key] * (1 if fast or key == "maps" else SLOWER)
+    return median(seen) if seen else USUAL[key] * (1 if fast or key in DOWNLOADS else SLOWER)
 
 
 def tell(left):
@@ -72,7 +74,7 @@ class Count:
 
     def __init__(self, key, total, start=0, after=0.0, device=None):
         self.key, self.total, self.start, self.after = key, total, start, after
-        self.fast = key == "maps" or (cuda() if device is None else str(device).startswith("cuda"))
+        self.fast = key in DOWNLOADS or (cuda() if device is None else str(device).startswith("cuda"))
         self.t0, self.guess = time.time(), one(key, self.fast)
         tell((total - start) * self.guess + after)
 
@@ -89,21 +91,24 @@ class Count:
             remember(f"{self.key}{'' if self.fast else '_cpu'}", round((time.time() - self.t0) / n, 3))
 
 
-def checking(kind, songs=CHECKED, fast=None):
+def checking(kind, songs=CHECKED + MIXED, fast=None):
+    """Seconds for the test at the end of training one of the models."""
     return songs * one(f"check_{kind}", fast)
 
 
 def estimate(step, given, to_get=None, missing=False):
     """Seconds a training step takes with these options."""
-    if step not in ("data", "rhythm", "map", "phrases", "check", "fakes", "critic"):
+    if step not in ("data", "rhythm", "map", "phrases", "player", "check", "fakes", "critic"):
         return 0
     n = {k: float(v) for k, v in given.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     if step == "data":
         return (n["maps"] if to_get is None else to_get) * one("maps", True) + 5
-    if step in ("rhythm", "map", "phrases"):
-        return n["minutes"] * 60 + checking("rhythm" if step == "rhythm" else "map")
+    if step == "phrases":
+        return n["minutes"] * 60 + checking("map", CHECKED)
+    if step in ("rhythm", "map", "player"):
+        return n["minutes"] * 60 + checking(step) + (n["replays"] * one("replays", True) if step == "player" else 0)
     if step == "check":
-        return 5 if missing else checking("rhythm", n["songs"]) + checking("map", n["songs"])
+        return 5 if missing else sum(checking(k, n["songs"]) for k in ("rhythm", "map", "player"))
     return n["songs"] * one("fakes") if step == "fakes" else n["epochs"] * one("critic")
 
 

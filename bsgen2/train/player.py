@@ -1,0 +1,121 @@
+"""Trains the replay model, which plays finished maps, further on replays of real people. Made to fit an 8 GB laptop card.
+
+    python -m bsgen2.train.player --minutes 60 --replays 800
+
+It starts from the released 1.5 one and gets the replays from BeatLeader first. In the end both versions play the same unseen maps
+without any help, and the new one is used only if it loses fewer points.
+"""
+import argparse
+import json
+import shutil
+import time
+
+import numpy as np
+import torch
+
+from bsgen import botplay, hub
+from bsgen.player import MotionData
+
+from .. import check, pace, paths
+from ..data import replays
+from . import common
+
+
+def loss_of(model, batch, dev, generator=None):
+    batch = {k: v.to(dev, non_blocking=True) for k, v in batch.items()}
+    n = len(batch["past"])
+    with common.autocast(dev):
+        return model.loss(batch, generator) * n, torch.tensor(float(n))
+
+
+@torch.no_grad()
+def evaluate(model, ds, dev, batch=16):
+    """How far its movements are from people's in moments it hasn't seen, always with the same noise."""
+    model.eval()
+    tot = cnt = 0.0
+    g = torch.Generator(device=dev).manual_seed(0)
+    for a in range(0, len(ds), batch):
+        s, n = loss_of(model, torch.utils.data.default_collate([ds[i] for i in range(a, min(a + batch, len(ds)))]), dev, g)
+        tot, cnt = tot + float(s), cnt + float(n)
+    return tot / cnt
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", default=str(paths.DATA))
+    ap.add_argument("--out", default=str(paths.RUNS / "player"))
+    ap.add_argument("--init")
+    ap.add_argument("--minutes", type=float, default=60)
+    ap.add_argument("--replays", type=int, default=800, help="how many to have; those here already count")
+    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--accum", type=int, default=1)
+    ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--hard", type=float, default=0.3, help="share of moments with sideways notes, dots, walls or a new start after a break")
+    ap.add_argument("--eval-every", type=float, default=8, help="minutes")
+    ap.add_argument("--eval-moments", type=int, default=256)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--device")
+    a = ap.parse_args()
+    dev = common.device(a.device)
+    torch.manual_seed(0)
+    after = a.minutes * 60 + pace.checking("player")
+    try:
+        replays.gather(a.data, a.replays, log=lambda m: print(m, flush=True), after=after)
+    except replays.Unreachable as e:
+        raise SystemExit(str(e))
+    log = common.Log(a.out)
+    packed = log.folder / "motion"
+    try:
+        train, held = replays.pack(a.data, packed, dev)
+        if train < 20 or held < 2:
+            raise SystemExit("Too few of the maps here have good replays. Download more maps first.")
+        fit_model(a, dev, log, packed, train, held)
+    finally:
+        shutil.rmtree(packed, ignore_errors=True)
+    check.after_training(a.out, "player", a.data, dev)
+
+
+def fit_model(a, dev, log, packed, train, held):
+    model = botplay.load_player(a.init or hub.start("player"), "cpu").float().to(dev)
+    ds, ev = MotionData(packed, hard=a.hard), MotionData(packed, val=True, size=a.eval_moments)
+    avg, opt, fit = common.Average(model, 0.999), common.optimizer(model, a.lr), common.Fit(log)
+    pack = lambda: dict(config=model.config, model={k: v.float().cpu() for k, v in avg.model.state_dict().items()})
+    log(event="start", device=dev, train=train, held=held, params=sum(p.numel() for p in model.parameters()))
+    base = best = evaluate(avg.model, ev, dev)
+    log(event="eval", step=0, held=base, note="before training")
+    t0, seen, step, k, run, made = time.time(), time.time(), 0, 0, [], False
+    tell = lambda part: pace.tell((1 - part) * a.minutes * 60 + pace.checking("player"))
+    tell(0)
+    for b in torch.utils.data.DataLoader(ds, a.batch, num_workers=a.workers, pin_memory=dev.startswith("cuda")):
+        model.train()
+        run.append(fit.step(lambda part: loss_of(model, part, dev), b, a.accum))
+        k += 1
+        if k % a.accum:
+            continue
+        part = min((time.time() - t0) / 60 / a.minutes, 1.0)
+        for g in opt.param_groups:
+            g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step(), opt.zero_grad(set_to_none=True)
+        avg.update(model)
+        step += 1
+        if step % 20 == 0:
+            tell(part)
+            log(event="train", step=step, loss=float(np.mean(run[-100:])), lr=opt.param_groups[0]["lr"], part=float(part))
+        if part >= 1 or time.time() - seen > a.eval_every * 60:
+            v = evaluate(avg.model, ev, dev)
+            log(event="eval", step=step, held=v, before=base)
+            if v < best:
+                best, made = v, True
+                common.save(log.folder / "best.pt", **pack(), step=step, held=v)
+            seen = time.time()
+        if part >= 1:
+            break
+    if not made and not (log.folder / "best.pt").exists():  # so that a finished run always counts as done
+        common.save(log.folder / "best.pt", **pack(), step=step, held=v)
+    log(event="done", step=step, best=best, before=base)
+    (log.folder / "result.json").write_text(json.dumps(dict(before=base, after=best, steps=step, replays=train)))
+
+
+if __name__ == "__main__":
+    main()

@@ -186,7 +186,7 @@ def main():
     dev = common.device(a.device)
     torch.manual_seed(0)
     log = common.Log(a.out)
-    best = Path(a.init or hub.map_model())
+    best = Path(a.init or hub.start("map"))
     folder = log.folder / "drafts"
     rows, held = sets.diffs(a.data, "train"), sets.diffs(a.data, "val")
     if len({r["id"] for r in rows}) < 50 or len({r["id"] for r in held}) < 8:
@@ -199,13 +199,13 @@ def main():
 
     def note(**what):
         log(**what)
-        pace.tell(a.minutes * 60 - (time.time() - t0) + pace.checking("map"))
+        pace.tell(a.minutes * 60 - (time.time() - t0) + pace.checking("map", pace.CHECKED))
     for turn in range(1, a.rounds + 1):
         left = a.minutes - (time.time() - t0) / 60
         each = left / (a.rounds - turn + 1)
         if left < 3:
             break
-        rng = np.random.default_rng(turn)
+        rng = np.random.default_rng([turn, int(t0)])  # other songs when it is run again
         shutil.rmtree(folder, ignore_errors=True)
         some = [rows[i] for i in rng.permutation(len(rows))]
         few = phrases_held(held)
@@ -217,7 +217,8 @@ def main():
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
         new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn)
         free(dev)
-        name, old, now = check.map_far(check.songs_for(a.data, a.songs, split=("val",)), new, dev, lambda m: print(m, flush=True), old=best)
+        name, far = check.map_far(check.songs_for(a.data, a.songs, split=("val",)), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True))
+        old, now = far["earlier"], far["new"]
         got = check.verdict(name, old, now)
         ahead = "change" in got and got["change"]["mean"] < 0 and got["verdict"] != "worse"
         note(event="compare", round=turn, best=float(np.mean(old)) if len(old) else None, new=float(np.mean(now)) if len(now) else None, verdict=got["verdict"], kept=bool(ahead))
@@ -241,7 +242,7 @@ def main():
     if Path(a.out).resolve() == (paths.RUNS / "phrases").resolve():
         from .. import models
         models.promote("map", best, dict(rounds=kept, maps=len(rows), how="phrases"))
-        check.after_training(paths.RUNS / "map", "map", a.data, dev)
+        check.after_training(paths.RUNS / "map", "map", a.data, dev, mix=False)
 
 
 def phrases_held(rows, n=40):

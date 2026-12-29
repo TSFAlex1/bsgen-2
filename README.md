@@ -105,9 +105,29 @@ still runs out, lower "Maps at the same time". Training splits a batch that does
 ## Train it further
 
 On the Train page, pick how far to go and press **Train everything**. It gets the maps and runs every trainer and check one after the other,
-even with the page closed, as long as the app stays open. "Evening" takes about 4 hours on a laptop RTX 4060, "All out" several days.
+even with the page closed, as long as the app stays open. "Evening" takes about 6 hours on a laptop RTX 4060, "All out" about five days, before any extra goes.
 The page shows about how long each step takes and how long is left. The first numbers are guesses for that card; after a run they come from your
-computer's own speed. The Studio does the same for maps. More maps and longer training are the best chance at a stronger model, but nobody can promise how much better it gets.
+computer's own speed. The Studio does the same for maps.
+
+### Getting past bsgen 1.5.3
+
+"Train everything" is set up to end with something better than the original, or to say that it didn't:
+
+- **Mixtures.** Training makes a model better at some things and lets it forget others. So weights that are 35% and 65% of the way from the original to
+  the trained one are tried as well, and whichever writes closest to people on held-back songs is kept.
+- **The test.** That one and the original then write the same songs, which neither was trained or picked on. Only a clear win counts.
+- **Extra goes.** If the map or rhythm model isn't clearly better by then, it is trained again, from the best so far when that is ahead, up to twice.
+  You choose how often on the Train page. Because more tests are more chances to be lucky, each has to clear a higher bar.
+
+The page shows the result as a percentage. This raises the odds, but nobody can promise the result for your maps and card: until a model wins,
+the app keeps using the original.
+
+### The replay model
+
+This is the one that plays finished maps for the replay. "Train everything" trains it once, for 30 minutes to 5 hours depending on the plan, and leaves it out from then on
+unless you tick "Train again". It learns from replays of real people on [BeatLeader](https://beatleader.com), for the maps you have: clean plays with at least 90% accuracy, no
+modifiers and no pauses. Of each only the movements are kept, without names. Replays that miss the notes by this app's own rules, for example because the player moved
+their room, are left out. Then both versions play unseen maps without help, and the new one is used once it loses clearly fewer points. If BeatLeader can't be reached, the other steps carry on.
 
 ### Which maps it learns from
 
@@ -145,6 +165,10 @@ python launch.py train phrases --minutes 240 --rounds 3
 ```
 
 ```bash
+python launch.py train player --minutes 60 --replays 800
+```
+
+```bash
 python launch.py train check
 ```
 
@@ -167,11 +191,11 @@ difficulty between 7 and 12 stars. Maps you already have stay in the set, so rem
 python launch.py train data --maps 300 --filters "{\"styles\": [\"tech\"], \"ranked\": \"beatleader\", \"stars\": [7, 12]}"
 ```
 
-The first one downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model is the one that needs a
+The first step downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model is the one that needs a
 graphics card, and a night suits it. Every trainer keeps the best step by a set of songs held back from training.
 
 Guessing a mapper's next note better doesn't always mean writing better songs, so the rhythm and map models are also checked: the new
-and the original version write the same unseen songs, and the new one is used only if it ends up closer to what the human did. This runs
+and the original version write the same unseen songs, and the new one is used only if it ends up closer to what the human did (the replay model: if it loses fewer points). This runs
 at the end of training; `check` is for training you stopped early. The Models page shows the result and lets you choose any version yourself.
 
 ## How it works

@@ -58,9 +58,9 @@ def main():
     a = ap.parse_args()
     dev = common.device(a.device)
     torch.manual_seed(0)
-    start = sample.read_checkpoint(a.init or hub.map_model())
+    start = sample.read_checkpoint(a.init or hub.start("map"))
     keep = {k: v for k, v in start.items() if k != "model"}
-    model = sample.load_model(a.init or hub.map_model(), "cpu").float().to(dev)
+    model = sample.load_model(a.init or hub.start("map"), "cpu").float().to(dev)
     model.step_dec = None
     rows, held = sets.diffs(a.data, "train"), sets.diffs(a.data, "val")
     ds = windows.MapWindows(rows, model.mappers, model.amount_edges)

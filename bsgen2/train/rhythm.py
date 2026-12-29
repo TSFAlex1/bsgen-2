@@ -76,7 +76,7 @@ def main():
     a = ap.parse_args()
     dev = common.device(a.device)
     torch.manual_seed(0)
-    model = with_detail(a.init or hub.rhythm_model()).to(dev)
+    model = with_detail(a.init or hub.start("rhythm")).to(dev)
     rows, held = sets.diffs(a.data, "train"), sets.diffs(a.data, "val")
     held = [held[i] for i in np.random.default_rng(0).permutation(len(held))[:a.eval_maps]]
     ds = sets.Songs(rows, model.vocab, crop=a.crop)
