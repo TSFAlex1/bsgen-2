@@ -548,6 +548,21 @@ def start_watch(on: str, name: str, difficulty: str):
     return watch_view(name, difficulty, on)
 
 
+@app.get("/api/{on:shelf}/{name}/stats/{difficulty}")
+def replay_stats(on: str, name: str, difficulty: str):
+    """What the bot did in its replay, and the pp it would be worth if a person had set the score."""
+    from . import replaystats
+    zip_path = on_shelf(name, on=on)
+    p = replay_of(name, difficulty, on) if difficulty in shelf.LEVELS else None
+    if p is None:
+        raise HTTPException(404, "There is no replay of this difficulty yet.")
+    renew(p, zip_path, difficulty)
+    try:
+        return replaystats.report(p, zip_path, difficulty)
+    except (ValueError, IndexError) as e:
+        raise HTTPException(400, f"This replay couldn't be read: {e}") from None
+
+
 @app.get("/api/replays")
 def replays():
     """Every map with a replay or added for one, newest first."""

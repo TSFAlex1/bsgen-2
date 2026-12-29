@@ -1,5 +1,6 @@
 import {fill, h, api, oops, toast, clock, about, ago, sure, icon, I} from './lib.js';
 import preview from './preview.js';
+import stats from './stats.js';
 
 const wait = ms => new Promise(r => setTimeout(r, ms)), n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
 export default async function replays(root, app, [shelf, name, want]) {
@@ -46,11 +47,20 @@ export default async function replays(root, app, [shelf, name, want]) {
   }
   stage.head = h('header'); stage.append(stage.head, show.box);
 
+  // what the bot did, and what it would be worth
+  const numbers = h('div', {class: 'numbers'}); let told = null;
+  async function drawStats() {
+    const file = M && M.replays[level], key = file && `${at(M)}/${level}`; if (told === key) return; told = key || null; numbers.replaceChildren(); if (!key) return;
+    fill(numbers, h('p', {class: 'dim'}, 'Adding up the replay…'));
+    try { const r = await api(`${at(M)}/stats/${level}`); if (told === key && !gone) fill(numbers, stats(r, {seek: t => show.seek(t)})); }
+    catch (e) { if (told === key) fill(numbers, h('p', {class: 'note bad'}, e.message)); }
+  }
+
   // all of them
   const grid = h('div', {class: 'cards'}), total = h('p');
   function draw() {
     if (M) { M = maps.find(mine) || null; if (M && !M.levels.some(l => l.name === level)) level = M.levels.at(-1).name; }
-    drawStage();
+    drawStage(); drawStats();
     const made = maps.reduce((a, m) => a + Object.keys(m.replays).length, 0);
     total.textContent = maps.length ? `${n(made, 'replay', 'replays')} of ${n(maps.length, 'map', 'maps')}` : 'The bot plays any map and saves it as a .bsor file';
     fill(grid, maps.map(m => h('article', {class: 'card' + (mine(m) ? ' on' : '')}, h('button', {class: 'art', 'aria-label': `Open ${m.title}`, onclick: () => open(m)}, h('img', {src: `api/${at(m)}/cover`, alt: '', loading: 'lazy', onerror: e => e.target.remove()}), m.seconds && h('span', null, clock(m.seconds))),
@@ -71,7 +81,7 @@ export default async function replays(root, app, [shelf, name, want]) {
     while (!gone && maps.some(m => Object.keys(m.playing).length)) { await wait(1500); if (gone) return; if (document.hidden) continue; try { maps = await api('replays'); } catch { continue; } if (!gone && !grid.querySelector('[data-sure]')) draw(); }
     polling = false;
   }
-  root.append(h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, 'Replays'), total)), form, stage, grid);
+  root.append(h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, 'Replays'), total)), form, stage, numbers, grid);
   await load();
   const first = maps.find(m => m.shelf === shelf && m.name === name);
   if (first) open(first, want);

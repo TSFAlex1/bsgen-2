@@ -37,7 +37,14 @@ The first start installs everything into a `.venv` folder here and downloads the
 - **Only the map, or replays too**: above "Make the map" you choose. With "Only the map" it's done sooner, and the bot can play it any time later: press "Make a replay"
   or "AI bot" under the map.
 - **Replays**: a page only for the bot. Type a BeatSaver key (`25f`, `!bsr 25f` or the map's address) or upload map zips, pick a difficulty, then watch or download the `.bsor`.
-  Maps added here stay out of the library. Only the key is sent to BeatSaver; replays aren't uploaded anywhere.
+  Maps added here stay out of the library. Replays aren't uploaded anywhere.
+- **Replay statistics and pp**: under each replay on that page ("Statistics and pp" under a preview takes you there). Score, accuracy, combo and mistakes, what each
+  hand earned before, after and at the centre of its cuts, timing, accuracy through the song, cuts by place and direction, and how the body moved. Click a mistake to
+  jump to it.
+- **If a person had set this score**: what it would be worth on BeatLeader and ScoreSaber, as it is, as a full combo and at any other accuracy. Maps by other people use
+  the sites' own ratings, asked for by the map's hash at BeatLeader and BeatSaver and kept for a week. Where there are none, as for maps made here, the stars are
+  estimated from the notes on your computer and the pp marked with "~": on rated maps left out of the fit, 4 in 5 came within about 8% on BeatLeader and 20% on
+  ScoreSaber. Only ranked maps give pp, and the bot's replays aren't scores to submit.
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
   `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
@@ -227,4 +234,5 @@ python -m pytest
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
 The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
+The pp formula follows [BeatLeader's website](https://github.com/BeatLeader/beatleader-website) (GPL-3.0).
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

@@ -15,6 +15,7 @@ export default function preview({cover, onstate, bot, onplay} = {}) {
     const key = [name, level, shelf, played, !!frame, W.state, W.replay, W.part, W.relay].join('|'); if (key === bar0) return; bar0 = key; // drawn again only when something changed, so a button keeps its focus
     fill(bar, h('div', {class: 'seg2', role: 'group', 'aria-label': 'How it is played'}, pick(false, 'Perfect', 'Every note is cut at its best'), pick(true, 'AI bot', 'By a model of how people play, with their timing and misses')),
       h('div', {class: 'row'}, frame && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'),
+        W.state === 'ready' && !bot && h('a', {href: `#replays/${shelf}/${encodeURIComponent(name)}/${level}`}, 'Statistics and pp'),
         W.state === 'ready' ? h('a', {class: 'button', href: W.replay, download: '', title: 'The bot’s replay of this difficulty as a .bsor file'}, icon(I.down, 16), 'Download replay')
           : W.state === 'playing' ? !played && h('span', null, `Making the replay, ${Math.round((W.part || 0) * 100)}%`)
           : !played && h('button', {class: 'quiet', title: 'The bot plays this difficulty and you get a .bsor file', onclick: () => run(true)}, W.state === 'failed' ? 'The replay failed. Try again' : 'Make a replay')));
