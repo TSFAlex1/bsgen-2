@@ -1,5 +1,5 @@
 import preview from './preview.js';
-import {fill, $, h, api, toast, oops, clock, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
+import {fill, $, h, api, toast, oops, clock, about, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
 import {wave} from './charts.js';
 import {app as _app, follow} from './app.js';
 
@@ -100,7 +100,7 @@ export default async function studio(root, app) {
   function control(d) {
     const id = 'set-' + d.key, v = value(d.key), changed = () => S.values[d.key] !== undefined && S.values[d.key] !== d.default;
     const row = h('div', {class: 'set ' + d.type, 'data-find': `${d.label} ${d.help}`.toLowerCase()});
-    const put = x => { if (x === d.default || x === '' || x == null) delete S.values[d.key]; else S.values[d.key] = x; S.preset = null; save(); row.classList.toggle('changed', changed()); presetsBox.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', 'false')); summary(); };
+    const put = x => { if (x === d.default || x === '' || x == null) delete S.values[d.key]; else S.values[d.key] = x; S.preset = null; save(); row.classList.toggle('changed', changed()); drawPresets(); summary(); };
     const reset = h('button', {class: 'reset', title: `Back to ${d.auto ? 'auto' : 'the default'}`, 'aria-label': `Reset ${d.label}`, onclick: () => { put(null); row.replaceWith(control(d)); }}, icon(I.redo, 14));
     let body;
     if (d.type === 'range') {
@@ -113,32 +113,42 @@ export default async function studio(root, app) {
       : [h('select', {id, onchange: e => put(e.target.value)}, d.options.map(o => h('option', {value: o.value, selected: v === o.value}, o.label)))];
     else if (d.type === 'mapper') { body = [h('input', {id, type: 'text', list: 'mappers', value: v || '', placeholder: 'Anyone', onchange: e => { const x = e.target.value.trim().toLowerCase(); if (x && mappers && !mappers.includes(x)) { toast('The model doesn’t know that mapper. Pick one from the list.', true); e.target.value = ''; put(''); } else put(x); }}), h('datalist', {id: 'mappers'}, (mappers || []).map(m => h('option', {value: m})))]; }
     else body = [h('input', {id, type: d.type === 'number' ? 'number' : 'text', step: 'any', value: v ?? '', placeholder: d.placeholder || '', onchange: e => put(d.type === 'number' ? (e.target.value === '' ? null : +e.target.value) : e.target.value.trim())})];
-    row.append(h('div', {class: 'what'}, h('label', {for: id}, d.label), h('p', null, d.help)), h('div', {class: 'how'}, body), reset);
+    row.append(h('div', {class: 'what'}, h('div', null, h('label', {for: id}, d.label), reset), h('p', null, d.help)), h('div', {class: 'how'}, body));
     row.classList.toggle('changed', changed());
     return row;
   }
-  const open = new Set(store.get('open', ['ranked', 'style', 'objects', 'quality']));
+  const open = new Set(store.get('open2', ['ranked', 'style']));
   function drawGroups() {
-    fill(list, ...meta.groups.map(g => h('details', {class: 'group', open: open.has(g.id), 'data-id': g.id, ontoggle: e => { if (search.value) return; e.target.open ? open.add(g.id) : open.delete(g.id); store.set('open', [...open]); }},
+    fill(list, ...meta.groups.map(g => h('details', {class: 'group', open: open.has(g.id), 'data-id': g.id, ontoggle: e => { if (search.value) return; e.target.open ? open.add(g.id) : open.delete(g.id); store.set('open2', [...open]); }},
       h('summary', null, h('b', null, g.title), h('span', null, g.note), h('em')), g.items.map(control))));
   }
   function filter() { const q = search.value.trim().toLowerCase(); let any = false; for (const g of list.children) { let n = 0; for (const s of g.querySelectorAll('.set')) { const ok = !q || s.dataset.find.includes(q); s.hidden = !ok; n += ok; } g.hidden = !n; any ||= n; g.open = q ? !!n : open.has(g.dataset.id); } none.hidden = !!any; }
   const none = h('p', {class: 'dim', hidden: true}, 'No setting matches that.');
-  const presetsBox = h('div', {class: 'presets'}, meta.presets.map(p => h('button', {'aria-pressed': String(S.preset === p.id), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); presetsBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(meta.presets[i] === p))); summary(); }}, h('b', null, p.label), h('span', null, p.note))));
+  const presetNote = h('p', {class: 'dim'}), presetsBox = h('div', {class: 'presets'});
+  function drawPresets() {
+    const now = meta.presets.find(p => p.id === S.preset);
+    fill(presetsBox, meta.presets.map(p => h('button', {'aria-pressed': String(p === now), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); drawPresets(); summary(); }}, p.label)));
+    presetNote.textContent = now ? `${now.label}: ${now.note.replace(/^./, c => c.toLowerCase())}.` : 'Your own mix.';
+  }
 
   // make
-  const side = h('aside', {class: 'make'}), sum = h('div'), live = h('div', {class: 'live', 'aria-live': 'off'});
+  const side = h('aside', {class: 'make'}), dock = h('div', {class: 'dock'}), sum = h('div'), live = h('div', {class: 'live', 'aria-live': 'off'});
   const coverIn = h('input', {type: 'file', id: 'cover', class: 'sr', accept: '.jpg,.jpeg,.png,.webp', onchange: e => { S.cover = e.target.files[0] || null; summary(); }});
   function summary() {
     const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), ready = (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt;
     const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
-    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1);
+    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[cuda ? 'map' : 'map_cpu'], secs = S.song?.seconds, takes = pace && secs && on.length ? pace[0] + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
     fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, star(l.stars)))),
-      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None']].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, 'Make the map'),
       !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
-      h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); presetsBox.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === 0))); summary(); }}, 'Reset all settings')));
+      h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
+    drawDock(_app.job);
+  }
+  function drawDock(j) {
+    const on = j && ['queued', 'running'].includes(j.state), go = $('#go', side);
+    fill(dock, on ? [h('b', null, j.left == null ? `${Math.round(j.part * 100)}%` : `${about(j.left)} left`), h('div', {class: 'bar'}, h('i', {style: {width: j.part * 100 + '%'}}))] : h('button', {class: 'go', disabled: go?.disabled, onclick: () => { make(); side.scrollIntoView({behavior: 'smooth'}); }}, 'Make the map'));
   }
   async function make() {
     const b = $('#go', side); b.disabled = true;
@@ -163,9 +173,10 @@ export default async function studio(root, app) {
   }
   let loginAgain = null;
   function drawJob(j) {
-    drawDone(j); if (!j) return fill(live, );
+    drawDone(j); drawDock(j); if (!j) return fill(live, );
     const on = ['queued', 'running'].includes(j.state);
-    fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on && j.left != null ? `about ${clock(j.left)} left` : clock(j.seconds))),
+    fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on ? clock(j.seconds) : `${j.state === 'done' ? 'made in ' : ''}${clock(j.seconds)}`)),
+      on && h('div', {class: 'eta'}, h('b', null, j.state === 'queued' ? 'Waiting for the map before it' : j.left == null ? 'Working out how long…' : `${about(j.left)} left`), j.state === 'running' && h('span', null, `${Math.round(j.part * 100)}%`)),
       h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
       Object.entries(j.bars).map(([n, b]) => h('div', {class: 'mini'}, h('span', null, n.replace('ExpertPlus', 'Expert+')), h('div', {class: 'bar'}, h('i', {style: {width: b.done / b.total * 100 + '%'}})), h('em', null, Math.round(b.done / b.total * 100) + '%'))),
       j.error && h('p', {class: 'note bad'}, j.error), j.state === 'failed' && /YouTube (wants a sign-in|login)/.test(j.error) && (loginAgain ||= ytLogin('yt-file-2', true)),
@@ -177,8 +188,8 @@ export default async function studio(root, app) {
   app.listeners.add(drawJob);
 
   side.append(h('div', {class: 'panel'}, sum, live));
-  root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Settings'), h('p', null, 'Start from a preset, then change anything.')), search), presetsBox, list, none)), side));
-  drawSong(); drawLevels(); drawGroups(); summary(); drawJob(app.job); if (S.song?.id) listen();
+  root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
+  drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
   api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});
   return () => { app.listeners.delete(drawJob); show3d?.close(); };
 }

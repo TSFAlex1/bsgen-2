@@ -90,12 +90,14 @@ def test_auto_explains_a_locked_browser(home, monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def snapshot(tmp_path):
+def snapshot(tmp_path, monkeypatch):
     import pandas as pd
-    base = dict(hash="h", song_author="A", level_author="M", uploader_name="Mapper", uploaded="2023-05-01T00:00:00Z", duration_s=180, bpm=170.0, automapper=False, declared_ai=None,
+    base = dict(hash="h", song_author="A", level_author="M", uploader_name="Mapper", uploader_id=1, name="", description="", uploaded="2023-05-01T00:00:00Z", duration_s=180, bpm=170.0, automapper=False, declared_ai=None,
                 scoresaber_ranked=False, beatleader_ranked=False, upvotes=300, downvotes=3, tags=["tech", "metal"], has_noodle=False, has_mapping_extensions=False, has_vivify=False)
     odd = [dict(), dict(tags=["speed"]), dict(tags=None, bpm=90.0), dict(beatleader_ranked=True, upvotes=5, downvotes=5), dict(uploader_name="Other"), dict(duration_s=30), dict(upvotes=20),
            dict(automapper=True), dict(tags=["ai", "tech"]), dict(uploaded="2026-12-01T00:00:00Z"), dict(uploaded="2019-01-01T00:00:00Z"), dict(declared_ai="Uploader")]
+    monkeypatch.setattr(catalog, "vouched", lambda: (frozenset({1}), frozenset({0x15, 0x16})))
+    odd += [dict(description="Honestly just a shitpost lol", tags=["dance-style"]), dict(tags=["comedy-meme"]), dict(uploader_id=9)]
     pd.DataFrame([dict(base, id=str(i), song_name=f"song number {i}", **o) for i, o in enumerate(odd)]).to_parquet(tmp_path / "maps.parquet")
     return tmp_path
 
@@ -108,11 +110,43 @@ def test_filters_choose_maps(snapshot, filters, want):
     if filters.get("votes") == 0:
         filters = dict(filters, likes=70)
     assert {r["id"] for r in catalog.train_rows(snapshot, 100, filters=filters)} == want
-    assert catalog.count(snapshot, catalog.check(filters)) == len(want)
+
+
+def test_joke_maps_and_strangers_stay_out(snapshot):
+    ids = lambda **f: {r["id"] for r in catalog.train_rows(snapshot, None, filters=dict(styles=["dance-style"], **f))} | {r["id"] for r in catalog.train_rows(snapshot, None, filters=dict(genres=["comedy-meme"], **f))}
+    assert ids() == set() and ids(jokes=False) == {"12", "13"}  # a shitpost by a verified mapper is still one
+    everyone = lambda **f: {r["id"] for r in catalog.train_rows(snapshot, None, filters=f)}
+    assert "14" not in everyone() and "14" in everyone(vouched="any") and "14" not in everyone(vouched="verified")
+    assert "3" in everyone() and everyone(not_mappers="Other") == everyone() - {"4"}
+    assert everyone(words="number 2, nothing") == everyone() - {"2"} and everyone(not_genres=["metal"]) == {"1", "2"}
+    assert len(everyone(per_mapper=5)) == 5 and len(everyone(per_mapper=2)) == 2
+
+
+@pytest.mark.parametrize("text, joke", [("this is a shitpost", True), ("Shit post", True), ("[Joke] song", True), ("April Fools map", True), ("shitposters choir", False),
+                                        ("the timing is cursed", False), ("League of Legends lol", False), ("a joke of a song, good map", False)])
+def test_what_counts_as_a_joke_map(text, joke):
+    assert bool(catalog.JOKES.search(text)) is joke
+
+
+def test_maps_here_are_only_learned_from_when_they_pass(snapshot):
+    """Changing the filters takes effect without downloading anything again."""
+    diff = lambda name, **p: dict(name=name, stars=5.0, on_grid=1.0, n_beats=99, offset=0, plays=p)
+    rows = [dict(id=i, song=f"s{i}", mapper="m", ranked=False, seconds=100, split=split, diffs=[diff("Expert"), diff("Easy", reset=99.0)])
+            for i, split in [("0", "train"), ("12", "train"), ("14", "train"), ("99", "test")]]
+    (snapshot / "index.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    from bsgen2.data import sets
+    learned = lambda: {(d["id"], d["name"]) for s in ("train", "val") for d in sets.diffs(snapshot, s)}
+    assert learned() == {("0", "Expert")}
+    prepare.want(snapshot, dict(vouched="any", clean=False))
+    assert learned() == {("0", "Expert"), ("0", "Easy"), ("14", "Expert"), ("14", "Easy")}
+    prepare.want(snapshot, dict(vouched="any", levels=["Easy"]))
+    assert learned() == set()
+    assert len(sets.diffs(snapshot, "test")) == 2  # what results are measured on never changes
 
 
 def test_filters_survive_nonsense():
     f = catalog.check({"stars": [99, "3"], "bpm": None, "styles": "tech", "ranked": "x", "likes": 900, "mappers": 5})
+    assert f["vouched"] == "trusted" and f["jokes"] is True and catalog.check({"jokes": 0})["jokes"] is False
     assert f["stars"] == [3.0, 16.0] and f["bpm"] == [0, 400] and f["styles"] == [] and f["ranked"] == "any" and f["likes"] == 100 and f["mappers"] == "5"
 
 
@@ -159,7 +193,7 @@ def test_downloading_goes_on_until_enough_maps_fit(monkeypatch, tmp_path):
         r, out, stars = a
         got.append(r["id"])
         s = 9.0 if int(r["id"]) % 3 == 0 else 4.0
-        return (r["id"], dict(r, diffs=[dict(stars=s)]), None) if not stars or stars[0] <= s <= stars[1] else (r["id"], None, [s])
+        return (r["id"], dict(r, diffs=[dict(stars=s, name="Expert")]), None) if not stars or stars[0] <= s <= stars[1] else (r["id"], None, [s])
     from bsgen import hub
     monkeypatch.setattr(hub, "labeler_model", lambda: None)
     monkeypatch.setattr(catalog, "test_rows", lambda n: [])
@@ -174,7 +208,7 @@ def test_downloading_goes_on_until_enough_maps_fit(monkeypatch, tmp_path):
     assert len(prepare.prepare(4, tmp_path, 1, log=said.append, filters=hard)) == 4 and got == []  # nothing left to do
     assert len(prepare.prepare(6, tmp_path, 1, log=said.append)) == 6 and len(got) == 2  # now any stars will do
     prepare.prepare(99, tmp_path, 1, log=said.append, filters=hard)
-    assert "Loosen them" in said[-1]
+    assert any("Loosen them" in x for x in said)
 
 
 def test_the_built_in_replayer_is_complete():

@@ -102,11 +102,29 @@ still runs out, lower "Maps at the same time". Training splits a batch that does
 
 ## Train it further
 
-On the Train page, pick how far to go and press **Run all steps**. It gets the maps and runs every trainer and check one after the other,
-even with the page closed, as long as the app stays open. "Evening" takes about 4 hours on a laptop RTX 4060, "All out" several days;
-these are rough guesses. More maps and longer training are the best chance at a stronger model, but nobody can promise how much better it gets.
+On the Train page, pick how far to go and press **Train everything**. It gets the maps and runs every trainer and check one after the other,
+even with the page closed, as long as the app stays open. "Evening" takes about 4 hours on a laptop RTX 4060, "All out" several days.
+The page shows about how long each step takes and how long is left. The first numbers are guesses for that card; after a run they come from your
+computer's own speed. The Studio does the same for maps. More maps and longer training are the best chance at a stronger model, but nobody can promise how much better it gets.
 
-The same as commands, in order:
+### Which maps it learns from
+
+Bad examples make a bad model, so by default it only learns from maps that somebody vouched for and that play well:
+
+- made by a mapper BeatSaver has **verified**, picked by its **curators**, or ranked. You can also ask for verified mappers only.
+- **no shitposts, memes or troll maps**, by their tags, names and descriptions. Verified mappers make those too, so this is a filter of its own.
+- **no difficulties that play badly**: far more resets, twisted wrists, odd moves or walls in the face than ranked maps have, judged from the notes.
+- liked by at least 90% of 50 or more votes, unless ranked.
+
+"More filters" narrows it by difficulty, style, music (only this, or not this), stars, BPM, length, year, mapper and words. Filters hold for the maps you
+already downloaded as well: those that don't pass stay on disk, but nothing learns from them. The names of verified mappers and curated maps come with the app
+(`bsgen2/vouched.npz`); `python -m bsgen2.data.vouched` looks them up again.
+
+No filter is perfect. A joke map that never says so, by a trusted mapper, and that plays fine, gets through.
+
+### By command
+
+The same steps, in order:
 
 ```bash
 python launch.py train data --maps 3000

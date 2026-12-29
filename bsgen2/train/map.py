@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, sample
 
-from .. import check, paths
+from .. import check, pace, paths
 from ..data import sets, windows
 from . import common
 
@@ -83,6 +83,8 @@ def main():
     w = np.array([1.5 if r["ranked"] else 1.0 for r in rows])[[i for i, *_ in ds.items]]
     pack = lambda: dict(keep, model={k: v.float().cpu() for k, v in avg.model.state_dict().items() if not k.startswith("step_dec")})
     t0 = seen = time.time()
+    tell = lambda part: pace.tell((1 - part) * a.minutes * 60 + pace.checking("map"))
+    tell(min(spent / a.minutes, 1))
     fit = common.Fit(log)
     run, k, done = [], 0, False
     while not done:
@@ -102,6 +104,7 @@ def main():
             avg.update(model)
             step += 1
             if step % 20 == 0:
+                tell(part)
                 log(event="train", step=step, loss=float(np.mean(run[-100:])), lr=opt.param_groups[0]["lr"], part=float(part))
             done = part >= 1
             if done or time.time() - seen > a.eval_every * 60:

@@ -19,7 +19,7 @@ import numpy as np
 
 from bsgen import hub
 
-from . import benchmark, paths
+from . import benchmark, pace, paths
 
 # how much each of benchmark.traits varies between 969 human phrases from 326 training songs. Fixed, because a few test songs can happen to
 # be all alike in one of them, which would make the tiniest difference there count for everything
@@ -54,12 +54,13 @@ def pool(device):
     return ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"))
 
 
-def rhythm_far(rows, new, device, say):
+def rhythm_far(rows, new, device, say, tick=lambda n: None):
     """How far each version's rhythm is from the human's, song by song: hits, gaps between them, density, repetition and loudness."""
     got = {}
     with pool(device) as ex:
         for k, (i, mine, m) in enumerate(ex.map(benchmark.write_one, [(r, w, 8, None, device) for r in rows for w in (None, new)])):
             got.setdefault(i, {})[mine] = m
+            tick((k + 1) / 2)
             if k % 10 == 9:
                 say(f"rhythm model: {(k + 1) // 2} of {len(rows)} songs")
     pairs = [g for g in got.values() if g.get(False) and g.get(True)]
@@ -70,7 +71,7 @@ def rhythm_far(rows, new, device, say):
     return "Distance from the human", (old / usual).mean(1), (mine / usual).mean(1)
 
 
-def map_far(rows, new, device, say, old=None):
+def map_far(rows, new, device, say, tick=lambda n: None, old=None):
     """How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows,
     travel and repeats. The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up."""
     from .data import fakes
@@ -83,6 +84,7 @@ def map_far(rows, new, device, say, old=None):
             with pool(device) as ex:
                 todo = [(r, folder / f"{r['id']}_{r['name']}.npz", dict(map_ckpt=ckpt, dev=device)) for r in rows]
                 for k, (_, err) in enumerate(ex.map(fakes._work, todo)):
+                    tick((k + 1 + mine * len(rows)) / 2)
                     if err:
                         print(err, flush=True)
                     if k % 5 == 4:
@@ -121,7 +123,7 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
         kinds = [models.card(saved)["kind"]]
         if kinds[0] not in KINDS:
             raise SystemExit("Only rhythm and map models are checked against the original.")
-    for kind in kinds:
+    for turn, kind in enumerate(kinds):
         best = models.weights(saved) if saved else hub.trained(kind)
         if not best.exists() or missing and hub.checked(kind):
             continue
@@ -129,7 +131,10 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
         rows = songs_for(data, songs, 700 if kind == "rhythm" else None)
         say(f"Checking the {NAMES[kind]} on {len(rows)} songs it didn't learn from")
         far = dict(rhythm=rhythm_far, map=map_far)[kind]
-        got = verdict(*far(rows, str(best), device, say)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
+        later = [k for k in kinds[turn + 1:] if hub.trained(k).exists() and not (missing and hub.checked(k))]
+        count = pace.Count(f"check_{kind}", len(rows), after=sum(pace.checking(k, songs) for k in later), device=device)
+        got = verdict(*far(rows, str(best), device, say, count.at)) if len(rows) >= FEWEST else dict(verdict="unsure", songs=len(rows))
+        count.done(len(rows))
         out[kind] = got
         if saved:
             models.write_card(models.where(saved), dict(models.card(saved), check=got))

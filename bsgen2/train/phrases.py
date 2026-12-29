@@ -25,7 +25,7 @@ from bsgen import data as D
 from bsgen import hub, sample, tokens
 from bsgen.tokens import CONTEXT, TICKS
 
-from .. import check, paths
+from .. import check, pace, paths
 from ..data import phrases, sets, windows
 from ..data.fakes import human_events
 from . import common
@@ -196,6 +196,10 @@ def main():
     del with_edges
     log(event="start", device=dev, train=len(rows), start=str(best), rounds=a.rounds)
     t0, kept, misses = time.time(), 0, 0
+
+    def note(**what):
+        log(**what)
+        pace.tell(a.minutes * 60 - (time.time() - t0) + pace.checking("map"))
     for turn in range(1, a.rounds + 1):
         left = a.minutes - (time.time() - t0) / 60
         each = left / (a.rounds - turn + 1)
@@ -205,18 +209,18 @@ def main():
         shutil.rmtree(folder, ignore_errors=True)
         some = [rows[i] for i in rng.permutation(len(rows))]
         few = phrases_held(held)
-        got = draft(few, folder / "val", best, dev, each * 0.05, turn, log, 2)
-        got += draft(some, folder / "train", best, dev, each * 0.4, turn, log)
+        got = draft(few, folder / "val", best, dev, each * 0.05, turn, note, 2)
+        got += draft(some, folder / "train", best, dev, each * 0.4, turn, note)
         ds, ev = Pairs(rows, folder / "train", mappers, edges), Pairs(held, folder / "val", mappers, edges, train=False)
-        log(event="round", round=turn, phrases=len(ds), held=len(ev))
+        note(event="round", round=turn, phrases=len(ds), held=len(ev))
         if len(ds) < a.batch or not len(ev):
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
-        new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, log, turn)
+        new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn)
         free(dev)
         name, old, now = check.map_far(check.songs_for(a.data, a.songs, split=("val",)), new, dev, lambda m: print(m, flush=True), old=best)
         got = check.verdict(name, old, now)
         ahead = "change" in got and got["change"]["mean"] < 0 and got["verdict"] != "worse"
-        log(event="compare", round=turn, best=float(np.mean(old)) if len(old) else None, new=float(np.mean(now)) if len(now) else None, verdict=got["verdict"], kept=bool(ahead))
+        note(event="compare", round=turn, best=float(np.mean(old)) if len(old) else None, new=float(np.mean(now)) if len(now) else None, verdict=got["verdict"], kept=bool(ahead))
         if ahead:
             best = log.folder / "best.pt"
             new.replace(best)

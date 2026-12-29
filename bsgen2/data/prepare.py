@@ -7,6 +7,7 @@ The zips are deleted once they are read. One finished song is one .npz plus one 
 import argparse
 import io
 import json
+import multiprocessing
 import os
 import re
 import time
@@ -17,11 +18,12 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import paths
+from .. import pace, paths
 from . import catalog
 
 CDN = ("https://r2cdn.beatsaver.com/{}.zip", "https://cdn.beatsaver.com/{}.zip")
 MIN_NOTES = 60
+RULES = 1  # goes up when the same filters would pick other maps
 _labeler = None
 
 
@@ -64,6 +66,7 @@ class OutOfRange(ValueError):
 def read_song(row, out, stars=None):
     """Everything about one map; returns its index row."""
     from bsgen import beatmap, labeler, rating, sample
+    from .. import playtest
     z = zipfile.ZipFile(io.BytesIO(_download(row["hash"])))
     info = beatmap.read_info(z)
     if abs(info.song_offset) > 1e-3:
@@ -101,7 +104,7 @@ def read_song(row, out, stars=None):
                          swing_beat=sw_beat, beat_times=bt).items():
             save[f"{name}.{k}"] = v
         secs = notes["time"]
-        diffs.append(dict(name=name, offset=offset, n_beats=n_beats, notes=len(notes), stars=round(est[0], 3),
+        diffs.append(dict(name=name, plays=playtest.of_notes(notes, d.bombs), offset=offset, n_beats=n_beats, notes=len(notes), stars=round(est[0], 3),
                           tech=round(est[1], 3), pass_rating=round(est[2], 3), njs=d.njs, version=d.version,
                           nps=round(len(notes) / max(float(np.ptp(secs)), 1), 3),
                           hps=round(len(np.unique(np.round(secs, 3))) / max(float(np.ptp(secs)), 1), 3),
@@ -131,6 +134,88 @@ def index(folder=paths.DATA):
     return [json.loads(x) for x in open(p, encoding="utf-8")] if p.exists() else []
 
 
+def _plays(todo):
+    from .. import playtest
+    file, names = todo
+    try:
+        with np.load(file) as z:
+            return {n: playtest.of_notes(z[f"{n}.notes"], z[f"{n}.bombs"]) for n in names}
+    except Exception:
+        return {}
+
+
+def plays(folder, rows, log=print):
+    """{"id/difficulty": how it plays}, worked out here for maps read before this was stored with them."""
+    path = Path(folder) / "plays.json"
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    todo = {}
+    for r in rows:
+        names = [d["name"] for d in r["diffs"] if "plays" not in d and f"{r['id']}/{d['name']}" not in old]
+        if names and (file := Path(folder) / "songs" / f"{r['id']}.npz").exists():
+            todo[r["id"]] = (str(file), names)
+    if todo:
+        log(f"looking at how {len(todo)} downloaded maps play")
+        jobs = list(todo.items())
+        with ProcessPoolExecutor(max(1, min(os.cpu_count() or 4, 8)), mp_context=multiprocessing.get_context("spawn")) as ex:
+            for (i, (_, names)), got in zip(jobs, ex.map(_plays, [t for _, t in jobs], chunksize=8)):
+                old.update({f"{i}/{n}": got.get(n, {}) for n in names})
+        tmp = path.with_suffix(".part")
+        tmp.write_text(json.dumps(old), encoding="utf-8")
+        tmp.replace(path)
+    return old | {f"{r['id']}/{d['name']}": d["plays"] for r in rows for d in r["diffs"] if "plays" in d}
+
+
+def wanted(folder=paths.DATA):
+    """The filters last asked for."""
+    p = Path(folder) / "filters.json"
+    return catalog.check(json.loads(p.read_text(encoding="utf-8")) if p.exists() else {})
+
+
+def want(folder, filters):
+    p = Path(folder) / "filters.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(catalog.check(filters)), encoding="utf-8")
+
+
+def choose(rows, folder, f, played):
+    """Of the maps here, {id: difficulties} to learn from. Downloaded maps that no longer pass the filters stay on disk, unused."""
+    from .. import playtest
+    if not (Path(folder) / "maps.parquet").exists():
+        return {r["id"]: [d["name"] for d in r["diffs"]] for r in rows}
+    fit = set(catalog.pick(folder, f).id)
+    top = next(x for x in catalog.FILTERS if x["key"] == "stars")
+    lo, hi = f["stars"]
+    out = {}
+    for r in rows:
+        if r["id"] not in fit or [lo, hi] != [top["min"], top["max"]] and not any(lo <= d["stars"] <= hi for d in r["diffs"]):
+            continue
+        names = [d["name"] for d in r["diffs"] if (not f["levels"] or d["name"] in f["levels"])
+                 and not (f["clean"] and playtest.awful(played.get(f"{r['id']}/{d['name']}", {})))]
+        if names:
+            out[r["id"]] = names
+    return out
+
+
+def chosen(folder=paths.DATA, log=print):
+    """What the trainers learn from, by the filters last asked for. Kept in a file, since most steps ask for the same."""
+    folder = Path(folder)
+    f, path = wanted(folder), folder / "chosen.json"
+    listed = folder / "index.jsonl"
+    key = [f, listed.stat().st_size if listed.exists() else 0, (folder / "maps.parquet").exists(), RULES]
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if old["key"] == key:
+            return old["maps"]
+    rows = [r for r in index(folder) if r["split"] == "train"]
+    got = choose(rows, folder, f, plays(folder, rows, log) if f["clean"] else {})
+    tmp = path.with_suffix(f".{os.getpid()}")
+    tmp.write_text(json.dumps(dict(key=key, maps=got)), encoding="utf-8")
+    tmp.replace(path)
+    n = sum(len(r["diffs"]) for r in rows)
+    log(f"learning from {len(got)} of the {len(rows)} maps here, {sum(map(len, got.values()))} of {n} difficulties; the filters leave out the rest")
+    return got
+
+
 def skipped(path, stars):
     """Maps not worth downloading again. One without a fitting difficulty is, once the stars asked for change."""
     if not Path(path).exists():
@@ -147,6 +232,7 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
     folder = Path(folder)
     songs = folder / "songs"
     songs.mkdir(parents=True, exist_ok=True)
+    want(folder, f_)
     held = catalog.test_rows(test)
     keys = {catalog.song_key(r["song"], r["author"]) for r in held}
     pool = catalog.train_rows(folder, None, keys, f_)
@@ -168,6 +254,8 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
         hub.labeler_model()  # once here, not by every worker at the same time
     workers = workers or max(1, min(os.cpu_count() or 4, 8))
     t0, n, bad, running = time.time(), 0, 0, {}
+    # `have` counts the test maps as well, since they take as long
+    have, count = 0, pace.Count("maps", len(tests) + min(maps, len(pool)) - min(kept, maps))
     with ProcessPoolExecutor(workers) as ex, open(folder / "index.jsonl", "a", encoding="utf-8") as f, open(bad_path, "a", encoding="utf-8") as g:
         while True:
             while len(running) < workers * 2:
@@ -183,6 +271,8 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
                 split = running.pop(fut)
                 i, got, err = fut.result()
                 n += 1
+                have += got is not None
+                count.at(have)
                 if got:
                     kept += split == "train"
                     f.write(json.dumps(got, ensure_ascii=False) + "\n")
@@ -193,7 +283,9 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
                     g.flush()
                 if n % 10 == 0:
                     log(f"{kept} of {maps} maps, {bad} skipped, {n / (time.time() - t0) * 60:.0f} a minute")
+    count.done(have)
     log(f"done: {kept} maps to train on" + (f", which is every one that passes the filters. Loosen them to get {maps}." if kept < maps else ""))
+    chosen(folder, log)
     return index(folder)
 
 

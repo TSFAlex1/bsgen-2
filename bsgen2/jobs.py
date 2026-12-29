@@ -7,6 +7,8 @@ import traceback
 import uuid
 from pathlib import Path
 
+from . import pace
+
 LINE = re.compile(r"(?:(\w+): )?([\d.]+)★, NJS ([\d.]+): (\d+) notes, ([\d.]+) notes/s")
 STAGES = ("queued", "listening", "rhythm", "mapping", "lights", "replay", "saving", "done")
 
@@ -25,6 +27,10 @@ class Job:
         self.state, self.stage, self.error, self.result = "queued", "queued", None, None
         self.made, self.began, self.ended = time.time(), None, None
         self.log, self.bars, self.stop = [], {}, threading.Event()
+        fast = str(getattr(args, "device", "")).startswith("cuda")
+        got = lambda k: getattr(args, k, None)
+        drafts = got("candidates") or ((6 if fast else 2) if got("critic") else (4 if fast else 2) if got("playtest") else 1)
+        self.pace, self.shown = pace.Map(fast, what.get("levels", 1), got("star_tries") or (3 if fast else 1), drafts), 0.0
 
     def say(self, line):
         self.check()
@@ -36,8 +42,12 @@ class Job:
             self.stage = "mapping"
         elif line.startswith("making the lights"):
             self.stage = "lights"
+            self.pace.ending()
         elif line.startswith("wrote"):
             self.stage = "saving"
+            self.pace.ending()
+        if m := re.match(r"song: (\d+) s, \d+ beats", line):
+            self.pace.seconds = int(m[1])
 
     def check(self):
         if self.stop.is_set():
@@ -47,6 +57,8 @@ class Job:
         self.check()
         self.bars[name] = (int(done), int(total))
         self.stage = "replay" if name.endswith("replay") else "mapping"
+        if self.stage == "mapping":
+            self.pace.bar(name, done, total)
 
     def part(self):
         """Rough share done: listening 5%, mapping up to 85%, lights and saving the rest."""
@@ -61,8 +73,13 @@ class Job:
     def view(self, since=0):
         now = self.ended or time.time()
         spent, part = (now - self.began if self.began else 0), self.part()
+        left = self.pace.left(self.began, self.what["levels"]) if self.state == "running" else None
+        if left is not None:
+            part = spent / (spent + left)
+        if self.state == "running":
+            part = self.shown = max(self.shown, min(round(part, 4), 0.99))  # the bar never runs backwards
         return dict(id=self.id, title=self.title, state=self.state, stage=self.stage, part=part, error=self.error, result=self.result,
-                    seconds=round(spent, 1), left=round(spent / part * (1 - part)) if self.state == "running" and part > 0.12 else None,
+                    seconds=round(spent, 1), left=None if left is None else round(left),
                     bars={k: dict(done=d, total=t) for k, (d, t) in self.bars.items()}, log=list(self.log)[since:], lines=len(self.log), what=self.what)
 
 
@@ -130,6 +147,7 @@ class Queue:
             if side.exists():  # what the page asked for, so that it can be asked for again
                 side.write_text(json.dumps(dict(json.loads(side.read_text()), request=job.what["request"], took=round(time.time() - job.began))))
             job.state, job.stage = "done", "done"
+            job.pace.finished(job.began)
         except Stopped:
             job.state = "stopped"
         except BaseException as e:

@@ -9,7 +9,7 @@ from bsgen import rhythm
 from bsgen.tokens import TICKS
 
 from .. import paths
-from .prepare import index
+from .prepare import chosen, index
 
 
 def split_of(r):
@@ -18,13 +18,16 @@ def split_of(r):
 
 
 def diffs(folder=paths.DATA, split="train", min_grid=0.9):
-    """One entry per difficulty."""
+    """One entry per difficulty. Maps the filters leave out aren't among them; the test songs are always the same."""
     folder = Path(folder)
+    use = None if split == "test" else chosen(folder)
     out = []
     for r in index(folder):
-        if split_of(r) != split:
+        if split_of(r) != split or use is not None and r["id"] not in use:
             continue
         for d in r["diffs"]:
+            if use is not None and d["name"] not in use[r["id"]]:
+                continue
             if d["on_grid"] >= min_grid and d["n_beats"] >= 32:
                 out.append(dict(d, id=r["id"], file=str(folder / "songs" / f"{r['id']}.npz"), mapper=r["mapper"], song=r["song"],
                                 ranked=r["ranked"], seconds=r["seconds"]))

@@ -1,4 +1,4 @@
-import {fill, $, $$, h, api, oops, clock, store, bytes} from './lib.js';
+import {fill, $, $$, h, api, oops, about, bytes} from './lib.js';
 import studio from './studio.js';
 import map from './viewer.js';
 import library from './library.js';
@@ -38,16 +38,19 @@ export async function follow(id) {
 async function next() { const q = await api('jobs').catch(() => []); const j = q.filter(x => ['queued', 'running'].includes(x.state)).at(-1); if (j) follow(j.id); }
 function chip(j) {
   const c = $('#chip'), on = ['queued', 'running'].includes(j.state);
-  c.className = j.state; c.style.setProperty('--p', j.part * 100 + '%');
-  fill(c, h('span', null, on ? `${Math.round(j.part * 100)}%  ${j.title}` : j.state === 'done' ? `Ready: ${j.title}` : j.state === 'failed' ? `Failed: ${j.title}` : ''));
+  delete c.dataset.training; c.title = ''; c.className = j.state; c.style.setProperty('--p', j.part * 100 + '%');
+  fill(c, h('span', null, on ? [h('b', null, j.left != null ? `${about(j.left)} left` : `${Math.round(j.part * 100)}%`), ' ', j.title] : j.state === 'done' ? `Ready: ${j.title}` : j.state === 'failed' ? `Failed: ${j.title}` : ''));
   c.hidden = j.state === 'stopped'; c.onclick = () => app.go(j.state === 'done' ? 'map/' + encodeURIComponent(j.result) : 'studio');
 }
 async function gpu() {
   const d = await api('system').catch(() => null); if (!d) return; app.device = d;
+  const T = d.training, c = $('#chip');
+  if (T && !app.following) { c.className = 'running'; c.style.setProperty('--p', 0); fill(c, h('span', null, h('b', null, `${about(T.left)} left`), ' Training')); c.hidden = false; c.title = T.name; c.onclick = () => app.go('train'); c.dataset.training = 1; }
+  else if (c.dataset.training) { delete c.dataset.training; c.hidden = !app.following; }
   const g = $('#gpu'); fill(g, h('i', {class: d.cuda ? 'good' : 'warn'}), h('span', null, d.cuda ? d.name.replace(/NVIDIA |GeForce /g, '') : 'No graphics card'), h('small', null, d.cuda ? `${bytes(d.total - d.free)} of ${bytes(d.total)}` : 'slow, on the processor'));
 }
 (async () => {
   $('#chip').hidden = true;
   try { app.meta = await api('meta'); } catch (e) { fill($('#page'), h('div', {class: 'empty'}, h('h2', null, 'Can’t reach the app'), h('p', null, e.message))); return; }
-  addEventListener('hashchange', route); route(); gpu(); next(); setInterval(() => document.hidden || gpu(), 15000);
+  addEventListener('hashchange', route); route(); gpu(); next(); let beat = 0; setInterval(() => document.hidden || (++beat % 3 && !$('#chip').dataset.training) || gpu(), 5000);
 })().catch(oops);

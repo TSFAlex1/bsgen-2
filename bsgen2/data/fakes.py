@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import paths
+from .. import pace, paths
 from . import sets
 
 WINDOWS, DRAWS = 3, 4
@@ -102,11 +102,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     todo = [(r, out / f"{r['id']}_{r['name']}.npz", dict(map_ckpt=a.map)) for r in choose(sets.diffs(a.data, a.split), a.songs)]
     todo = [t for t in todo if not t[1].exists()]
-    t0, n = time.time(), 0
+    t0, n, count = time.time(), 0, pace.Count("fakes", len(todo))
     ex = ProcessPoolExecutor(workers)
     for f in as_completed([ex.submit(_work, t) for t in todo]):
         got, err = f.result()
         n += 1
+        count.at(n)
         if err:
             print(err, flush=True)
         if n % 10 == 0:
@@ -115,6 +116,7 @@ def main():
             print("time's up")
             ex.shutdown(wait=False, cancel_futures=True)
             break
+    count.done(n)
 
 
 if __name__ == "__main__":

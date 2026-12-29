@@ -21,6 +21,8 @@ ONE, PAIR = (len(GAPS) + 1, 12, 9, 12, 9), (12, 9, 12, 9)
 ODD_MOVE, ODD_PAIR = -7.5, -10.5  # log chance under the human counts
 # what one of each costs next to the others
 COST = dict(reset=3.0, quick_reset=4.0, odd=1.0, odd_pair=1.0, wrist=1.5, hidden=1.0, crash=4.0)
+# a difficulty over any of these is no example to learn from: about one and a half times what 99 in 100 ranked difficulties stay under
+AWFUL = dict(reset=15.0, quick_reset=16.0, odd=5.5, odd_pair=3.5, wrist=22.0, hidden=4.5, crash=0.3)
 
 
 def moves(notes, sw=None):
@@ -161,3 +163,18 @@ class Picker:
         s = -self.strength * bad - 2.0 * np.maximum(off - 0.2, 0) - stray
         self.log.append(dict(beat=new0 / TICKS, best=float(s.max()), mean=float(s.mean()), n=len(s)))
         return s
+
+
+def of_notes(notes, bombs):
+    """The rates of a human map as data/prepare.py stores it."""
+    x, o = np.zeros(len(notes), NOTES), np.zeros(len(bombs), NOTES[:3])
+    for k in ("time", "line", "layer", "color", "cut_dir"):
+        x[k] = notes[k]
+    for k in ("time", "line", "layer"):
+        o[k] = bombs[k]
+    return {k: round(float(v), 2) for k, v in rates(x, o).items()}
+
+
+def awful(found):
+    """Which of these rates are far beyond what ranked maps have."""
+    return [k for k, most in AWFUL.items() if found.get(k, 0) > most]

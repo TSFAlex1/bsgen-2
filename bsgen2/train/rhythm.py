@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, rhythm
 
-from .. import check, paths
+from .. import check, pace, paths
 from ..data import sets
 from . import common
 
@@ -94,6 +94,12 @@ def main():
     base = evaluate(model, held, dev)
     log(event="eval", step=step, held=base, note="before training")
     t0 = seen = time.time()
+
+    def tell(part):
+        spent = time.time() - t0
+        if a.minutes or part > 0.02:
+            pace.tell((1 - part) * (a.minutes * 60 if a.minutes else spent / part) + pace.checking("rhythm"))
+    tell(0)
     fit = common.Fit(log)
     run, k, epoch, done = [], 0, 0, False
     while not done:
@@ -119,6 +125,7 @@ def main():
             avg.update(model)
             step += 1
             if step % 25 == 0:
+                tell(part)
                 log(event="train", step=step, loss=float(np.mean(run[-100:])), lr=opt.param_groups[0]["lr"], part=float(part))
             done = part >= 1
             if done or time.time() - seen > a.eval_every * 60:

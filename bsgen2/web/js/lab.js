@@ -1,4 +1,4 @@
-import {fill, $, h, api, oops, toast, clock, count, bytes, fix, store, icon, I} from './lib.js';
+import {fill, $, h, api, oops, toast, clock, about, doneBy, count, bytes, fix, store, icon, I} from './lib.js';
 import {lines, legend, bars} from './charts.js';
 const head = (t, p, ...x) => h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, t), h('p', null, p)), x);
 const dl = rows => h('dl', {class: 'plan'}, rows.filter(r => r[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
@@ -44,61 +44,112 @@ export async function models(root, app) {
 }
 
 export async function train(root) {
-  const val = store.get('train', {}); let timer, stop = false, busy = false;
-  const steps = h('div', {class: 'steps'}), whole = h('section', {class: 'panel whole'}), side = h('div', {class: 'stack'}), tail = h('pre', {id: 'log', class: 'tall'}), dataset = h('section', {class: 'panel'}), curves = h('div', {class: 'trio two'});
-  root.append(head('Train', 'Teach the models more, on your own graphics card. Run everything with one button, or do single steps yourself.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, steps, curves), side));
-  side.append(dataset, h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Output')), tail));
-  let shape = '';
-  // which maps to download
-  function filters(s, opt, on) {
-    const F = opt.filters ||= {}, val1 = f => F[f.key] ?? f.default, same = (a, b) => JSON.stringify(a) === JSON.stringify(b), many = h('b', {'aria-live': 'polite'}), sum = h('span'); let wait;
-    const tell = () => { const n = s.filters.filter(f => f.key in F).length; fill(sum, n ? `${n} changed` : 'Well-rated maps of every kind'); clearTimeout(wait); wait = setTimeout(async () => { try { const r = await api('train-count', F); fill(many, r.maps == null ? '' : `${count(r.maps)} maps fit${F.stars ? ', before stars' : ''}`); } catch (e) { fill(many, ''); } }, 250); };
-    const put = (f, v) => { if (same(v, f.default) || v == null) delete F[f.key]; else F[f.key] = v; store.set('train', val); tell(); };
-    const num = (f, v, name, set) => h('input', {type: 'number', min: f.min, max: f.max, step: f.step, value: v, disabled: on, 'aria-label': name, onchange: e => { const x = e.target.value === '' ? NaN : +e.target.value; set(isNaN(x) ? null : Math.min(Math.max(x, f.min), f.max), e.target); }});
-    const control = f => f.type === 'tags' ? h('div', {class: 'tagpick'}, f.options.map(o => h('label', null, h('input', {type: 'checkbox', checked: val1(f).includes(o.value), disabled: on, onchange: e => put(f, f.options.map(x => x.value).filter(x => x === o.value ? e.target.checked : val1(f).includes(x)))}), h('span', null, o.label))))
-      : f.type === 'span' ? h('div', {class: 'span'}, [0, 1].map(i => [i ? h('span', null, 'to') : '', num(f, val1(f)[i], `${f.label}, ${i ? 'most' : 'least'}`, (x, el) => { const v = [...val1(f)]; v[i] = x ?? f.default[i]; if (v[0] > v[1]) v[i] = v[1 - i]; el.value = v[i]; put(f, v); })]))
-      : f.type === 'select' ? h('select', {disabled: on, 'aria-label': f.label, onchange: e => put(f, e.target.value)}, f.options.map(o => h('option', {value: o.value, selected: o.value === val1(f)}, o.label)))
-      : f.type === 'number' ? h('div', {class: 'span'}, num(f, val1(f), f.label, (x, el) => { el.value = x ?? f.default; put(f, x); }), f.unit && h('span', null, f.unit))
-      : h('input', {type: 'text', value: val1(f), placeholder: f.placeholder, disabled: on, 'aria-label': f.label, onchange: e => put(f, e.target.value.trim())});
-    const box = h('details', {class: 'filters', open: store.get('filtersOpen', false), ontoggle: () => store.set('filtersOpen', box.open)}, h('summary', null, h('b', null, 'Filters'), sum, many),
-      h('div', {class: 'filterlist'}, s.filters.map(f => h('div', {class: 'filter ' + f.type}, h('span', null, f.label), h('div', null, control(f), f.help && h('small', null, f.help))))),
-      h('div', {class: 'row'}, h('button', {class: 'quiet', disabled: on, onclick: () => { opt.filters = {}; store.set('train', val); shape = ''; load(); }}, 'Reset filters'), h('small', null, 'Maps you already have stay in the set. To train on one kind only, remove them first.')));
-    tell(); return box;
+  const val = store.get('train', {}); let timer, stop = false, busy = false, D = null, P = null, shape = '', planWait, planTurn = 0;
+  const whole = h('section', {class: 'panel whole'}), maps = h('section', {class: 'panel maps'}), steps = h('section', {class: 'panel steps'}), curves = h('div', {class: 'trio two'}), dataset = h('section', {class: 'panel'});
+  const tail = h('pre', {id: 'log', class: 'tall'}), output = h('details', {class: 'panel output'}, h('summary', null, h('h2', null, 'Output')), tail);
+  root.append(head('Train', 'Teach the models from maps by people, on your own graphics card.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, maps, steps, curves), h('div', {class: 'stack'}, dataset, output)));
+  const skip = () => val.skip ||= [], keep = () => store.set('train', val), given = () => Object.fromEntries(D.steps.map(s => [s.id, val[s.id] || {}])), F = () => (val.data ||= {}).filters ||= {};
+  const halt = () => api('train-stop', undefined, 'POST').then(load).catch(oops);
+
+  // how many maps fit and how long it all takes, asked again after every change
+  function plan() {
+    clearTimeout(planWait); if (!P) drawTimes();
+    planWait = setTimeout(async () => { const mine = ++planTurn; try { const r = await api('train-plan', {options: given(), skip: skip()}); if (mine === planTurn && !stop) { P = r; drawTimes(); } } catch (e) { console.error(e); } }, 200);
   }
+  const fits = h('div', {class: 'fits', 'aria-live': 'polite'}), wholeTime = h('span'), planTimes = {}, stepTimes = {};
+  function drawTimes() {
+    for (const [k, el] of Object.entries(planTimes)) el.textContent = P ? about(P.plans[k]) : '…';
+    for (const [k, el] of Object.entries(stepTimes)) if (D.running !== k) el.textContent = P ? about(P.steps[k]) : '…';
+    wholeTime.textContent = P ? `${about(P.whole)}, ${doneBy(P.whole)}` : '';
+    const asked = val.data?.maps ?? D.steps[0].options[0].default, one = (n, t, c) => h('div', {class: c || ''}, h('b', null, n.toLocaleString('en')), h('span', null, t));
+    fill(fits, !P ? h('p', {class: 'dim'}, 'Counting the maps that fit…') : P.fit == null ? h('p', {class: 'dim'}, 'How many maps fit shows once the list of all maps is here. Step 1 gets it.')
+      : [one(P.fit, F().stars ? 'maps fit, before stars' : 'maps fit'), one(P.mine, 'of them already here'), P.left_out > 0 && one(P.left_out, 'here that don’t fit, so nothing learns from them')],
+      P?.fit != null && asked > P.fit && h('p', {class: 'dim wide'}, `You asked for ${count(asked)}, so step 1 gets every map that fits. Fewer likes or votes let more in.`));
+  }
+
+  // which maps to learn from
+  function filterRow(f, on) {
+    const now = () => F()[f.key] ?? f.default, same = (a, b) => JSON.stringify(a) === JSON.stringify(b), id = 'f-' + f.key;
+    const put = v => { if (same(v, f.default) || v == null) delete F()[f.key]; else F()[f.key] = v; keep(); row.classList.toggle('changed', f.key in F()); changedCount(); plan(); };
+    const num = (v, name, set, own) => h('input', {type: 'number', id: own, min: f.min, max: f.max, step: f.step, value: v, disabled: on, 'aria-label': name, onchange: e => { const x = e.target.value === '' ? NaN : +e.target.value; set(isNaN(x) ? null : Math.min(Math.max(x, f.min), f.max), e.target); }});
+    const three = () => { const other = D.steps[0].filters.find(x => x.key === f.against), no = () => F()[other.key] ?? [], order = f.options.map(o => o.value);
+      return h('div', {class: 'tagpick three'}, f.options.map(o => { const b = h('button', {type: 'button', disabled: on, onclick: () => {
+          const was = now().includes(o.value) ? 1 : no().includes(o.value) ? 2 : 0, flip = (list, yes) => order.filter(x => x === o.value ? yes : list.includes(x)), out = flip(no(), was === 1);
+          if (out.length) F()[other.key] = out; else delete F()[other.key];
+          put(flip(now(), was === 0)); show(); }}, o.label);
+        const show = () => { const s = now().includes(o.value) ? 'only' : no().includes(o.value) ? 'not' : ''; b.className = s; b.setAttribute('aria-label', o.label + (s === 'only' ? ', only this' : s === 'not' ? ', left out' : '')); };
+        show(); return b; })); };
+    const make = {
+      tags: () => f.against ? three() : h('div', {class: 'tagpick'}, f.options.map(o => h('label', null, h('input', {type: 'checkbox', checked: now().includes(o.value), disabled: on, onchange: e => put(f.options.map(x => x.value).filter(x => x === o.value ? e.target.checked : now().includes(x)))}), h('span', null, o.label)))),
+      span: () => h('div', {class: 'span'}, [0, 1].map(i => [i ? h('span', null, 'to') : '', num(now()[i], `${f.label}, ${i ? 'most' : 'least'}`, (x, el) => { const v = [...now()]; v[i] = x ?? f.default[i]; if (v[0] > v[1]) v[i] = v[1 - i]; el.value = v[i]; put(v); })])),
+      select: () => h('select', {id, disabled: on, onchange: e => put(e.target.value)}, f.options.map(o => h('option', {value: o.value, selected: o.value === now()}, o.label))),
+      switch: () => h('label', {class: 'switch'}, h('input', {type: 'checkbox', id, checked: now(), disabled: on, onchange: e => put(e.target.checked)}), h('i')),
+      number: () => h('div', {class: 'span'}, f.unit === 'at most' && h('span', null, 'at most'), num(now(), f.label, (x, el) => { el.value = x ?? f.default; put(x); }, id), f.unit && f.unit !== 'at most' && h('span', null, f.unit)),
+      text: () => h('input', {type: 'text', id, value: now(), placeholder: f.placeholder, disabled: on, onchange: e => put(e.target.value.trim())})};
+    const row = h('div', {class: `filter ${f.type}${f.key in F() ? ' changed' : ''}`}, h('div', {class: 'what'}, h('label', {for: ['tags', 'span'].includes(f.type) ? null : id}, f.label), f.help && h('p', null, f.help)), make[f.type]());
+    return row;
+  }
+  const changedSum = h('span'), resetB = h('button', {class: 'quiet', onclick: () => { val.data.filters = {}; keep(); drawMaps(); plan(); }}, 'Reset filters');
+  const changedCount = () => { const all = D.steps[0].filters, n = all.filter(f => f.key in F()).length, more = all.filter(f => f.group !== 'quality' && f.key in F()).length; resetB.hidden = !n; fill(changedSum, more ? `${more} changed` : 'Style, stars, length, music, mappers, words'); };
+  function drawMaps() {
+    const on = !!D.running, all = D.steps[0].filters, of = g => all.filter(f => f.group === g && !all.some(x => x.against === f.key)).map(f => filterRow(f, on));
+    const more = h('details', {class: 'more', open: store.get('filtersOpen', false), ontoggle: () => store.set('filtersOpen', more.open)}, h('summary', null, h('b', null, 'More filters'), changedSum),
+      Object.entries(D.filter_groups).filter(([g]) => g !== 'quality').map(([g, name]) => h('section', null, h('h3', null, name), of(g))));
+    fill(maps, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Maps to learn from'), h('p', null, 'These hold for every step below, for maps you already have as well.')), resetB), fits, h('div', {class: 'filterlist'}, of('quality')), more);
+    changedCount();
+  }
+
   // everything, one step after the other
-  const skip = () => val.skip ||= [];
-  function drawWhole(d) {
-    const A = d.auto, on = A?.state === 'running', named = i => d.steps.find(s => s.id === i)?.name;
-    const plan = d.plans.find(p => p.id === val.plan) || null, todo = d.steps.filter(s => !skip().includes(s.id));
-    const use = p => { val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; store.set('train', val); shape = ''; draw(d); };
-    const go = () => { const options = Object.fromEntries(d.steps.map(s => [s.id, val[s.id] || {}])); api('train-all', {options, skip: skip()}).then(load).catch(oops); };
-    const maps = val.data?.maps ?? d.steps[0].options[0].default, more = todo.some(s => s.id === 'data') ? Math.max(maps - d.maps, 0) * d.map_bytes : 0;
-    fill(whole, h('header', null, h('h2', null, on ? `Step ${A.steps.indexOf(A.now) + 1} of ${A.steps.length}: ${named(A.now) || 'Finishing'}` : 'Run all steps'),
-        h('p', null, on ? 'You can close this page. Leave the app open and the computer on.' : 'Starts each step when the one before it is done, from getting maps to the last check. You only click once.')),
-      A && h('ol', {class: 'run'}, A.steps.map(i => h('li', {class: A.done.includes(i) ? 'done' : A.now === i && on ? 'now' : A.error === i ? 'bad' : ''}, named(i)))),
-      A && !on && h('p', {class: 'note ' + (A.state === 'failed' ? 'bad' : '')}, A.state === 'done' ? `All steps finished in ${clock(A.ended - A.began)}. The Models page says what is in use now.` : A.state === 'stopped' ? 'Stopped. Finished steps are kept.' : `“${named(A.error)}” stopped with an error, so the rest didn’t run. ${A.why || 'The output on the right says why.'}`),
-      !on && [h('div', {class: 'plans', role: 'group', 'aria-label': 'How far to go'}, d.plans.map(p => h('button', {'aria-pressed': String(plan === p), disabled: !!d.running, onclick: () => use(p)}, h('b', null, p.name), h('span', null, `about ${p.hours} hours`), h('small', null, p.note)))),
-        h('p', {class: 'dim'}, 'Hours are a rough guess for a laptop RTX 4060. More maps and longer training give the model its best chance, but no amount guarantees a better one. Every result is tested on songs it hasn’t seen, and the app keeps the original unless yours wins.'),
-        more > 0 && h('p', {class: more > d.free * .9 ? 'note bad' : 'dim'}, `The maps need about ${bytes(more)} of disk. ${bytes(d.free)} is free.`)],
-      h('div', {class: 'row'}, on ? h('button', {onclick: () => api('train-stop', undefined, 'POST').then(load).catch(oops)}, 'Stop everything') : h('button', {class: 'primary big', disabled: !!d.running || !todo.length, onclick: go}, icon(I.play, 16), todo.length === d.steps.length ? 'Run all steps' : `Run ${todo.length} steps`)));
+  function drawWhole() {
+    const d = D, A = d.auto, on = A?.state === 'running', named = i => d.steps.find(s => s.id === i)?.name, todo = d.steps.filter(s => !skip().includes(s.id)), picked = d.plans.find(p => p.id === val.plan) || null;
+    if (d.running) {
+      const left = d.whole_left ?? d.step_left, at = on ? A.steps.indexOf(A.now) : -1;
+      return fill(whole, h('div', {class: 'now'}, h('div', {class: 'grow'}, h('h2', null, on ? `Step ${at + 1} of ${A.steps.length}: ${named(A.now) || 'finishing'}` : named(d.running)), h('p', null, 'You can close this page. Leave the app open and the computer on.')), h('button', {class: 'quiet', onclick: halt}, on ? 'Stop everything' : 'Stop')),
+        h('div', {class: 'eta'}, h('b', null, left == null ? 'Working it out…' : `${about(left)} left`), left > 600 && h('span', null, doneBy(left))),
+        on ? h('ol', {class: 'run'}, A.steps.map((i, k) => h('li', {class: A.done.includes(i) ? 'done' : k === at ? 'now' : ''}, h('span', null, named(i)), h('em', null, A.done.includes(i) ? 'Done' : k === at ? (d.step_left != null ? `${about(d.step_left)} left` : '') : about(d.times?.[i]))))) : '');
+    }
+    const use = p => { val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); drawWhole(); drawSteps(); plan(); };
+    const more = P && todo.some(s => s.id === 'data') ? Math.max(Math.min(val.data?.maps ?? 1500, P.fit ?? 1e9) - (P.mine ?? d.maps), 0) * d.map_bytes : 0;
+    fill(whole, h('header', null, h('h2', null, 'Train everything'), h('p', null, 'Gets the maps, then runs every ticked step below by itself.')),
+      A && h('p', {class: 'note ' + (A.state === 'failed' ? 'bad' : '')}, A.state === 'done' ? `The last run finished in ${clock(A.ended - A.began)}. The Models page says what is in use now.` : A.state === 'stopped' ? 'The last run was stopped. Finished steps are kept.' : `“${named(A.error)}” stopped with an error, so the rest didn’t run. ${A.why || 'The output says why.'}`),
+      h('div', {class: 'plans', role: 'group', 'aria-label': 'How far to go'}, d.plans.map(p => h('button', {'aria-pressed': String(picked === p), onclick: () => use(p)}, h('b', null, p.name), planTimes[p.id] = h('span', null, P ? about(P.plans[p.id]) : '…'), h('small', null, p.note)))),
+      h('div', {class: 'row'}, h('button', {class: 'primary big', disabled: !todo.length, onclick: () => api('train-all', {options: given(), skip: skip()}).then(load).catch(oops)}, icon(I.play, 16), todo.length === d.steps.length ? 'Train everything' : `Run ${todo.length} steps`), wholeTime),
+      h('p', {class: 'dim'}, 'Longer training gives a model its best chance, not a promise. Each one is tested on songs it hasn’t seen, and the app keeps the original unless yours wins.'),
+      more > d.free * .3 && h('p', {class: more > d.free * .9 ? 'note bad' : 'dim'}, `The maps need about ${bytes(more)} of disk. ${bytes(d.free)} is free.`));
+    drawTimes();
   }
-  async function draw(d) {
-    const key = JSON.stringify([d.running, d.code, d.last, d.auto, d.maps]);
-    if (key !== shape) { shape = key; drawWhole(d); fill(steps, ...d.steps.map((s, i) => { const on = d.running === s.id, opt = val[s.id] ||= {}, failed = d.last === s.id && !on && d.code > 0;
-      return h('section', {class: 'panel step' + (on ? ' on' : '')}, h('b', {class: 'num'}, i + 1), h('div', {class: 'grow'}, h('h2', null, s.name), h('p', null, s.note), failed && h('p', {class: 'note bad'}, 'This stopped with an error. The output on the right says why.')), h('div', {class: 'opts'}, s.options.map(o => h('label', null, o.label, h('input', {type: 'number', min: o.min, max: o.max, value: opt[o.key] ?? o.default, disabled: on, onchange: e => { opt[o.key] = +e.target.value; val.plan = null; store.set('train', val); drawWhole(d); }}))),
-        ['rhythm', 'map'].includes(s.id) && d.logs[s.id] && h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: !!opt.resume, disabled: on, onchange: e => { opt.resume = e.target.checked; store.set('train', val); }}), 'Carry on from last time')),
-        s.filters && filters(s, opt, on),
-        h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: !skip().includes(s.id), disabled: !!d.running, onchange: e => { val.skip = skip().filter(x => x !== s.id); if (!e.target.checked) val.skip.push(s.id); store.set('train', val); drawWhole(d); }}), 'Part of “Run all steps”'),
-        on ? h('button', {class: 'quiet', onclick: () => api('train-stop', undefined, 'POST').then(load).catch(oops)}, 'Stop') : h('button', {disabled: !!d.running, onclick: () => api('train/' + s.id, opt).then(load).catch(oops)}, 'Start')); })); }
-    fill(dataset, h('header', null, h('h2', null, 'Training set'), h('p', null, d.maps ? `${count(d.levels)} difficulties from ${count(d.maps)} maps by people.` : 'No maps yet. Step 1 gets them.')), d.maps ? [dl([['Music', `${fix(d.hours, 0)} hours`], ['Notes', count(d.notes)], ['Kept aside for testing', `${d.held} maps`]]), h('h3', null, 'Difficulties by stars'), bars(d.stars, d.stars.map((_, i) => i + '★'), {every: 3}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(d.maps)} downloaded maps? Trained models stay. Getting the maps again takes as long as the first time.`)) api('train-clear', undefined, 'POST').then(load).catch(oops); }}, 'Remove these maps'))] : '');
-    tail.textContent = d.tail.join('\n') || 'Nothing has run yet.'; tail.scrollTop = tail.scrollHeight;
-    fill(curves, ...[['rhythm', 'Rhythm model', 'Surprise at human rhythms, lower is better'], ['map', 'Map model', 'Surprise at human notes, lower is better']].filter(([k]) => d.logs[k]).map(([k, n, note]) => { const t = d.logs[k].filter(x => x.event === 'train'), e = d.logs[k].filter(x => x.event === 'eval'); return h('section', {class: 'panel'}, h('header', null, h('h2', null, n), h('p', null, note)), legend([['Training maps', 'var(--dim)'], ['Unseen maps', 'var(--violet)']]), lines([t.length && {name: 'Training maps', color: 'var(--dim)', x: t.map(x => x.step), y: t.map(x => x.loss)}, {name: 'Unseen maps', color: 'var(--violet)', x: e.map(x => x.step), y: e.map(x => x.held)}].filter(Boolean), {yMin: null, xFmt: v => count(v), yFmt: v => fix(v, 3), xName: 'Step', height: 180})); }),
+  function drawSteps() {
+    const d = D;
+    fill(steps, h('header', null, h('h2', null, 'Steps'), h('p', null, 'Tick what “Train everything” includes, or start one by itself.')), h('div', {class: 'steplist'}, d.steps.map(s => {
+      const on = d.running === s.id, opt = val[s.id] ||= {}, failed = d.last === s.id && !on && d.code > 0;
+      return h('div', {class: 'step' + (on ? ' on' : '') + (skip().includes(s.id) ? ' off' : '')},
+        h('label', {class: 'tick'}, h('input', {type: 'checkbox', 'aria-label': `Include “${s.name}”`, checked: !skip().includes(s.id), disabled: !!d.running, onchange: e => { val.skip = skip().filter(x => x !== s.id); if (!e.target.checked) val.skip.push(s.id); keep(); drawWhole(); drawSteps(); plan(); }})),
+        h('div', {class: 'about'}, h('h3', null, s.name), h('p', null, s.note), failed && h('p', {class: 'note bad'}, 'This stopped with an error. The output says why.')),
+        h('div', {class: 'opts'}, s.options.map(o => h('label', null, o.label, h('input', {type: 'number', min: o.min, max: o.max, value: opt[o.key] ?? o.default, disabled: !!d.running, onchange: e => { opt[o.key] = +e.target.value; val.plan = null; keep(); drawWhole(); plan(); }}))),
+          ['rhythm', 'map'].includes(s.id) && d.logs[s.id] && h('label', {class: 'check', title: 'Goes on where the last training of this model stopped'}, h('input', {type: 'checkbox', checked: !!opt.resume, disabled: !!d.running, onchange: e => { opt.resume = e.target.checked; keep(); }}), 'Carry on')),
+        stepTimes[s.id] = h('span', {class: 'time'}, on ? (d.step_left != null ? `${about(d.step_left)} left` : '…') : P ? about(P.steps[s.id]) : '…'),
+        on ? h('button', {class: 'quiet', onclick: halt}, 'Stop') : h('button', {class: 'quiet', disabled: !!d.running, onclick: () => api('train/' + s.id, {...opt, filters: F()}).then(load).catch(oops)}, 'Start')); })));
+  }
+  function drawCurves() {
+    const d = D, seen = k => d.logs[k]?.filter(x => x.event === 'eval') || [];
+    fill(curves, ...[['rhythm', 'Rhythm model', 'Surprise at human rhythms, lower is better'], ['map', 'Map model', 'Surprise at human notes, lower is better']].filter(([k]) => d.logs[k]).map(([k, n, note]) => { const t = d.logs[k].filter(x => x.event === 'train'), e = seen(k); return h('section', {class: 'panel'}, h('header', null, h('h2', null, n), h('p', null, note)), legend([['Training maps', 'var(--dim)'], ['Unseen maps', 'var(--violet)']]), lines([t.length && {name: 'Training maps', color: 'var(--dim)', x: t.map(x => x.step), y: t.map(x => x.loss)}, {name: 'Unseen maps', color: 'var(--violet)', x: e.map(x => x.step), y: e.map(x => x.held)}].filter(Boolean), {yMin: null, xFmt: v => count(v), yFmt: v => fix(v, 3), xName: 'Step', height: 180})); }),
       d.logs.phrases?.some(x => x.event === 'compare') && (() => { const e = d.logs.phrases.filter(x => x.event === 'compare' && x.best != null); return h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Whole phrases'), h('p', null, 'Distance from what the human mapped on unseen songs, lower is better')), h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, ['Round', 'Best so far', 'After this round', 'Result'].map(x => h('th', null, x)))), h('tbody', null, e.map(x => h('tr', null, h('td', null, x.round), h('td', null, fix(x.best, 3)), h('td', null, fix(x.new, 3)), h('td', null, h('span', {class: 'verdict ' + (x.kept ? 'better' : 'same')}, x.kept ? 'Kept' : 'Dropped')))))))); })() || '',
-      d.logs.critic && (() => { const e = d.logs.critic.filter(x => x.event === 'eval'); return h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Critic'), h('p', null, 'How often it tells a human phrase from the model’s, on unseen songs')), lines([{name: 'Right', color: 'var(--violet)', x: e.map(x => x.epoch), y: e.map(x => x.auc * 100)}], {yMin: 50, yMax: 100, yFmt: v => Math.round(v) + '%', xFmt: v => Math.round(v), xName: 'Round', height: 180})); })() || '');
-    return d;
+      d.logs.critic && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Critic'), h('p', null, 'How often it tells a human phrase from the model’s, on unseen songs')), lines([{name: 'Right', color: 'var(--violet)', x: seen('critic').map(x => x.epoch), y: seen('critic').map(x => x.auc * 100)}], {yMin: 50, yMax: 100, yFmt: v => Math.round(v) + '%', xFmt: v => Math.round(v), xName: 'Round', height: 180})) || '');
   }
-  const load = async () => { if (busy) return; busy = true; clearTimeout(timer); try { const d = await draw(await api('train')); if (!stop) timer = setTimeout(load, d.running ? 2500 : 12000); } catch (e) { oops(e); } finally { busy = false; } };
-  await load(); return () => { stop = true; clearTimeout(timer); };
+  function draw(d) {
+    const first = !D, key = JSON.stringify([d.running, d.code, d.last, d.auto, d.maps]); D = d;
+    if (key !== shape) {
+      const was = shape && JSON.parse(shape); shape = key;
+      if (first || !!was[0] !== !!d.running) drawMaps();
+      drawWhole(); drawSteps(); plan(); if (d.code > 0 && !d.running) output.open = true;
+    } else if (d.running) { drawWhole(); if (stepTimes[d.running] && d.step_left != null) stepTimes[d.running].textContent = `${about(d.step_left)} left`; }
+    if (first && d.running) output.open = innerWidth > 900;
+    fill(dataset, h('header', null, h('h2', null, 'Downloaded maps')), d.maps ? [dl([['Maps', count(d.maps)], ['Difficulties', count(d.levels)], ['Music', `${fix(d.hours, 0)} hours`], ['Notes', count(d.notes)], ['Kept aside for testing', `${d.held} maps`]]), h('h3', null, 'Difficulties by stars'), bars(d.stars, d.stars.map((_, i) => i + '★'), {every: 3}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(d.maps)} downloaded maps? Trained models stay. Getting the maps again takes as long as the first time.`)) api('train-clear', undefined, 'POST').then(load).catch(oops); }}, 'Remove these maps'))] : h('p', {class: 'dim'}, 'None yet. The first step gets them.'));
+    tail.textContent = d.tail.join('\n') || 'Nothing has run yet.'; tail.scrollTop = tail.scrollHeight;
+    drawCurves(); return d;
+  }
+  const load = async () => { if (busy) return; busy = true; clearTimeout(timer); try { const d = draw(await api('train')); if (!stop) timer = setTimeout(load, d.running ? 2500 : 12000); } catch (e) { oops(e); } finally { busy = false; } };
+  await load(); return () => { stop = true; clearTimeout(timer); clearTimeout(planWait); };
 }
 
 export async function system(root) {

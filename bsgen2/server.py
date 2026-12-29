@@ -18,7 +18,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, paths, relay, settings
+from . import __version__, pace, paths, relay, settings
 from .data import catalog
 from . import models as kept
 from .jobs import CARD, Job, Queue, explain
@@ -102,7 +102,7 @@ def mappers():
 def meta():
     from bsgen import export
     return dict(version=__version__, groups=settings.GROUPS, presets=settings.PRESETS, difficulties=settings.DIFFICULTIES,
-                njs=[export.typical_njs(x / 2) for x in range(0, 33)], device=device_info())
+                njs=[export.typical_njs(x / 2) for x in range(0, 33)], device=device_info(), pace=pace.maps())
 
 
 @app.get("/api/mappers")
@@ -176,7 +176,7 @@ def listen(s):
         root = hub.timing_model()
         dev = "cuda" if __import__("torch").cuda.is_available() else "cpu"
         _, _, secs = timing.detect_tempo(lm, fps, root, dev, follow_song=False)
-        s.update(bpm=round(float(secs[0][1]), 2), tempos=[dict(at=round(float(a), 1), bpm=round(float(b), 2)) for a, b, _ in secs],
+        s.update(bpm=round(float(secs[0][1]), 2), tempos=[dict(at=round(float(a), 1), bpm=round(float(b), 2)) for a, b, *_ in secs],
                  first_beat=round(1000 * float(secs[0][2])), state="ready")
     except Exception as e:
         msg = "That file couldn't be read as audio." if isinstance(e, subprocess.CalledProcessError) else explain(e)
@@ -623,29 +623,29 @@ def export_model(i: str):
 # training
 
 STEPS = [
-    dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads well-rated maps from BeatSaver and reads them. The songs' zips are deleted once read. No account or token is needed.",
+    dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads the best-rated maps that pass the filters.",
          options=[dict(key="maps", label="Maps", default=1500, min=20, max=20000)], filters=catalog.FILTERS),
-    dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Continues from the rhythm model in use, then checks whether the result writes better.",
+    dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Learns when notes come. Checked against the original at the end.",
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
-    dict(id="map", name="Train the map model", module="bsgen2.train.map", note="The biggest model and the one most helped by a graphics card. An evening or a night suits it. It is checked against the original at the end.",
+    dict(id="map", name="Train the map model", module="bsgen2.train.map", note="Learns where notes go. The biggest model, so give it an evening or a night.",
          options=[dict(key="minutes", label="Minutes", default=240, min=5, max=7200), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
-    dict(id="phrases", name="Train on whole phrases", module="bsgen2.train.phrases", note="The map model continues human maps, and learns to prefer what the person did there over its own version. Each round is compared with the best so far on unseen songs, and only kept if it wrote closer to people.",
+    dict(id="phrases", name="Train on whole phrases", module="bsgen2.train.phrases", note="Learns to prefer what people did over its own version. A round is only kept if it helped.",
          options=[dict(key="minutes", label="Minutes", default=240, min=20, max=7200), dict(key="rounds", label="Rounds", default=3, min=1, max=20), dict(key="batch", label="Batch", default=4, min=1, max=16)]),
-    dict(id="check", name="Check the trained models", module="bsgen2.check", note="Training does this by itself when it runs to the end. Do it here if you stopped it early. The app only uses a model that writes better than the original on songs it hasn't seen.",
+    dict(id="check", name="Check the trained models", module="bsgen2.check", note="Only needed if you stopped a training step early.",
          options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
-    dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs. Do this again after training the map model.",
+    dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
-    dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from the human maps. Only matters if you turn Critic strength up.",
+    dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from human maps. Only used with Critic strength above 0.",
          options=[dict(key="epochs", label="Rounds", default=30, min=2, max=200)]),
 ]
 
 
-# how far the "Run all steps" button goes; hours are for a laptop RTX 4060
+# how far the "Train everything" button goes
 PLANS = [
-    dict(id="evening", name="Evening", hours=4, note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), check=dict(songs=40), fakes=dict(songs=200), critic=dict(epochs=15))),
-    dict(id="night", name="Night", hours=11, note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), check=dict(songs=60), fakes=dict(songs=400), critic=dict(epochs=30))),
-    dict(id="weekend", name="Weekend", hours=45, note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
-    dict(id="all", name="All out", hours=125, note="The strongest this computer can train", options=dict(data=dict(maps=20000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
+    dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), check=dict(songs=40), fakes=dict(songs=200), critic=dict(epochs=15))),
+    dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), check=dict(songs=60), fakes=dict(songs=400), critic=dict(epochs=30))),
+    dict(id="weekend", name="Weekend", note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
+    dict(id="all", name="All out", note="The strongest this computer can train", options=dict(data=dict(maps=12000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
 ]
 
 
@@ -660,6 +660,39 @@ def auto_running():
 
 def train_running():
     return step_running() or auto_running()
+
+
+def option(s, given, key):
+    o = next(o for o in s["options"] if o["key"] == key)
+    return min(max(int(given.get(key) or o["default"]), o["min"]), o["max"])
+
+
+def times(options, skip=(), fits=None, all_steps=True):
+    """{step: about how many seconds}. `fits` is (maps that pass the filters, how many of them are here)."""
+    out = {}
+    for s in STEPS:
+        given = {o["key"]: option(s, options.get(s["id"]) or {}, o["key"]) for o in s["options"]}
+        more = None if fits is None else max(min(given["maps"], fits[0]) - fits[1], 0) if s["id"] == "data" else None
+        out[s["id"]] = 0 if s["id"] in skip else round(pace.estimate(s["id"], given, more, missing=all_steps))
+    return out
+
+
+def left_now():
+    """(seconds left of the running step, of the whole run), as far as it can be told."""
+    if not (step_running() or auto_running()):
+        return None, None
+    asked, i = train.get("times") or {}, train.get("step")
+    began = train.get("began") or time.time()
+    if auto_running() and train["auto"].get("now") != i:  # between two steps
+        i, began = train["auto"].get("now"), time.time()
+    step = pace.told(began)
+    if step is None:
+        step = max(asked.get(i, 0) - (time.time() - began), 5)
+    auto = train.get("auto")
+    if not auto_running():
+        return step, None
+    later = auto["steps"][auto["steps"].index(auto["now"]) + 1:] if auto.get("now") in auto["steps"] else []
+    return step, step + sum(asked.get(x, 0) for x in later)
 
 
 @app.get("/api/train")
@@ -683,19 +716,38 @@ def train_state():
     tail = []
     if train.get("log") and Path(train["log"]).exists():
         tail = Path(train["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
-    return dict(steps=STEPS, maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
+    step_left, whole_left = left_now()
+    return dict(steps=STEPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
                 notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
                 code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"))
 
 
-@app.post("/api/train-count")
-async def train_count(request: Request):
-    """How many maps the filters leave, once the list of all maps is here."""
-    f = catalog.check(await request.json())
+def fitting(f):
+    """(maps that pass the filters, how many of them are here, how many aren't among the ones here), once the list of all maps is here."""
     if not (paths.DATA / "maps.parquet").exists():
-        return dict(maps=None)
+        return None
+    from .data.prepare import index
+    here = [r["id"] for r in index() if r["split"] == "train"]
+    fit = set(catalog.pick(paths.DATA, f).id)
+    mine = sum(i in fit for i in here)
+    return len(fit), mine, len(here) - mine
+
+
+async def fits_of(data):
     from starlette.concurrency import run_in_threadpool
-    return dict(maps=await run_in_threadpool(catalog.count, paths.DATA, f))
+    return await run_in_threadpool(fitting, catalog.check((data or {}).get("filters") or {}))
+
+
+@app.post("/api/train-plan")
+async def train_plan(request: Request):
+    """What the options and filters come to: how many maps, and about how long each step and plan takes."""
+    r = await request.json()
+    options, skip = r.get("options") or {}, set(r.get("skip") or ())
+    fits = await fits_of(options.get("data"))
+    whole = times(options, skip, fits)
+    alone = times(options, (), fits, all_steps=False)
+    return dict(fit=fits and fits[0], mine=fits and fits[1], left_out=fits and fits[2], steps=alone, whole=sum(whole.values()),
+                plans={p["id"]: sum(times({k: dict(options.get(k) or {}, **v) for k, v in p["options"].items()}, skip, fits).values()) for p in PLANS})
 
 
 @app.post("/api/train-clear")
@@ -705,7 +757,7 @@ def train_clear():
         raise HTTPException(409, "Stop the training first.")
     for d in ("songs", "fakes"):
         shutil.rmtree(paths.DATA / d, ignore_errors=True)
-    for f in ("index.jsonl", "skipped.jsonl"):
+    for f in ("index.jsonl", "skipped.jsonl", "chosen.json", "plays.json"):
         (paths.DATA / f).unlink(missing_ok=True)
     return dict(ok=True)
 
@@ -713,8 +765,7 @@ def train_clear():
 def launch(s, given):
     cmd = [sys.executable, "-u", "-m", s["module"]]
     for o in s["options"]:
-        v = min(max(int(given.get(o["key"]) or o["default"]), o["min"]), o["max"])
-        cmd += [f"--{o['key']}", str(v)]
+        cmd += [f"--{o['key']}", str(option(s, given, o["key"]))]
     if s.get("filters"):
         cmd += ["--filters", json.dumps(catalog.check(given.get("filters") or {}))]
     if s["id"] in ("rhythm", "map"):
@@ -735,9 +786,16 @@ def launch(s, given):
     log = paths.RUNS / f"{s['id']}.out"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as f:
-        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1"))
+        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json")))
     train.update(proc=proc, step=s["id"], log=str(log), began=time.time())
     return " ".join(["python", *cmd[2:]])
+
+
+def remember_filters(f):
+    """Every trainer reads them from the training set's folder, so maps that don't pass aren't learned from even when they are here."""
+    if f is not None:
+        from .data.prepare import want
+        want(paths.DATA, f)
 
 
 def may_train():
@@ -796,7 +854,8 @@ async def train_all(request: Request):
     if not steps:
         raise HTTPException(400, "Every step is left out. Turn at least one back on.")
     options = {k: dict(v) for k, v in (r.get("options") or {}).items() if isinstance(v, dict)}
-    catalog.check((options.get("data") or {}).get("filters") or {})
+    remember_filters((options.get("data") or {}).get("filters"))
+    train["times"] = times(options, fits=await fits_of(options.get("data")))
     options["check"] = dict(options.get("check") or {}, missing=True)  # training checks its own result
     auto = train["auto"] = dict(state="running", steps=steps, done=[], now=steps[0], began=time.time())
     threading.Thread(target=run_steps, args=(auto, options), daemon=True, name="training").start()
@@ -811,6 +870,8 @@ async def train_start(step: str, request: Request):
     may_train()
     given = await request.json()
     train["auto"] = None
+    remember_filters(given.get("filters"))
+    train["times"] = times({step: given}, fits=await fits_of(given) if step == "data" else None, all_steps=False)
     return dict(ok=True, command=launch(s, given))
 
 
@@ -834,6 +895,9 @@ def system():
     size = lambda p: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
     out.update(home=str(paths.HOME), library=size(paths.LIBRARY), uploads=size(paths.UPLOADS), dataset=size(paths.DATA), runs=size(paths.RUNS),
                python=sys.version.split()[0], platform=sys.platform)
+    step, whole = left_now()
+    if step is not None:
+        out["training"] = dict(name=next((s["name"] for s in STEPS if s["id"] == train.get("step")), "Training"), left=step if whole is None else whole)
     return out
 
 

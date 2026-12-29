@@ -3,6 +3,7 @@
 Train maps come from a public metadata snapshot of BeatSaver. Test maps are curated maps uploaded *after* bsgen 1.5.3
 was released, so neither its models nor ours can have seen them.
 """
+import functools
 import json
 import re
 import time
@@ -10,12 +11,18 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import numpy as np
+
 SNAPSHOT = "https://huggingface.co/datasets/AfkaraLP/beat-saber-maps/resolve/main/data/maps.parquet"
 API = "https://api.beatsaver.com"
 AGENT = {"User-Agent": "beatmap-research/1.0"}
 UNSEEN_FROM = "2026-11-22T00:00:00Z"
 SKIP_TAGS = {"challenge", "accuracy-joke", "joke", "one-saber"}
-
+VOUCHED = Path(__file__).resolve().parent.parent / "vouched.npz"  # made by data/vouched.py
+# what joke maps say about themselves in their name or description
+JOKES = re.compile(r"\bshit ?-?post(?!er|ing)|\bmap (?:is|was) (?:just )?a (?:joke|meme)|\bjust a (?:joke|meme) ?map|[\[(](?:meme|joke|troll)(?: map)?[\])]|\btroll ?map|\bapril ?fool|\bear ?-?rape\b"
+                   r"|\bworst map\b|\bterrible map\b|\b(?:bad|awful) on purpose\b|\bintentionally bad\b", re.I)
+LEVELS = {"Easy": "Easy", "Normal": "Normal", "Hard": "Hard", "Expert": "Expert", "ExpertPlus": "Expert+"}
 
 STYLES = {"tech": "Tech", "speed": "Speed", "accuracy": "Accuracy", "balanced": "Balanced", "dance-style": "Dance", "fitness": "Fitness"}
 GENRES = {"electronic": "Electronic", "dance": "Dance music", "house": "House", "techno": "Techno", "trance": "Trance", "drum-and-bass": "Drum and bass", "dubstep": "Dubstep",
@@ -24,21 +31,31 @@ GENRES = {"electronic": "Electronic", "dance": "Dance music", "house": "House", 
           "rb": "R&B", "soul": "Soul", "funk-disco": "Funk", "jazz": "Jazz", "swing": "Swing", "classical-orchestral": "Classical", "ambient": "Ambient", "instrumental": "Instrumental",
           "folk-acoustic": "Folk", "video-game-soundtrack": "Video games", "tv-movie-soundtrack": "TV and film", "holiday": "Holiday", "kids-family": "Kids", "comedy-meme": "Comedy"}
 opts = lambda d: [dict(value=k, label=v) for k, v in d.items()]
-span = lambda key, label, lo, hi, step, a, b, help="": dict(key=key, label=label, type="span", min=lo, max=hi, step=step, default=[a, b], help=help)
+span = lambda key, label, lo, hi, step, a, b, help="": dict(key=key, group="kind", label=label, type="span", min=lo, max=hi, step=step, default=[a, b], help=help)
 FILTERS = [
-    dict(key="ranked", label="Ranked", type="select", default="any", help="", options=opts({"any": "Ranked or not", "ranked": "Ranked anywhere", "scoresaber": "Ranked on ScoreSaber",
-                                                                                        "beatleader": "Ranked on BeatLeader", "unranked": "Not ranked"})),
-    dict(key="styles", label="Style", type="tags", default=[], help="Maps with any of these tags. None means every style.", options=opts(STYLES)),
-    dict(key="genres", label="Music", type="tags", default=[], help="Maps with any of these tags. None means all music.", options=opts(GENRES)),
+    dict(key="vouched", group="quality", label="Trusted maps only", type="select", default="trusted", help="BeatSaver verifies experienced mappers, and its curators pick out good maps.",
+         options=opts({"trusted": "Verified, curated or ranked", "verified": "Verified mappers only", "curated": "Curated only", "both": "Verified or curated", "any": "Off, anyone's maps"})),
+    dict(key="jokes", group="quality", label="Leave out joke maps", type="switch", default=True, help="Shitposts, memes and troll maps, by their tags, name and description."),
+    dict(key="clean", group="quality", label="Leave out badly playing maps", type="switch", default=True, help="Difficulties with far more resets, twisted wrists or odd moves than ranked maps have. Judged from the notes."),
+    dict(key="ranked", group="quality", label="Ranked", type="select", default="any", help="", options=opts({"any": "Ranked or not", "ranked": "Ranked anywhere", "scoresaber": "Ranked on ScoreSaber",
+                                                                                                          "beatleader": "Ranked on BeatLeader", "unranked": "Not ranked"})),
+    dict(key="likes", group="quality", label="Liked by at least", type="number", min=0, max=100, step=1, default=90, unit="%", help="The best liked are taken first. Ranked maps are let in whatever their votes."),
+    dict(key="votes", group="quality", label="Votes, at least", type="number", min=0, max=5000, step=10, default=50, unit="", help=""),
+    dict(key="levels", group="kind", label="Difficulties", type="tags", default=[], help="Only learns from these. None picked means all five.", options=opts(LEVELS)),
+    dict(key="styles", group="kind", label="Style", type="tags", default=[], help="Maps with any of these tags. None means every style.", options=opts(STYLES)),
     span("stars", "Stars", 0, 16, .5, 0, 16, "At least one difficulty has to be in this range. The map's other difficulties are kept too."),
     span("bpm", "BPM", 0, 400, 5, 0, 400),
     span("minutes", "Length in minutes", .5, 15, .5, 1, 7),
     span("years", "Uploaded in", 2018, 2026, 1, 2020, 2026, "Maps from after bsgen 1.5.3 came out are kept aside for testing."),
-    dict(key="likes", label="Liked by at least", type="number", min=0, max=100, step=1, default=93, unit="%", help="Ranked maps are let in whatever their votes."),
-    dict(key="votes", label="Votes, at least", type="number", min=0, max=5000, step=10, default=150, unit="", help=""),
-    dict(key="per_song", label="Maps of one song", type="number", min=1, max=10, step=1, default=2, unit="", help=""),
-    dict(key="mappers", label="Only these mappers", type="text", default="", help="Names with commas between them. Empty means everyone.", placeholder="Everyone"),
+    dict(key="genres", group="kind", label="Music", type="tags", default=[], against="not_genres", help="Click once to get only that music, twice to leave it out.", options=opts(GENRES)),
+    dict(key="not_genres", group="kind", label="Not this music", type="tags", default=[], help="", options=opts(GENRES)),
+    dict(key="mappers", group="who", label="Only these mappers", type="text", default="", help="Names with commas between them.", placeholder="Everyone"),
+    dict(key="not_mappers", group="who", label="Not these mappers", type="text", default="", help="", placeholder="Nobody"),
+    dict(key="words", group="who", label="Not with these words", type="text", default="", help="Leaves out maps with any of them in the name or description. Commas between them.", placeholder="For example: remix, nightcore"),
+    dict(key="per_song", group="who", label="Maps of one song", type="number", min=1, max=10, step=1, default=2, unit="at most", help=""),
+    dict(key="per_mapper", group="who", label="Maps by one mapper", type="number", min=0, max=1000, step=5, default=0, unit="at most", help="So one busy mapper can't set the style. 0 means no limit."),
 ]
+GROUPS = dict(quality="Quality", kind="Kind of map", who="Mappers and names")
 
 
 def check(given):
@@ -51,6 +68,8 @@ def check(given):
             v = sorted(min(max(float(d if x is None else x), f["min"]), f["max"]) for x, d in zip(v, f["default"]))
         elif f["type"] == "number":
             v = min(max(float(f["default"] if v is None else v), f["min"]), f["max"])
+        elif f["type"] == "switch":
+            v = bool(v)
         elif f["type"] == "select":
             v = v if v in [o["value"] for o in f["options"]] else f["default"]
         elif f["type"] == "tags":
@@ -111,67 +130,89 @@ def test_rows(limit=200):
     return list(rows.values())[:limit]
 
 
+@functools.lru_cache(1)
+def vouched():
+    """(ids of verified mappers, ids of curated maps)"""
+    with np.load(VOUCHED) as z:
+        return frozenset(z["mappers"].tolist()), frozenset(z["maps"].tolist())
+
+
+@functools.lru_cache(1)
+def table(path, changed):
+    """The snapshot without what never fits: other modes, mods, machine-made maps and whatever came out after bsgen 1.5.3."""
+    import pandas as pd
+    m = pd.read_parquet(path, columns=["id", "hash", "name", "description", "song_name", "song_author", "level_author", "uploader_id", "uploader_name", "uploaded", "duration_s", "bpm", "automapper",
+                                       "declared_ai", "scoresaber_ranked", "beatleader_ranked", "upvotes", "downvotes", "tags", "has_noodle", "has_mapping_extensions", "has_vivify"])
+    m["tags"] = [frozenset(t) if t is not None else frozenset() for t in m.tags]
+    m["day"] = m.uploaded.astype(str)
+    m = m[~m.automapper & ~m.has_noodle & ~m.has_mapping_extensions & ~m.has_vivify & (m.day < UNSEEN_FROM) & np.array([not t & SKIP_TAGS and "ai" not in t for t in m.tags], bool)
+          & m.declared_ai.astype("string").fillna("None").isin(["None", ""])].copy()
+    who, picked = vouched()
+    votes = m.upvotes + m.downvotes
+    m["votes"], m["quality"] = votes, (m.upvotes + 5) / (votes + 10)
+    m["is_ranked"] = m.scoresaber_ranked | m.beatleader_ranked
+    m["verified"] = m.uploader_id.isin(who)
+    m["curated"] = [int(i, 16) in picked for i in m.id]
+    m["text"] = (m.name.fillna("") + " " + m.song_name.fillna("") + " \n" + m.description.fillna("")).astype(str)
+    # a ranked map can joke in its description, and a comedy song is no bad map by itself, so the tag only counts when nobody vouched for the map
+    m["joke"] = ~m.is_ranked & (m.text.str.contains(JOKES) | (np.array(["comedy-meme" in t for t in m.tags], bool) & ~m.curated))
+    m["key"] = [song_key(a, b) for a, b in zip(m.song_name, m.song_author)]
+    m["people"] = [frozenset(re.split(r"\s*(?:,|&|\+|/)\s*", str(a).lower())) | {str(a).lower(), str(b).lower()} for a, b in zip(m.level_author, m.uploader_name)]
+    return m.drop(columns=["description", "name", "automapper", "has_noodle", "has_mapping_extensions", "has_vivify", "declared_ai"])
+
+
+def words(s):
+    return {x.strip().lower() for x in s.split(",") if x.strip()}
+
+
 def matching(folder, f):
     """The snapshot's rows that pass the filters, with their quality."""
-    import pandas as pd
-    m = pd.read_parquet(snapshot(folder), columns=["id", "hash", "song_name", "song_author", "level_author", "uploader_name", "uploaded", "duration_s", "bpm", "automapper", "declared_ai",
-                                                   "scoresaber_ranked", "beatleader_ranked", "upvotes", "downvotes", "tags", "has_noodle", "has_mapping_extensions", "has_vivify"])
-    tags = m.tags.map(lambda t: set(t) if t is not None else set())
-    day = m.uploaded.astype(str)
+    path = snapshot(folder)
+    m = table(str(path), path.stat().st_mtime)
     lo, hi = f["minutes"]
-    ok = (~m.automapper & ~m.has_noodle & ~m.has_mapping_extensions & ~m.has_vivify & m.duration_s.between(lo * 60, hi * 60) & (day < UNSEEN_FROM)
-          & ~tags.map(lambda t: bool(t & SKIP_TAGS)) & ~tags.map(lambda t: "ai" in t) & m.declared_ai.astype("string").fillna("None").isin(["None", ""]))
+    ok = m.duration_s.between(lo * 60, hi * 60)
     top = dict((x["key"], x) for x in FILTERS)
     if f["years"][0] > 2018:
         # the default start keeps to June 2020 on, after the game's map format and mapping habits settled
-        ok &= day >= (f"{f['years'][0]:.0f}-06-01" if f["years"][0] == 2020 else f"{f['years'][0]:.0f}")
-    ok &= day < f"{f['years'][1] + 1:.0f}"
+        ok &= m.day >= (f"{f['years'][0]:.0f}-06-01" if f["years"][0] == 2020 else f"{f['years'][0]:.0f}")
+    ok &= m.day < f"{f['years'][1] + 1:.0f}"
     if f["bpm"] != [top["bpm"]["min"], top["bpm"]["max"]]:
         ok &= m.bpm.between(*f["bpm"])
     for k in ("styles", "genres"):
         if f[k]:
-            want = set(f[k])
-            ok &= tags.map(lambda t: bool(t & want))
+            ok &= np.array([not t.isdisjoint(f[k]) for t in m.tags], bool)
+    if f["not_genres"]:
+        ok &= np.array([t.isdisjoint(f["not_genres"]) for t in m.tags], bool)
     if f["mappers"]:
-        names = {x.strip().lower() for x in f["mappers"].split(",") if x.strip()}
-        ok &= m.uploader_name.astype(str).str.lower().isin(names) | m.level_author.astype(str).str.lower().isin(names)
+        ok &= np.array([not p.isdisjoint(words(f["mappers"])) for p in m.people], bool)
+    if f["not_mappers"]:
+        ok &= np.array([p.isdisjoint(words(f["not_mappers"])) for p in m.people], bool)
+    if f["words"]:
+        ok &= ~m.text.str.contains("|".join(rf"(?<!\w){re.escape(w)}(?!\w)" for w in words(f["words"])) or r"$^", case=False)
+    if f["jokes"]:
+        ok &= ~m.joke
     ss, bl = m.scoresaber_ranked, m.beatleader_ranked
     ok &= {"any": ss | True, "ranked": ss | bl, "scoresaber": ss, "beatleader": bl, "unranked": ~(ss | bl)}[f["ranked"]]
-    m = m[ok].copy()
-    votes = m.upvotes + m.downvotes
-    m["quality"] = (m.upvotes + 5) / (votes + 10)
-    m["is_ranked"] = m.scoresaber_ranked | m.beatleader_ranked
-    return m[m.is_ranked | ((m.quality > f["likes"] / 100) & (votes >= f["votes"]))]
+    ok &= {"any": ss | True, "trusted": m.verified | m.curated | ss | bl, "verified": m.verified, "curated": m.curated, "both": m.verified | m.curated}[f["vouched"]]
+    return m[ok & (m.is_ranked | ((m.quality > f["likes"] / 100) & (m.votes >= f["votes"])))].copy()
 
 
-def count(folder, f):
+def pick(folder, f, seed=0, skip=()):
+    """The maps that pass, best rated first, with no more of one song or mapper than asked for."""
     m = matching(folder, f)
-    keys = [song_key(a, b) for a, b in zip(m.song_name, m.song_author)]
-    seen = {}
-    for k in keys:
-        seen[k] = min(seen.get(k, 0) + 1, int(f["per_song"]))
-    return sum(seen.values())
+    m["weight"] = m.quality + 0.05 * m.is_ranked
+    m = m.sample(frac=1, random_state=seed).sort_values("weight", ascending=False, kind="stable")
+    if skip:
+        m = m[~m.key.isin(set(skip))]
+    m = m[m.groupby("key").cumcount() < f["per_song"]]
+    return m[m.groupby("uploader_id").cumcount() < f["per_mapper"]] if f["per_mapper"] else m
 
 
 def train_rows(folder, limit, skip_songs=(), filters=None, seed=0):
     """The best-rated mod-free human maps that pass the filters, ranked ones first in line."""
-    f = check(filters or {})
-    m = matching(folder, f)
-    m["weight"] = m.quality + 0.05 * m.is_ranked
-    m = m.sample(frac=1, random_state=seed).sort_values("weight", ascending=False, kind="stable")
-    out, per_song = [], {}
-    skip = set(skip_songs)
-    for r in m.itertuples():
-        key = song_key(r.song_name, r.song_author)
-        if key in skip or per_song.get(key, 0) >= f["per_song"]:
-            continue
-        per_song[key] = per_song.get(key, 0) + 1
-        out.append(dict(id=r.id, hash=r.hash, song=r.song_name, author=r.song_author, mapper=r.level_author,
-                        uploaded=str(r.uploaded), duration=int(r.duration_s),
-                        ranked=bool(r.is_ranked), split="train", quality=float(r.quality)))
-        if limit and len(out) >= limit:
-            break
-    return out
+    m = pick(folder, check(filters or {}), seed, skip_songs)
+    return [dict(id=r.id, hash=r.hash, song=r.song_name, author=r.song_author, mapper=r.level_author, uploaded=str(r.uploaded), duration=int(r.duration_s),
+                 ranked=bool(r.is_ranked), split="train", quality=float(r.quality)) for r in (m[:limit] if limit else m).itertuples()]
 
 
 def near_stars(rows, stars):
