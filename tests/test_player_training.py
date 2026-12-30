@@ -139,7 +139,7 @@ def test_extra_goes_until_a_model_is_better(monkeypatch):
     now = {}
 
     class Done:
-        def wait(self): return 0
+        def wait(self, timeout=None): return 0
         def poll(self): return 0
 
     def launch(s, given):
@@ -153,7 +153,7 @@ def test_extra_goes_until_a_model_is_better(monkeypatch):
     for goes, want in ((5, ["map", "phrases", "phrases", "phrases"]), (0, ["map", "phrases"])):
         ran.clear()
         verdicts = iter(["same", "same", "better"])
-        auto = dict(state="running", steps=["map", "phrases"], goes=goes, go=0, missed=[], done=[], now="map")
+        auto = server.new_run(["map", "phrases"], dict(goes=goes))
         server.run_steps(auto, {})
         assert ran == want and auto["state"] == "done"
 
@@ -172,19 +172,19 @@ def test_a_failed_replay_step_does_not_stop_the_rest(monkeypatch):
     seen = []
 
     class Broken:
-        def wait(self): return 1
+        def wait(self, timeout=None): return 1
         def poll(self): return 1
 
     class Fine(Broken):
-        def wait(self): return 0
+        def wait(self, timeout=None): return 0
 
     def launch(s, given):
         seen.append(s["id"])
         server.train["proc"] = Broken() if s["id"] == "player" else Fine()
     monkeypatch.setattr(server, "launch", launch)
     monkeypatch.setattr(server, "train", {})
-    auto = dict(state="running", steps=["player", "check"], goes=0, go=0, missed=[], done=[], now="player")
+    auto = server.new_run(["player", "check"])
     server.run_steps(auto, {})
-    assert seen == ["player", "check"] and auto["state"] == "done" and auto["missed"] == ["player"]
+    assert seen == ["player", "check"] and auto["state"] == "done" and auto["missed"] == [0]
 
 

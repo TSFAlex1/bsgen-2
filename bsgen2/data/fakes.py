@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import pace, paths
+from .. import live, pace, paths
 from . import sets
 
 WINDOWS, DRAWS = 3, 4
@@ -112,8 +112,8 @@ def main():
             print(err, flush=True)
         if n % 10 == 0:
             print(f"{n}/{len(todo)} songs, {n / (time.time() - t0) * 60:.1f} a minute", flush=True)
-        if time.time() - t0 > a.minutes * 60:
-            print("time's up")
+        if live.over() or time.time() - t0 > a.minutes * 60:
+            print("Ended early, as you asked" if live.over() else "time's up")
             ex.shutdown(wait=False, cancel_futures=True)
             break
     count.done(n)

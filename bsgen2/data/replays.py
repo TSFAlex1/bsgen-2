@@ -19,7 +19,7 @@ import numpy as np
 from bsgen import bsor
 from bsgen.player import DIM, HZ, OBJECT_DTYPE, F, P
 
-from .. import pace, paths
+from .. import live, pace, paths
 from . import catalog, sets
 
 SCORES = "https://api.beatleader.com/v3/scores/{}/{}/Standard/modifiers/global/page?page=1&count=12"
@@ -204,7 +204,7 @@ def gather(data=paths.DATA, replays=800, log=print, workers=4, after=0.0):
     with ThreadPoolExecutor(workers) as ex, open(asked_file, "a", encoding="utf-8") as done:
         running = {}
         while True:
-            while len(running) < workers and have < replays and (r := next(todo, None)) is not None:
+            while len(running) < workers and have < replays and not live.over() and (r := next(todo, None)) is not None:
                 running[ex.submit(get, r, folder)] = r
             if not running:
                 break

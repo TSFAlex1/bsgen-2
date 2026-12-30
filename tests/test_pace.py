@@ -75,11 +75,20 @@ def test_the_run_adds_up_its_steps(clock, monkeypatch):
         def poll(self): return None
     asked = server.times(dict(map=dict(minutes=10)))
     assert asked["map"] == 10 * 60 + pace.checking("map") and asked["check"] < 10
-    monkeypatch.setattr(server, "train", dict(proc=Going(), step="rhythm", began=clock[0], times=asked, auto=dict(state="running", steps=["rhythm", "map", "critic"], done=[], now="rhythm")))
+    monkeypatch.setattr(server, "train", dict(proc=Going(), step="rhythm", began=clock[0], times=asked, auto=server.new_run(["rhythm", "map", "critic"])))
     pace.tell(300)
     clock[0] += 60
     step, whole = server.left_now()
     assert step == 240 and whole == 240 + asked["map"] + asked["critic"]
+    server.train["auto"].update(skips=[2])
+    assert server.left_now()[1] == 240 + asked["map"]
+    server.train["auto"].update(then="again")
+    assert server.left_now()[1] == 240 + asked["map"] + asked["rhythm"]
+    server.train["auto"]["rules"]["hours"] = 0.1
+    assert server.left_now()[1] == pytest.approx(300, abs=3)  # a minute of the six is over
+    server.train["auto"]["rules"]["hours"] = 0
+    server.train["auto"].update(then="stop")
+    assert server.left_now()[1] == 240
     server.train["auto"]["now"] = "map"  # the next one hasn't said anything yet
     assert server.left_now()[0] == pytest.approx(asked["map"], abs=2)
 

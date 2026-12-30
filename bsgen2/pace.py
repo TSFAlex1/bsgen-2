@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from statistics import median
 
-from . import paths
+from . import live, paths
 
 # seconds for one of each on a laptop RTX 4060, before this computer has done any
 USUAL = dict(maps=0.6, replays=0.6, check_rhythm=8, check_map=20, check_player=6, fakes=8, critic=15)
@@ -63,10 +63,18 @@ def one(key, fast=None):
     return median(seen) if seen else USUAL[key] * (1 if fast or key in DOWNLOADS else SLOWER)
 
 
+phase = "work"  # "check" once the result is being tested, when a step can't be ended early or given more time
+
+
+def checks():
+    global phase
+    phase = "check"
+
+
 def tell(left):
     """Seconds left of the step that is running."""
     if os.environ.get("BSGEN2_TELL"):
-        _write(os.environ["BSGEN2_TELL"], dict(left=round(max(float(left), 0), 1), at=time.time()))
+        _write(os.environ["BSGEN2_TELL"], dict(left=round(max(float(left), 0), 1), at=time.time(), phase=phase))
 
 
 class Count:
@@ -83,7 +91,9 @@ class Count:
         if n > 0:
             # the first few say little, so they only move the guess
             each = (spent + 3 * self.guess) / (n + 3)
-            tell((self.total - done) * each + self.after)
+            left = (self.total - done) * each + self.after
+            tell(left)
+            self.t0 += live.wait(lambda: tell(left))
 
     def done(self, n):
         n -= self.start
@@ -118,6 +128,11 @@ def told(since):
     if x.get("at", 0) < since:
         return None
     return max(x["left"] - (time.time() - x["at"]), 0)
+
+
+def doing(since):
+    x = _read(paths.RUNS / "progress.json")
+    return x.get("phase", "work") if x.get("at", 0) >= since else "work"
 
 
 def maps():

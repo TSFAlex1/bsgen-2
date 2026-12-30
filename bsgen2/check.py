@@ -152,7 +152,7 @@ FAR = dict(rhythm=rhythm_far, map=map_far, player=play_far)
 
 def looks():
     """How often this run checks one model at most. Every look is another chance to be lucky, so each has to clear a higher bar."""
-    return max(int(os.environ.get("BSGEN2_LOOKS") or 1), 1)
+    return max(float(os.environ.get("BSGEN2_LOOKS") or 1), 1.0)
 
 
 def verdict(name, old, new):
@@ -161,7 +161,7 @@ def verdict(name, old, new):
     sure = 100 - 5 / looks()
     change = benchmark.spread(new - old, sure=sure)
     word = "better" if change["high"] < 0 else "worse" if change["low"] > 0 else "same"
-    return dict(verdict=word, songs=len(old), name=name, old=round(float(old.mean()), 4), new=round(float(new.mean()), 4), change=change, sure=round(sure, 1),
+    return dict(verdict=word, songs=len(old), name=name, old=round(float(old.mean()), 4), new=round(float(new.mean()), 4), change=change, sure=round(sure, 2),
                 closer=round(100 * (1 - float(new.mean()) / max(float(old.mean()), 1e-9)), 1))
 
 
@@ -223,6 +223,7 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
 
     from . import models
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    pace.checks()
     out = {}
     if saved:
         kinds = [models.card(saved)["kind"]]
@@ -268,6 +269,7 @@ def after_training(out, kind, data, device, mix=True, say=lambda m: print(m, flu
     if hub.checked(kind):  # this training didn't get past the model that was here before
         return say(f"The {NAMES[kind]} did not improve this time, so nothing changes.")
     if mix:
+        pace.checks()
         count = pace.Count(f"check_{kind}", TUNED_ON * (len(MIXES) + 2) / 2, after=pace.checking(kind), device=device)
         best_mix(kind, data, device, say, lambda n: count.at(n * (len(MIXES) + 2) / 2))
     run((kind,), data=data, device=device, say=say)

@@ -46,6 +46,7 @@ The first start installs everything into a `.venv` folder here and downloads the
   ranked, so they show no pp and aren't looked up. The bot's replays aren't scores to submit.
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
   `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
+  "All models as one file" puts every model you use in a single `.bsmodel` file, and one button uses them all after importing. Models that come with the app are only noted in it.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
 
 ## Ranked rules
@@ -119,6 +120,18 @@ even with the page closed, as long as the app stays open. "Evening" takes about 
 The page shows about how long each step takes and how long is left. The first numbers are guesses for that card; after a run they come from your
 computer's own speed. The Studio does the same for maps.
 
+### While it trains
+
+You can change your mind at any time, without starting over:
+
+- **After this step**: go on, train this model once more, or stop.
+- **This step**: pause and resume, add 15 minutes or an hour, finish early (what it learned so far is still tested), or skip it. Later steps can be left out and put back.
+- **Rules**: how many extra goes a model gets, whether the rest of its training is left out once it wins, when to end a step that no longer gets better on
+  unseen maps, the most time for all of it, and what happens when a step fails. Set them before you start or change them on the way.
+
+A pause holds as long as the app stays open. It frees the graphics card's processor, but not its memory. If you close the app, the step ends; the rhythm and map models can go
+on from their last save with "Carry on" in the list of steps.
+
 ### Getting past bsgen 1.5.3
 
 "Train everything" is set up to end with something better than the original, or to say that it didn't:
@@ -129,7 +142,10 @@ computer's own speed. The Studio does the same for maps.
   mixture at 35% was level with the original there (2% closer, [-6, 11]).
 - **The test.** That one and the original then write other new songs, which it was neither trained nor picked on. Only a clear win counts.
 - **Extra goes.** If the map or rhythm model isn't clearly better by then, it is trained again, from the best so far when that is ahead, up to twice.
-  You choose how often on the Train page. Because more tests are more chances to be lucky, each has to clear a higher bar.
+  The rules on the Train page say how often. Because more tests are more chances to be lucky, each has to clear a higher bar.
+
+- **Recommended tries.** When training is over and a model is worse than the original or not clearly better, the page says how close it came and how many more tries are worth it,
+  with a button to start them. When more maps or a longer plan would help more, it says that instead. It is a rule of thumb: each try is taken to bring about 0.6 of the one before.
 
 The page shows the result as a percentage. This raises the odds, but nobody can promise the result for your maps and card: until a model wins,
 the app keeps using the original.

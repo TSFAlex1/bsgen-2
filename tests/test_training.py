@@ -115,6 +115,34 @@ def test_a_model_that_won_is_saved_before_new_training(small, monkeypatch):
     assert models.keep("critic") and models.keep("critic") is None  # one copy is enough
 
 
+def test_all_models_travel_in_one_file(small):
+    m = {x["kind"]: x["now"] for x in web.get("/api/models").json()["models"]}
+    assert m == dict(map="base", rhythm="base", player="base", critic="trained")
+    assert web.get("/api/models/export", params=dict(map="base", critic="shipped")).status_code == 400  # nothing of one's own
+    f = web.get("/api/models/export", params=dict(map="base", rhythm="leave", player="base", critic="trained", name="Set: one"))
+    assert f.status_code == 200 and f.headers["content-disposition"].endswith(".bsmodel")
+    got = web.post("/api/models/import", files=dict(file=("x.bsmodel", f.content))).json()["added_set"]
+    assert got["name"] == "Set: one" and set(got["use"]) == {"map", "player", "critic"} and got["use"]["map"] == "base"
+    web.post("/api/models", json=got["use"])
+    assert hub.critic_model() == models.weights(got["use"]["critic"][6:])
+    old, back = torch.load(small)["model"], models.read(hub.critic_model())[1]
+    assert all(torch.equal(old[k], back[k]) for k in old)
+    # with one of the models broken, none is added
+    z, bad = zipfile.ZipFile(io.BytesIO(f.content)), io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as out:
+        for n in z.namelist():
+            out.writestr(n, z.read(n))
+            if n.startswith("critic/"):
+                out.writestr(n.replace("critic/", "rhythm/"), z.read(n))
+        about = json.loads(z.read("set.json"))
+    with zipfile.ZipFile(io.BytesIO(bad.getvalue())) as z, zipfile.ZipFile(bad2 := io.BytesIO(), "w") as out:
+        for n in z.namelist():
+            out.writestr(n, json.dumps(dict(about, models=dict(critic="here", rhythm="here"))) if n == "set.json" else z.read(n))
+    n = len(models.saved())
+    assert web.post("/api/models/import", files=dict(file=("x.bsmodel", bad2.getvalue()))).status_code == 400 and len(models.saved()) == n
+    web.post("/api/models", json=dict(critic="auto", map="auto", player="auto"))
+
+
 def level(rows):
     n = np.zeros(len(rows), playtest.NOTES)
     for i, r in enumerate(rows):

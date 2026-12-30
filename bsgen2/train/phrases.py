@@ -25,7 +25,7 @@ from bsgen import data as D
 from bsgen import hub, sample, tokens
 from bsgen.tokens import CONTEXT, TICKS
 
-from .. import check, pace, paths
+from .. import check, live, pace, paths
 from ..data import phrases, sets, windows
 from ..data.fakes import human_events
 from . import common
@@ -118,26 +118,27 @@ def draft(rows, folder, ckpt, dev, minutes, seed, log, windows_each=4):
     ex = check.pool(dev)
     todo = [ex.submit(phrases._work, (r, folder / f"{r['id']}_{r['name']}.npz", dict(map_ckpt=str(ckpt), dev=dev, seed=seed, windows=windows_each))) for r in rows]
     for k, f in enumerate(as_completed(todo)):
+        t0 += log.pause()
         n, err = f.result()
         got += n
         if err:
             print(err, flush=True)
         if k % 10 == 9:
             log(event="draft", phrases=got, songs=k + 1, part=round(min((time.time() - t0) / 60 / minutes, 1), 3))
-        if time.time() - t0 > minutes * 60:
+        if live.over() or time.time() - t0 > minutes * 60:
             break
     ex.shutdown(wait=True, cancel_futures=True)
     return got
 
 
-def train(start, ds, held, a, minutes, out, dev, log, turn):
+def train(start, ds, held, a, minutes, out, dev, log, turn, share=1):
     """One round of training; returns the path of the new model."""
     keep = {k: v for k, v in sample.read_checkpoint(start).items() if k != "model"}
     model = sample.load_model(start, "cpu").float().to(dev)
     ref = sample.load_model(start, "cpu").float().to(dev).eval().requires_grad_(False)
     model.step_dec = ref.step_dec = None
     avg, opt, fit = common.Average(model, 0.99), common.optimizer(model, a.lr), common.Fit(log)
-    t0, seen, step, k, run, done = time.time(), time.time(), 0, 0, [], False
+    clock, seen, step, k, run, done = live.Clock(minutes, share=share), time.time(), 0, 0, [], False
     while not done:
         for b in torch.utils.data.DataLoader(ds, a.batch, shuffle=True, drop_last=len(ds) >= a.batch, collate_fn=collate, num_workers=a.workers, pin_memory=dev.startswith("cuda")):
             model.eval()  # no dropout, so that both models are compared like for like
@@ -145,7 +146,8 @@ def train(start, ds, held, a, minutes, out, dev, log, turn):
             k += 1
             if k % a.accum:
                 continue
-            part = min(max((time.time() - t0) / 60 / minutes, k / a.accum / a.steps if a.steps else 0), 1.0)
+            clock.t0 += log.pause()
+            part = min(max(clock.part(), k / a.accum / a.steps if a.steps else 0), 1.0)
             for g in opt.param_groups:
                 g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -195,27 +197,38 @@ def main():
     mappers, edges = with_edges.mappers, with_edges.amount_edges
     del with_edges
     log(event="start", device=dev, train=len(rows), start=str(best), rounds=a.rounds)
-    t0, kept, misses = time.time(), 0, 0
+    clock, kept, misses, begun = live.Clock(a.minutes), 0, 0, int(time.time())
+
+    def tell():
+        pace.tell(clock.left() * 60 + pace.checking("map", pace.CHECKED))
 
     def note(**what):
         log(**what)
-        pace.tell(a.minutes * 60 - (time.time() - t0) + pace.checking("map", pace.CHECKED))
+        tell()
+
+    def pause():
+        lost = live.wait(tell)
+        clock.t0 += lost
+        return lost
+    note.pause = pause
     for turn in range(1, a.rounds + 1):
-        left = a.minutes - (time.time() - t0) / 60
+        left = clock.left()
         each = left / (a.rounds - turn + 1)
-        if left < 3:
+        if left < 3 or live.over():
             break
-        rng = np.random.default_rng([turn, int(t0)])  # other songs when it is run again
+        rng = np.random.default_rng([turn, begun])  # other songs when it is run again
         shutil.rmtree(folder, ignore_errors=True)
         some = [rows[i] for i in rng.permutation(len(rows))]
         few = phrases_held(held)
         got = draft(few, folder / "val", best, dev, each * 0.05, turn, note, 2)
         got += draft(some, folder / "train", best, dev, each * 0.4, turn, note)
+        if live.over():  # nothing was learned in this round yet
+            break
         ds, ev = Pairs(rows, folder / "train", mappers, edges), Pairs(held, folder / "val", mappers, edges, train=False)
         note(event="round", round=turn, phrases=len(ds), held=len(ev))
         if len(ds) < a.batch or not len(ev):
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
-        new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn)
+        new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn, a.rounds - turn + 1)
         free(dev)
         name, far = check.map_far(check.songs_for(a.data, a.songs, split=check.CHOOSING), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True))
         old, now = far["earlier"], far["new"]

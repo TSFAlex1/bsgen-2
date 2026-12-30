@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, sample
 
-from .. import check, pace, paths
+from .. import check, live, pace, paths
 from ..data import sets, windows
 from . import common
 
@@ -82,9 +82,9 @@ def main():
         best = base
     w = np.array([1.5 if r["ranked"] else 1.0 for r in rows])[[i for i, *_ in ds.items]]
     pack = lambda: dict(keep, model={k: v.float().cpu() for k, v in avg.model.state_dict().items() if not k.startswith("step_dec")})
-    t0 = seen = time.time()
-    tell = lambda part: pace.tell((1 - part) * a.minutes * 60 + pace.checking("map"))
-    tell(min(spent / a.minutes, 1))
+    seen, clock, misses = time.time(), live.Clock(a.minutes, spent), 0
+    tell = lambda: pace.tell(clock.left() * 60 + pace.checking("map"))
+    tell()
     fit = common.Fit(log)
     run, k, done = [], 0, False
     while not done:
@@ -96,7 +96,7 @@ def main():
             k += 1
             if k % a.accum:
                 continue
-            part = min((spent + (time.time() - t0) / 60) / a.minutes, 1.0)
+            part = clock.part(tell)
             for g in opt.param_groups:
                 g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -104,18 +104,20 @@ def main():
             avg.update(model)
             step += 1
             if step % 20 == 0:
-                tell(part)
+                tell()
                 log(event="train", step=step, loss=float(np.mean(run[-100:])), lr=opt.param_groups[0]["lr"], part=float(part))
             done = part >= 1
             if done or time.time() - seen > a.eval_every * 60:
                 v = evaluate(avg.model, ev, dev)
                 log(event="eval", step=step, held=v, before=base)
+                misses = 0 if v < best else misses + 1
                 if v < best:
                     best = v
                     common.save(log.folder / "best.pt", **pack(), step=step, held=v)
                 common.save(last, **pack(), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best, before=base,
-                            spent=spent + (time.time() - t0) / 60)
+                            spent=clock.spent())
                 seen = time.time()
+                done = done or live.enough(misses)
             if done:
                 break
     log(event="done", step=step, best=best, before=base)

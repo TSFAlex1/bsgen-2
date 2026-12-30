@@ -16,7 +16,7 @@ import torch
 from bsgen import botplay, hub
 from bsgen.player import MotionData
 
-from .. import check, pace, paths
+from .. import check, live, pace, paths
 from ..data import replays
 from . import common
 
@@ -63,6 +63,8 @@ def main():
         replays.gather(a.data, a.replays, log=lambda m: print(m, flush=True), after=after)
     except replays.Unreachable as e:
         raise SystemExit(str(e))
+    if live.over():
+        return print("Ended before the training began, so nothing changes. The replays are kept.", flush=True)
     log = common.Log(a.out)
     packed = log.folder / "motion"
     try:
@@ -83,16 +85,16 @@ def fit_model(a, dev, log, packed, train, held):
     log(event="start", device=dev, train=train, held=held, params=sum(p.numel() for p in model.parameters()))
     base = best = evaluate(avg.model, ev, dev)
     log(event="eval", step=0, held=base, note="before training")
-    t0, seen, step, k, run, made = time.time(), time.time(), 0, 0, [], False
-    tell = lambda part: pace.tell((1 - part) * a.minutes * 60 + pace.checking("player"))
-    tell(0)
+    seen, clock, misses, step, k, run, made = time.time(), live.Clock(a.minutes), 0, 0, 0, [], False
+    tell = lambda: pace.tell(clock.left() * 60 + pace.checking("player"))
+    tell()
     for b in torch.utils.data.DataLoader(ds, a.batch, num_workers=a.workers, pin_memory=dev.startswith("cuda")):
         model.train()
         run.append(fit.step(lambda part: loss_of(model, part, dev), b, a.accum))
         k += 1
         if k % a.accum:
             continue
-        part = min((time.time() - t0) / 60 / a.minutes, 1.0)
+        part = clock.part(tell)
         for g in opt.param_groups:
             g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -100,16 +102,17 @@ def fit_model(a, dev, log, packed, train, held):
         avg.update(model)
         step += 1
         if step % 20 == 0:
-            tell(part)
+            tell()
             log(event="train", step=step, loss=float(np.mean(run[-100:])), lr=opt.param_groups[0]["lr"], part=float(part))
         if part >= 1 or time.time() - seen > a.eval_every * 60:
             v = evaluate(avg.model, ev, dev)
             log(event="eval", step=step, held=v, before=base)
+            misses = 0 if v < best else misses + 1
             if v < best:
                 best, made = v, True
                 common.save(log.folder / "best.pt", **pack(), step=step, held=v)
             seen = time.time()
-        if part >= 1:
+        if part >= 1 or live.enough(misses):
             break
     if not made and not (log.folder / "best.pt").exists():  # so that a finished run always counts as done
         common.save(log.folder / "best.pt", **pack(), step=step, held=v)

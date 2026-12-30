@@ -658,6 +658,7 @@ def models():
                 facts = json.loads(p.read_text(encoding="utf-8"))
                 facts = facts.get("facts", {}) if mine else facts
         out.append(dict(kind=kind, name=name, does=does, options=opts, choice=hub.choice(kind), using=kept.card(now.parent.name)["name"] if mine else str(now.name) if now else "base",
+                        now=hub.choice(kind) if mine else "base" if now is None else "trained" if "runs" in now.parts else "shipped",
                         source="saved" if mine else "base" if not now else "trained" if "runs" in now.parts else "shipped",
                         trained=hub.trained(kind).exists(), checks=kind in hub.CHECKED, facts=facts))
     card = paths.WEIGHTS / "benchmark.json"
@@ -687,6 +688,15 @@ async def save_model(request: Request):
     return models()
 
 
+@app.get("/api/models/export")
+def export_models(request: Request):
+    """Every kind of model in one file. The query says which version of each: map=trained&rhythm=saved:…, or "leave" for none."""
+    want = {k: v for k, v in request.query_params.items() if k in kept.KINDS}
+    if train_running() and "trained" in want.values():
+        raise HTTPException(409, "Training is running. Export once it has finished or been stopped, or pick saved models.")
+    return download(lambda f: kept.export_set(want, request.query_params.get("name"), f))
+
+
 @app.post("/api/models/import")
 def import_model(file: UploadFile = File(...)):
     """A .bsmodel file from another computer."""
@@ -700,6 +710,8 @@ def import_model(file: UploadFile = File(...)):
                 if size > kept.BIGGEST:
                     raise HTTPException(413, "This file is too big to be a model for this app.")
                 f.write(part)
+        if (got := kept.bring_in_set(p)) is not None:
+            return dict(models(), added_set=got)
         i = kept.bring_in(p, file.filename)
     return dict(models(), added=i)
 
@@ -726,12 +738,17 @@ def remove_model(i: str):
 
 @app.get("/api/models/saved/{i}/export")
 def export_model(i: str):
-    from starlette.background import BackgroundTask
     kept.where(i)
+    return download(lambda f: kept.export(i, f))
+
+
+def download(write):
+    from starlette.background import BackgroundTask
+    paths.HOME.mkdir(parents=True, exist_ok=True)
     f = tempfile.NamedTemporaryFile(dir=paths.HOME, suffix=".tmp", delete=False)
     f.close()
     try:
-        name = kept.export(i, f.name)
+        name = write(f.name)
     except BaseException:
         os.unlink(f.name)
         raise
@@ -741,21 +758,21 @@ def export_model(i: str):
 # training
 
 STEPS = [
-    dict(id="data", name="Get human maps", module="bsgen2.data.prepare", note="Downloads the best-rated maps that pass the filters.",
+    dict(id="data", ends=True, name="Get human maps", module="bsgen2.data.prepare", note="Downloads the best-rated maps that pass the filters.",
          options=[dict(key="maps", label="Maps", default=1500, min=20, max=20000)], filters=catalog.FILTERS),
-    dict(id="rhythm", name="Train the rhythm model", module="bsgen2.train.rhythm", note="Learns when notes come. Checked against the original at the end.",
+    dict(id="rhythm", ends=True, name="Train the rhythm model", module="bsgen2.train.rhythm", note="Learns when notes come. Checked against the original at the end.",
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
-    dict(id="map", name="Train the map model", module="bsgen2.train.map", note="Learns where notes go. The biggest model, so give it an evening or a night.",
+    dict(id="map", ends=True, name="Train the map model", module="bsgen2.train.map", note="Learns where notes go. The biggest model, so give it an evening or a night.",
          options=[dict(key="minutes", label="Minutes", default=240, min=5, max=7200), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
-    dict(id="phrases", name="Train on whole phrases", module="bsgen2.train.phrases", note="Learns to prefer what people did over its own version. A round is only kept if it helped.",
+    dict(id="phrases", ends=True, name="Train on whole phrases", module="bsgen2.train.phrases", note="Learns to prefer what people did over its own version. A round is only kept if it helped.",
          options=[dict(key="minutes", label="Minutes", default=240, min=20, max=7200), dict(key="rounds", label="Rounds", default=3, min=1, max=20), dict(key="batch", label="Batch", default=4, min=1, max=16)]),
-    dict(id="player", name="Train the replay model", module="bsgen2.train.player", note="Learns to play maps from replays of real people on BeatLeader, which it downloads first. “Train everything” does this once.", once=True, optional=True,
+    dict(id="player", ends=True, name="Train the replay model", module="bsgen2.train.player", note="Learns to play maps from replays of real people on BeatLeader, which it downloads first. “Train everything” does this once.", once=True, optional=True,
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="replays", label="Replays", default=800, min=40, max=10000), dict(key="batch", label="Batch", default=32, min=1, max=128)]),
     dict(id="check", name="Check the trained models", module="bsgen2.check", note="Only needed if you stopped a training step early.",
          options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
-    dict(id="fakes", name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs.",
+    dict(id="fakes", ends=True, name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
-    dict(id="critic", name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from human maps. Only used with Critic strength above 0.",
+    dict(id="critic", ends=True, name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from human maps. Only used with Critic strength above 0.",
          options=[dict(key="epochs", label="Rounds", default=30, min=2, max=200)]),
 ]
 
@@ -782,7 +799,50 @@ def train_running():
     return step_running() or auto_running()
 
 
-MOST_GOES = 5
+MOST_GOES = 10
+MOST_HOURS = 240
+RESULT = dict(rhythm="rhythm", map="map", phrases="map", player="player")  # which model a step trains and tests
+
+
+def rules_of(given, old=None):
+    """What to do as training goes: extra goes for a model that isn't clearly better, whether to move on once one is, how many tests without
+    a gain end a step, after how many hours to wrap up, and what a failed step does. Everything can be changed while it runs."""
+    out = dict(old or dict(goes=0, enough=False, patience=0, hours=0, failed="stop"))
+    for k, v in (given or {}).items():
+        if k == "failed" and v in ("stop", "retry", "skip"):
+            out[k] = v
+        elif k == "enough":
+            out[k] = bool(v)
+        elif k in ("goes", "patience", "hours"):
+            try:
+                v = float(v or 0)
+                v = min(max(v, 0), dict(goes=MOST_GOES, patience=50, hours=MOST_HOURS)[k]) if v == v else out[k]
+                out[k] = v if k == "hours" else int(v)
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return out
+
+
+def ask(auto):
+    """Tells the running step what is wanted of it (see live.py)."""
+    p = paths.RUNS / "ask.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with asking:
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(pause=auto["paused"], finish=bool(auto["ending"]), more=auto["more"], patience=auto["rules"]["patience"])))
+        for turn in range(20):
+            try:
+                return tmp.replace(p)
+            except PermissionError:  # Windows, while the step reads it
+                time.sleep(0.05)
+        raise HTTPException(503, "The step that is running couldn't be told. Try again.")
+
+
+asking = threading.Lock()
+
+
+def late(auto):
+    return bool(auto["rules"]["hours"]) and time.time() - auto["began"] > auto["rules"]["hours"] * 3600
 
 
 def finished(s):
@@ -810,6 +870,11 @@ def times(options, skip=(), fits=None, all_steps=True):
     return out
 
 
+def again_with(kind):
+    """The step that trains a model further: whole phrases for the map model, once it has been through that."""
+    return "phrases" if kind == "map" and (paths.RUNS / "phrases" / "log.jsonl").exists() else kind
+
+
 def left_now():
     """(seconds left of the running step, of the whole run), as far as it can be told."""
     if not (step_running() or auto_running()):
@@ -824,18 +889,31 @@ def left_now():
     auto = train.get("auto")
     if not auto_running():
         return step, None
-    later = auto["steps"][len(auto["done"]) + 1:]
-    return step, step + sum(asked.get(x, 0) for x in later)
+    if auto["ending"] and pace.doing(began) == "work":  # only the test is left
+        s = next((s for s in STEPS if s["id"] == i), None)
+        timed = s and any(o["key"] == "minutes" for o in s["options"])
+        step = min(step, max(asked.get(i, 0) - 60 * option(s, train.get("given") or {}, "minutes"), 20) if timed else 20)
+    at = len(auto["done"])
+    later = [x for k, x in enumerate(auto["steps"]) if k > at and k not in auto["skips"]] if auto["then"] != "stop" else []
+    if auto["then"] == "again":
+        later.append(i)
+    whole = step + sum(asked.get(x, 0) for x in later)
+    if auto["rules"]["hours"]:  # nothing new starts after that, and the running step ends
+        whole = min(whole, max(auto["began"] + 3600 * auto["rules"]["hours"] - time.time(), step if auto["ending"] else 0))
+    return step, whole
 
 
-def results():
-    """How the models trained here did against the original."""
+def results(maps=0):
+    """How the models trained here did against the original, and how many more tries are worth it for those that didn't win."""
     from bsgen import hub
+
+    from . import advice
     out = {}
+    gone = (train.get("auto") or {}).get("go", 0)
     for k in hub.CHECKED:
         if hub.trained(k).exists():
             got = hub.checked(k) or {}
-            out[k] = dict(name=ABOUT[k][0], used=hub.pick(k) == hub.trained(k), **{x: got[x] for x in ("verdict", "closer", "songs") if x in got})
+            out[k] = dict(name=ABOUT[k][0], used=hub.pick(k) == hub.trained(k), retry=advice.retries(got, gone, maps), step=again_with(k), **{x: got[x] for x in ("verdict", "closer", "songs") if x in got})
     return out
 
 
@@ -862,8 +940,8 @@ def train_state():
         tail = Path(train["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
     step_left, whole_left = left_now()
     return dict(steps=STEPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
-                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, once=[s["id"] for s in STEPS if finished(s)], results=results(), map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
-                code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"))
+                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, once=[s["id"] for s in STEPS if finished(s)], results=results(len(rows)), map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
+                code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"), phase=pace.doing(train["began"]) if step_running() else None)
 
 
 def fitting(f):
@@ -931,8 +1009,8 @@ def launch(s, given):
     log = paths.RUNS / f"{s['id']}.out"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as f:
-        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_LOOKS=str(given.get("looks") or 1)))
-    train.update(proc=proc, step=s["id"], log=str(log), began=time.time())
+        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_ASK=str(paths.RUNS / "ask.json"), BSGEN2_LOOKS=str(given.get("looks") or 1)))
+    train.update(proc=proc, step=s["id"], given=given, log=str(log), began=time.time())
     return " ".join(["python", *cmd[2:]])
 
 
@@ -964,13 +1042,32 @@ def behind(steps):
     return [s for s, kind in (("rhythm", "rhythm"), ("phrases" if "phrases" in steps else "map", "map")) if s in steps and short(kind)]
 
 
+def bar(auto, at):
+    """How sure this step's test has to be, as one of so many looks. All tests of a model in one run share the same 5% chance of being fooled,
+    however often the plan changes on the way, and a little always stays for goes that are added later."""
+    kind, rules = RESULT[auto["steps"][at]], auto["rules"]
+    left = sum(k >= at and k not in auto["skips"] and RESULT.get(x) == kind for k, x in enumerate(auto["steps"]))
+    left += max(rules["goes"] - auto["go"], 0) if kind != "player" else 0
+    share = (1 - auto["spent"].get(kind, 0)) / (left + 0.25)
+    auto["spent"][kind] = auto["spent"].get(kind, 0) + share
+    return round(1 / share, 3)
+
+
 def run_steps(auto, options):
-    """One step after the other. It lives in the app, not the page, so the page can be closed."""
+    """One step after the other. It lives in the app, not the page, so the page can be closed. `auto` can change on the way (see train_live)."""
+    from bsgen import hub
+    rules, tried = auto["rules"], set()
     stay_awake(True)
     try:
         while auto["state"] == "running":
-            if len(auto["done"]) == len(auto["steps"]):
-                more = behind(auto["steps"]) if auto["go"] < auto["goes"] else []
+            at = len(auto["done"])
+            if at and auto["then"] == "stop" or late(auto):
+                auto["state"] = "done"
+                if at < len(auto["steps"]):
+                    auto["ended_by"] = "you" if auto["then"] == "stop" and at else "time"
+                break
+            if at == len(auto["steps"]):
+                more = behind(auto["steps"]) if auto["go"] < rules["goes"] else []
                 if not more:
                     auto["state"] = "done"
                     break
@@ -978,27 +1075,73 @@ def run_steps(auto, options):
                 auto["steps"] += more
                 for i in more:
                     options[i] = {k: v for k, v in options[i].items() if k != "resume"}
-            i = auto["now"] = auto["steps"][len(auto["done"])]
+            i = auto["steps"][at]
+            if rules["enough"] and RESULT.get(i) in auto["won"] and at not in auto["skips"]:
+                auto["skips"].append(at)
+            if at in auto["skips"]:
+                auto["done"].append(i)
+                continue
+            auto["now"] = i
+            if auto["paused"]:
+                time.sleep(0.3)
+                continue
             s = next(s for s in STEPS if s["id"] == i)
             with stepping:
                 if auto["state"] != "running":
                     break
-                launch(s, options.setdefault(i, {}))
-            code = train["proc"].wait()
+                auto.update(ending=None, more=0, jump=False)
+                ask(auto)
+                given = options.setdefault(i, {})
+                if i in RESULT:
+                    given["looks"] = bar(auto, at)
+                launch(s, given)
+            while True:
+                try:
+                    code = train["proc"].wait(1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if late(auto) and not auto["ending"]:
+                        auto["ending"] = "time"
+                        ask(auto)
             if auto["state"] != "running":
                 break
-            if code and not s.get("optional") and not auto["go"]:
-                auto.update(state="failed", error=i)
-                break
-            if code:  # the rest doesn't need it
-                auto["missed"].append(i)
-            auto["done"].append(i)
+            with stepping:
+                if auto["jump"]:
+                    auto["skips"].append(at)
+                    auto["then"] = "on" if auto["then"] == "again" else auto["then"]
+                elif code:
+                    if rules["failed"] == "retry" and at not in tried:
+                        tried.add(at)
+                        continue
+                    if rules["failed"] != "skip" and not s.get("optional") and not auto["go"]:
+                        auto.update(state="failed", error=i)
+                        break
+                    auto["missed"].append(at)
+                elif i in RESULT and (hub.checked(RESULT[i]) or {}).get("verdict") == "better" and RESULT[i] not in auto["won"]:
+                    auto["won"].append(RESULT[i])
+                if auto["then"] == "again":
+                    auto["steps"].insert(at + 1, i)
+                    auto["skips"] = [k + (k > at) for k in auto["skips"]]
+                    options[i] = {k: v for k, v in options[i].items() if k != "resume"}
+                    auto["then"] = "on"
+                auto["done"].append(i)
     except Exception as e:
         auto.update(state="failed", error=auto.get("now"), why=explain(e))
     finally:
-        auto.update(now=None, ended=time.time())
+        auto.update(now=None, ended=time.time(), paused=False)
         queue.forget_models()
         stay_awake(False)
+
+
+def new_run(steps, rules=None, alone=False):
+    return dict(state="running", steps=steps, alone=alone, rules=rules_of(rules), then="on", paused=False, ending=None, more=0, jump=False, skips=[], won=[], spent={},
+                go=0, missed=[], done=[], now=steps[0], began=time.time())
+
+
+def set_going(steps, options, rules, alone=False, spent=()):
+    auto = train["auto"] = new_run(steps, rules, alone)
+    auto["spent"].update(spent)
+    threading.Thread(target=run_steps, args=(auto, options), daemon=True, name="training").start()
 
 
 stepping = threading.Lock()
@@ -1017,12 +1160,73 @@ async def train_all(request: Request):
     remember_filters((options.get("data") or {}).get("filters"))
     train["times"] = times(options, fits=await fits_of(options.get("data")))
     options["check"] = dict(options.get("check") or {}, missing=True)  # training checks its own result
-    goes = min(max(int(r.get("goes") or 0), 0), MOST_GOES)
-    for i in ("rhythm", "map", "phrases"):  # the map model is checked twice in a run, and once more with every extra go
-        options[i] = dict(options.get(i) or {}, looks=2 + goes)
-    auto = train["auto"] = dict(state="running", steps=steps, goes=goes, go=0, missed=[], done=[], now=steps[0], began=time.time())
-    threading.Thread(target=run_steps, args=(auto, options), daemon=True, name="training").start()
+    set_going(steps, options, rules_of(r.get("rules")))
     return dict(ok=True)
+
+
+@app.post("/api/train-more")
+async def train_more(request: Request):
+    """More tries for models that aren't clearly better than the original yet: {tries: {kind: how many}}. A model that wins on the way gets no more."""
+    r = await request.json()
+    may_train()
+    from bsgen import hub
+    want = {k: n for k, n in (r.get("tries") or {}).items() if k in hub.CHECKED and isinstance(n, int) and 0 < n <= MOST_GOES}
+    if not want:
+        raise HTTPException(400, "Pick a model and how many tries.")
+    from .data.prepare import index
+    if not index():
+        raise HTTPException(400, "The maps to learn from aren't here any more. Get them first, with the first step.")
+    options = {k: {a: b for a, b in v.items() if a != "resume"} for k, v in (r.get("options") or {}).items() if isinstance(v, dict)}
+    remember_filters((options.get("data") or {}).get("filters"))
+    train["times"] = times(options, all_steps=False)
+    set_going([again_with(k) for k, n in want.items() for _ in range(n)], options, dict(rules_of(r.get("rules")), goes=0, enough=True),
+              spent={k: 0.5 for k in want})  # these come on top of a run that didn't win, so luck counts for less
+    return dict(ok=True)
+
+
+@app.post("/api/train-live")
+async def train_live(request: Request):
+    """Changes the run while it goes on. `at` is the place of the step the page showed, so that nothing meant for one step hits the next."""
+    from starlette.concurrency import run_in_threadpool
+    await run_in_threadpool(change_run, await request.json())
+    return dict(ok=True)
+
+
+def change_run(r):
+    auto = train.get("auto")
+    if not auto_running():
+        raise HTTPException(409, "Nothing is training any more.")
+    with stepping:
+        at, step = len(auto["done"]), auto["now"]
+        own = [k for k in ("then", "finish", "more", "next") if r.get(k)]
+        if own and r.get("at") != at:
+            raise HTTPException(409, "That step has just ended. Look again at what is running now.")
+        can = next((s for s in STEPS if s["id"] == step), {})
+        timed = any(o["key"] == "minutes" for o in can.get("options", ()))
+        if (r.get("finish") or r.get("more")) and step_running() and pace.doing(train["began"]) == "check":
+            raise HTTPException(400, "The training of this step is over. Its result is being tested now.")
+        if r.get("then") and (r["then"] not in ("on", "again", "stop") or r["then"] == "again" and not timed):
+            raise HTTPException(400, "Only a step that trains a model for some minutes can be done once more.")
+        if r.get("finish") and (not can.get("ends") or not step_running()):
+            raise HTTPException(400, "This step can't be ended early. You can skip or stop it.")
+        if r.get("more") and (not timed or not step_running()):
+            raise HTTPException(400, "This step doesn't go by time.")
+        if isinstance(r.get("rules"), dict):
+            auto["rules"].update(rules_of(r["rules"], auto["rules"]))
+        if r.get("then"):
+            auto["then"] = r["then"]
+        if "pause" in r:
+            auto["paused"] = bool(r["pause"])
+        if r.get("finish"):
+            auto["ending"] = "you"
+        if r.get("more"):
+            auto["more"] = min(auto["more"] + (min(max(r["more"], 1), 1440) if isinstance(r["more"], int) else 0), 7200)
+        if isinstance(r.get("leave"), int) and at < r["leave"] < len(auto["steps"]):
+            auto["skips"] = [k for k in auto["skips"] if k != r["leave"]] + ([r["leave"]] if r.get("out", True) else [])
+        ask(auto)
+        if r.get("next"):
+            auto["jump"] = True
+            end_step()
 
 
 @app.post("/api/train/{step}")
@@ -1032,10 +1236,21 @@ async def train_start(step: str, request: Request):
         raise HTTPException(404)
     may_train()
     given = await request.json()
-    train["auto"] = None
+    if given.get("saved"):
+        kept.where(given["saved"])
     remember_filters(given.get("filters"))
     train["times"] = times({step: given}, fits=await fits_of(given) if step == "data" else None, all_steps=False)
-    return dict(ok=True, command=launch(s, given))
+    set_going([step], {step: given}, rules_of(given.pop("rules", None)), alone=True)
+    return dict(ok=True)
+
+
+def end_step():
+    if step_running():
+        train["proc"].terminate()
+        try:
+            train["proc"].wait(10)
+        except subprocess.TimeoutExpired:
+            train["proc"].kill()
 
 
 @app.post("/api/train-stop")
@@ -1043,12 +1258,7 @@ def train_stop():
     if auto_running():
         train["auto"].update(state="stopped")
     with stepping:
-        if step_running():
-            train["proc"].terminate()
-            try:
-                train["proc"].wait(10)
-            except subprocess.TimeoutExpired:
-                train["proc"].kill()
+        end_step()
     return dict(ok=True)
 
 

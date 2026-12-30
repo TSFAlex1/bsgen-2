@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import pace, paths
+from .. import live, pace, paths
 from . import catalog
 
 CDN = ("https://r2cdn.beatsaver.com/{}.zip", "https://cdn.beatsaver.com/{}.zip")
@@ -253,15 +253,19 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
         from bsgen import hub
         hub.labeler_model()  # once here, not by every worker at the same time
     workers = workers or max(1, min(os.cpu_count() or 4, 8))
-    t0, n, bad, running = time.time(), 0, 0, {}
+    t0, n, bad, running, turn = time.time(), 0, 0, {}, True
     # `have` counts the test maps as well, since they take as long
     have, count = 0, pace.Count("maps", len(tests) + min(maps, len(pool)) - min(kept, maps))
     with ProcessPoolExecutor(workers) as ex, open(folder / "index.jsonl", "a", encoding="utf-8") as f, open(bad_path, "a", encoding="utf-8") as g:
         while True:
-            while len(running) < workers * 2:
-                r = tests.pop() if tests else None
-                if r is None and kept + sum(x == "train" for x in running.values()) < maps:
+            while len(running) < workers * 2 and not live.over():
+                # by turns, so that there is something of both when it is ended early
+                r = None
+                if kept + sum(x == "train" for x in running.values()) < maps and (turn or not tests):
                     r = next(more, None)
+                if r is None and tests:
+                    r = tests.pop()
+                turn = not turn
                 if r is None:
                     break
                 running[ex.submit(_work, (r, songs, stars if r["split"] == "train" else None))] = r["split"]
@@ -284,7 +288,7 @@ def prepare(maps, folder=paths.DATA, workers=None, test=200, log=print, filters=
                 if n % 10 == 0:
                     log(f"{kept} of {maps} maps, {bad} skipped, {n / (time.time() - t0) * 60:.0f} a minute")
     count.done(have)
-    log(f"done: {kept} maps to train on" + (f", which is every one that passes the filters. Loosen them to get {maps}." if kept < maps else ""))
+    log(f"done: {kept} maps to train on" + ("" if kept >= maps else ". Ended early, as you asked" if live.over() else f", which is every one that passes the filters. Loosen them to get {maps}."))
     chosen(folder, log)
     return index(folder)
 

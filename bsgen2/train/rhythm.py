@@ -13,7 +13,7 @@ import torch.nn.functional as F
 
 from bsgen import hub, rhythm
 
-from .. import check, pace, paths
+from .. import check, live, pace, paths
 from ..data import sets
 from . import common
 
@@ -93,15 +93,14 @@ def main():
     log(event="start", device=dev, train=len(rows), held=len(held), steps=total if not a.minutes else None)
     base = evaluate(model, held, dev)
     log(event="eval", step=step, held=base, note="before training")
-    t0 = seen = time.time()
+    seen, clock, misses = time.time(), live.Clock(a.minutes or 1e9), 0
 
     def tell(part):
-        spent = time.time() - t0
         if a.minutes or part > 0.02:
-            pace.tell((1 - part) * (a.minutes * 60 if a.minutes else spent / part) + pace.checking("rhythm"))
+            pace.tell((clock.left() if a.minutes else clock.spent() / part * (1 - part)) * 60 + pace.checking("rhythm"))
     tell(0)
     fit = common.Fit(log)
-    run, k, epoch, done = [], 0, 0, False
+    run, k, epoch, done, part = [], 0, 0, False, 0.0
     while not done:
         # one difficulty of each star level is as welcome as another, whatever the set holds
         stars = np.array([r["stars"] for r in rows])
@@ -116,7 +115,8 @@ def main():
             k += 1
             if k % a.accum:
                 continue
-            part = (time.time() - t0) / 60 / a.minutes if a.minutes else step / max(total, 1)
+            now = clock.part(lambda: tell(part))
+            part = now if a.minutes or live.over() else step / max(total, 1)
             for g in opt.param_groups:
                 g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -131,11 +131,13 @@ def main():
             if done or time.time() - seen > a.eval_every * 60:
                 v = evaluate(avg.model, held, dev)
                 log(event="eval", step=step, held=v, before=base)
+                misses = 0 if v < best else misses + 1
                 if v < best:
                     best = v
                     common.save(log.folder / "best.pt", **pack(avg.model), step=step, held=v, before=base)
                 common.save(last, **pack(avg.model), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best)
                 seen = time.time()
+                done = done or live.enough(misses)
             if done:
                 break
         epoch += 1

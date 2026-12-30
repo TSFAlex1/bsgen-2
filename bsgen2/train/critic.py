@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from bsgen import rhythm
 from bsgen.tokens import CONTEXT, NOTE, SWING, TICKS
 
-from .. import critic, pace, paths
+from .. import critic, live, pace, paths
 from ..data import sets
 from . import common
 
@@ -126,7 +126,7 @@ def main():
     per = sum(len(g) for _, g in train)
     total, step, best = max(a.epochs * (per // a.batch), 1), 0, 0.0
     log(event="start", songs=len(train), held=len(val), windows=per, params=sum(p.numel() for p in model.parameters()))
-    count = pace.Count("critic", a.epochs, device=dev)
+    count, misses = pace.Count("critic", a.epochs, device=dev), 0
     for ep in range(a.epochs):
         model.train()
         it, run = batches(train, a.batch, rng), []
@@ -157,7 +157,12 @@ def main():
             best = v["auc"]
             common.save(log.folder / "best.pt", model={k: x.float().cpu() for k, x in avg.model.state_dict().items()},
                         config=avg.model.config, eval=v)
-    count.done(a.epochs)
+            misses = 0
+        else:
+            misses += 1
+        if live.over() or live.enough(misses):
+            break
+    count.done(ep + 1)
     log(event="done", best=best)
     (log.folder / "result.json").write_text(json.dumps(dict(auc=best, windows=per)))
 

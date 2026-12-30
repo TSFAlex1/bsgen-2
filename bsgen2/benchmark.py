@@ -20,9 +20,10 @@ import numpy as np
 from . import paths
 
 
-def spread(x, n=4000, seed=0, sure=95):
+def spread(x, n=None, seed=0, sure=95):
     """Mean and its bootstrap interval, 95% unless it should be surer. `x` holds one number per song, songs being what varies."""
     x = np.asarray(x, float)
+    n = n or (4000 if sure <= 99 else 40000)  # the far ends need more draws
     m = x[np.random.default_rng(seed).integers(0, len(x), (n, len(x)))].mean(1)
     return dict(mean=round(float(x.mean()), 4), low=round(float(np.percentile(m, 50 - sure / 2)), 4), high=round(float(np.percentile(m, 50 + sure / 2)), 4), n=len(x))
 
