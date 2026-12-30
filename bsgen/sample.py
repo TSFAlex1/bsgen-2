@@ -1276,7 +1276,7 @@ def give_graph(model, graph):
 
 @torch.no_grad()
 def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev, xtc=0.0, min_p=0.0, arc_boost=0.0,
-                  hooks=(), gen=None, rng=None, dot_bias=0.0, xtc_floor=0.0, top_bias=0.0, wall_push=0.0):
+                  hooks=(), gen=None, rng=None, dot_bias=0.0, xtc_floor=0.0, top_bias=0.0, wall_push=0.0, strict=None):
     n, k = len(rules), len(prefixes) - 1
     guided = cfg != 1.0 or k > 1
     use_graph = str(dev).startswith("cuda") and GRAPHS
@@ -1285,6 +1285,9 @@ def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev,
         mem_len = memory.shape[1]
     rows = [list(p) for p in prefixes[1:] for _ in range(n)] + ([list(prefixes[0]) for _ in range(n)] if guided else [])
     start = len(rows[0])
+    if strict is not None:
+        strict.watch(rows, n)
+        hooks = (*hooks, strict)
     vocab, max_len = model.tok.weight.shape[0], model.dec_pos.shape[0]
     done = np.zeros(n, bool)
     blocked = [[] for _ in range(n)]
@@ -1458,7 +1461,7 @@ def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev,
                             done[i] = True
                         else:
                             r = rules[i]
-                            if r.off_times(t):
+                            if r.off_times(t) and not (strict is not None and i in strict.forcing):
                                 tentative[i] = r.snapshot()
                             r.push(t)
                     for j in range(i, len(rows), n):
@@ -1562,8 +1565,9 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
              min_p=0.0, arc_boost=0.0, arc_rate=0.0, walls=None, hooks=(), gen=None, rng=None, progress=None,
              turn=TURN_PENALTY, turn_rate=TURN_RATE, typical_ratings=True, music_fit=False, off_grid=0.0, repeat=0.0,
              copy_notes=0.0, steady=True, use_plan=True, plan_cfg=PLAN_CFG, hold=HOLD, times=None, floor=None, top=None, fast=None,
-             pattern=None, judge=None, begin=None):
-    """`begin`, (events, beat), writes one window at that beat as the continuation of a map that is already there."""
+             pattern=None, judge=None, begin=None, strict=None):
+    """`begin`, (events, beat), writes one window at that beat as the continuation of a map that is already there.
+    `strict`, a bsgen2.meaning.Strict, only lets a hand reset where bombs show it."""
     steer = {}
     if gen is not None and gen.device.type != "cpu":
         gen = torch.Generator().manual_seed(gen.initial_seed())
@@ -1725,7 +1729,7 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
             new, bl = sample_window(model, audio, prefixes, wweights, rules, cfg, temp, top_p, dev, xtc, min_p, boost,
                                     window_hooks, gen, rng, dot_bias=dot_bias(temp, stars, getattr(model, "dot_boost", 0.0), getattr(model, "dot_low", None)),
                                     xtc_floor=xtc_floor(stars) if floor is None else floor,
-                                    top_bias=top_bias(stars) if top is None else top, wall_push=wall_now)
+                                    top_bias=top_bias(stars) if top is None else top, wall_push=wall_now, strict=strict)
             got = [tokens.decode(prefixes[1] + t, t0) for t in new]
             return [g[g["tick"] >= new0] for g in got], bl
 

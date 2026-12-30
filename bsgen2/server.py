@@ -184,7 +184,7 @@ def listen(s):
         root = hub.timing_model()
         dev = "cuda" if __import__("torch").cuda.is_available() else "cpu"
         _, _, secs = timing.detect_tempo(lm, fps, root, dev, follow_song=False)
-        s.update(bpm=round(float(secs[0][1]), 2), tempos=[dict(at=round(float(a), 1), bpm=round(float(b), 2)) for a, b, *_ in secs],
+        s.update(bpm=round(float(secs[0][1]), 3), tempos=[dict(at=round(float(a), 1), bpm=round(float(b), 3)) for a, b, *_ in secs],
                  first_beat=round(1000 * float(secs[0][2])), state="ready")
     except Exception as e:
         msg = "That file couldn't be read as audio." if isinstance(e, subprocess.CalledProcessError) else explain(e)
@@ -769,7 +769,7 @@ STEPS = [
     dict(id="player", ends=True, name="Train the replay model", module="bsgen2.train.player", note="Learns to play maps from replays of real people on BeatLeader, which it downloads first. “Train everything” does this once.", once=True, optional=True,
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="replays", label="Replays", default=800, min=40, max=10000), dict(key="batch", label="Batch", default=32, min=1, max=128)]),
     dict(id="check", name="Check the trained models", module="bsgen2.check", note="Only needed if you stopped a training step early.",
-         options=[dict(key="songs", label="Songs", default=60, min=12, max=300)]),
+         options=[dict(key="songs", label="Songs", default=100, min=12, max=300)]),
     dict(id="fakes", ends=True, name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs.",
          options=[dict(key="songs", label="Songs", default=400, min=20, max=4000)]),
     dict(id="critic", ends=True, name="Train the critic", module="bsgen2.train.critic", note="Learns to tell those drafts from human maps. Only used with Critic strength above 0.",
@@ -779,8 +779,8 @@ STEPS = [
 
 # how far the "Train everything" button goes
 PLANS = [
-    dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), player=dict(minutes=30, replays=300), check=dict(songs=40), fakes=dict(songs=200), critic=dict(epochs=15))),
-    dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), player=dict(minutes=60, replays=800), check=dict(songs=60), fakes=dict(songs=400), critic=dict(epochs=30))),
+    dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), player=dict(minutes=30, replays=300), check=dict(songs=60), fakes=dict(songs=200), critic=dict(epochs=15))),
+    dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), player=dict(minutes=60, replays=800), check=dict(songs=100), fakes=dict(songs=400), critic=dict(epochs=30))),
     dict(id="weekend", name="Weekend", note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), player=dict(minutes=150, replays=2000), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
     dict(id="all", name="All out", note="The strongest this computer can train", options=dict(data=dict(maps=12000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), player=dict(minutes=300, replays=4000), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
 ]
@@ -913,7 +913,7 @@ def results(maps=0):
     for k in hub.CHECKED:
         if hub.trained(k).exists():
             got = hub.checked(k) or {}
-            out[k] = dict(name=ABOUT[k][0], used=hub.pick(k) == hub.trained(k), retry=advice.retries(got, gone, maps), step=again_with(k), **{x: got[x] for x in ("verdict", "closer", "songs") if x in got})
+            out[k] = dict(name=ABOUT[k][0], used=hub.pick(k) == hub.trained(k), retry=advice.retries(got, gone, maps), step=again_with(k), **{x: got[x] for x in ("verdict", "closer", "songs", "rules", "by") if x in got})
     return out
 
 

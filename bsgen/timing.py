@@ -132,6 +132,53 @@ def _fit_from(act, fps, lo, hi, centre, seg, steps):
     return period, phase % period, s
 
 
+# how round a tempo may be made: (decimals or steps of a half, how far the grid may then be off by the end of the stretch, in seconds)
+ROUND = ((1.0, 0.010), (0.5, 0.006), (0.1, 0.004), (0.01, 0.003), (0.001, None))
+
+
+def exact(act, fps, bpm, first_sec, span=None):
+    """(BPM, first beat, how sure in BPM): the tempo to the last digit that can be heard.
+
+    Every beat of the stretch gives its own time from the peak near it, and a line through hundreds of them pins the tempo down to about a thousandth.
+    Beats that lie far off the line (fills, breaks) are left out. Most music is made at a round tempo, so the roundest one is taken that
+    keeps the grid within a few milliseconds to the end; anything else keeps three decimals."""
+    lo, hi = span or (0, len(act))
+    period, phase = 60 * fps / bpm, first_sec * fps
+    k = np.arange(np.ceil((lo - phase) / period), np.floor((hi - 1 - phase) / period) + 1)
+    if len(k) < 16:
+        return round(float(bpm), 3), float(first_sec), 0.0
+    sure = 0.0
+    for turn in range(6):
+        pos, height = _peaks(act, phase + k * period, period, fps)
+        off = pos - phase - k * period
+        w = height ** 2
+        if not (w > 0).any():
+            return round(float(bpm), 3), float(first_sec), 0.0
+        mid = np.average(off, weights=w)
+        wide = max(1.5 * np.sqrt(np.average((off - mid) ** 2, weights=w)), 0.25)
+        w = w * (np.abs(off - mid) <= wide)
+        c = np.average(k, weights=w)
+        spread = np.sum(w * (k - c) ** 2)
+        slope = np.sum(w * (k - c) * off) / spread
+        left = off - np.average(off, weights=w) - slope * (k - c)
+        sure = np.sqrt(np.average(left ** 2, weights=w) * np.sum(w ** 2 * (k - c) ** 2)) / spread
+        phase += np.average(off, weights=w) - slope * c
+        period += slope
+        if abs(slope) * len(k) < 1e-3:
+            break
+    best = 60 * fps / period
+    sure = float(best * sure / period)
+    long = len(k) * period / fps
+    for step, most in ROUND:
+        near = round(round(best / step) * step, 3)
+        if near > 0 and (most is None or abs(near / best - 1) * long <= max(most, 0.0)):
+            break
+    # the grid turns around the middle of the beats, where the line is surest
+    middle = phase + c * period
+    period = 60 * fps / near
+    return near, float((middle - c * period) % period / fps), sure
+
+
 OCTAVES = (0.5, 1.0, 2.0)
 
 
@@ -242,8 +289,7 @@ def detect(logmel, fps, root, dev="cuda", bpm=None):
         return float(bpm), first_beat(act, fps, bpm)
     bpm, first, _ = fit_grid(act, fps)
     feats, cands = octave_features(act, fps, bpm, first)
-    bpm, first = cands[octave_class(dict(np.load(Path(root) / "octave.npz")), feats)]
-    return float(bpm), float(first)
+    return exact(act, fps, *cands[octave_class(dict(np.load(Path(root) / "octave.npz")), feats)])[:2]
 
 
 SECTION_SEC, SECTION_HOP = 20.0, 10.0
@@ -333,7 +379,8 @@ def _fit(act, fps, span, trees):
     bpm, first, _ = fit_grid(act, fps, span)
     feats, cands = octave_features(act, fps, bpm, first, span)
     i = octave_class(trees, feats)
-    return (*cands[i], *cands[1 if i != 1 else 0])
+    pick, other = (exact(act, fps, *cands[j], span)[:2] for j in (i, 1 if i != 1 else 0))
+    return (*pick, *other)
 
 
 FAST_BAND = (200.0, 245.0)
@@ -468,7 +515,7 @@ def follow(act, logmel, fps, secs):
     return warp
 
 
-FIT = 3
+FIT = 4
 
 
 def detect_tempo(logmel, fps, root, dev="cuda", follow_song=False):

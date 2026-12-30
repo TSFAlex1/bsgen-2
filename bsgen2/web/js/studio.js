@@ -1,5 +1,5 @@
 import preview from './preview.js';
-import {fill, $, h, api, toast, oops, clock, about, fix, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
+import {fill, $, h, api, toast, oops, clock, about, fix, tempo, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
 import {wave} from './charts.js';
 import {app as _app, follow, forget} from './app.js';
 
@@ -73,14 +73,14 @@ export default async function studio(root, app) {
       return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
         h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt), ytLogin('yt-file', false)));
     }
-    const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? fix(s.bpm, s.bpm % 1 ? 1 : 0) + ' BPM' : s.state === 'partly' ? '–' : '…'],
+    const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? tempo(s.bpm) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
     fill(songBox, h('div', {class: 'songhead'}, s.cover ? h('img', {src: `api/songs/${s.id}/cover`, alt: ''}) : h('div', {class: 'nocover'}),
       h('div', {class: 'grow'}, h('h1', null, s.title || s.name), h('p', null, s.artist || (s.state === 'sending' ? 'Loading…' : s.state === 'failed' ? '' : 'Unknown artist'))),
       h('dl', {class: 'facts'}, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v)))),
       h('button', {class: 'quiet', onclick: () => { S.song = app.song = null; drawSong(); drawLevels(); summary(); }}, 'Change song')),
       s.error && h('p', {class: 'note bad'}, s.error, s.state === 'partly' ? ' You can still make a map; set the BPM by hand if you know it.' : ''),
-      s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: fix(t.bpm, 0)})) : []}),
+      s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: tempo(t.bpm)})) : []}),
       s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),
         h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.auto = true); save(); drawLevels(); summary(); toast('Stars set to auto'); }}, 'Use these')));
   }

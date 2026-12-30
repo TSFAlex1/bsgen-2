@@ -1,4 +1,4 @@
-import {fill, h, api, oops, toast, clock, ago, bytes, star, sure, icon, I} from './lib.js';
+import {fill, h, api, oops, toast, clock, ago, tempo, bytes, star, sure, icon, I} from './lib.js';
 import {forget} from './app.js';
 export default async function library(root, app) {
   let maps = await api('library'), q = '', sort = 'made';
@@ -10,7 +10,7 @@ export default async function library(root, app) {
     const show = maps.filter(m => `${m.title} ${m.artist || ''}`.toLowerCase().includes(q)).sort((a, b) => sort === 'made' ? b.made - a.made : sort === 'stars' ? top(b) - top(a) : a.title.localeCompare(b.title));
     fill(grid, ...show.map(m => { const at = encodeURIComponent(m.name);
       return h('article', {class: 'card'}, h('a', {href: '#map/' + at, class: 'art'}, h('img', {src: `api/library/${at}/cover`, alt: '', loading: 'lazy', onerror: e => e.target.remove()}), m.seconds && h('span', null, clock(m.seconds))),
-        h('div', null, h('h3', null, h('a', {href: '#map/' + at}, m.title)), h('p', null, m.broken ? 'This file can’t be read' : [m.artist || 'Unknown artist', m.bpm && `${Math.round(m.bpm)} BPM`, ago(m.made)].filter(Boolean).join(' · ')),
+        h('div', null, h('h3', null, h('a', {href: '#map/' + at}, m.title)), h('p', null, m.broken ? 'This file can’t be read' : [m.artist || 'Unknown artist', m.bpm && `${tempo(m.bpm)} BPM`, ago(m.made)].filter(Boolean).join(' · ')),
           h('div', {class: 'starlist'}, m.levels.map(l => h('span', null, l.label, l.est ? star(l.est) : ''))),
           h('footer', null, h('a', {class: 'button quiet', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip ', h('small', null, bytes(m.size))), Object.keys(m.replays).length > 0 && h('a', {class: 'button quiet', href: `#replays/library/${at}`}, Object.keys(m.replays).length > 1 ? `${Object.keys(m.replays).length} replays` : 'Replay'),
             sure(`Delete ${m.title}`, async () => { await api('library/' + at, undefined, 'DELETE'); if (app.job?.result === m.name) forget(app.job); maps = maps.filter(x => x !== m); draw(); toast(`Deleted ${m.title}`); })))); }));

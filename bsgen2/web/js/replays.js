@@ -1,4 +1,4 @@
-import {fill, h, api, oops, toast, clock, about, ago, sure, icon, I} from './lib.js';
+import {fill, h, api, oops, toast, clock, about, ago, tempo, sure, icon, I} from './lib.js';
 import preview from './preview.js';
 import stats from './stats.js';
 
@@ -40,7 +40,7 @@ export default async function replays(root, app, [shelf, name, want]) {
     stage.hidden = !M; if (!M) return;
     const state = l => M.replays[l] ? h('i', {class: 'done', title: 'Replay ready', 'aria-label': 'replay ready'}) : M.playing[l] && h('i', {class: 'busy', title: 'Being made', 'aria-label': 'being made'});
     const left = M.levels.filter(l => !M.replays[l.name] && !M.playing[l.name]);
-    fill(stage.head, h('div', {class: 'grow'}, h('h2', null, M.title), h('p', null, [M.artist, M.bpm && `${Math.round(M.bpm)} BPM`].filter(Boolean).join(' · '))),
+    fill(stage.head, h('div', {class: 'grow'}, h('h2', null, M.title), h('p', null, [M.artist, M.bpm && `${tempo(M.bpm)} BPM`].filter(Boolean).join(' · '))),
       h('div', {class: 'tabs', role: 'tablist'}, M.levels.map(l => h('button', {role: 'tab', 'aria-selected': String(l.name === level), onclick: () => open(M, l.name)}, l.label, state(l.name)))),
       M.levels.length > 1 && left.length > 0 && h('button', {onclick: async () => { try { for (const l of left) await api(`${at(M)}/watch/${l.name}`, {}); show.again(); await load(); } catch (e) { oops(e); } }}, left.length === M.levels.length ? 'Make all' : 'Make the rest'));
     show.show(M.name, level, M.shelf);

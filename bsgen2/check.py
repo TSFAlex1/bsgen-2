@@ -19,8 +19,9 @@ from pathlib import Path
 import numpy as np
 
 from bsgen import hub
+from bsgen.tokens import TICKS
 
-from . import benchmark, pace, paths
+from . import benchmark, meaning, pace, paths
 
 # how much each of benchmark.traits varies between 969 human phrases from 326 training songs. Fixed, because a few test songs can happen to
 # be all alike in one of them, which would make the tiniest difference there count for everything
@@ -82,12 +83,38 @@ def rhythm_far(rows, versions, device, say, tick=lambda n: None):
     return "Distance from the human", {n: (t / usual).mean(1) for n, t in table.items()}
 
 
-def map_far(rows, versions, device, say, tick=lambda n: None):
+def apart(human, drafts):
+    """How far a model's drafts are from what a person did in the same place: how far each is from the person's, less half of how far they are
+    from each other. Without that second part, always writing the same average phrase would look best, and people don't do that."""
+    d = np.array([[f[k] / SPREAD[k] for k in SPREAD] for f in drafts])
+    h = np.array([human[k] / SPREAD[k] for k in SPREAD])
+    n = len(d)
+    each = np.abs(d[:, None] - d[None]).sum((0, 1)) / max(n * (n - 1), 1)
+    return float(np.mean(np.abs(d - h).mean(0) - each / 2))
+
+
+def against_rules(path, r):
+    """How many patterns that BeatLeader and ScoreSaber don't allow, or that mean something else, there are in 1,000 swings of these drafts."""
+    from .playtest import of_events
+    with np.load(path) as z, np.load(r["file"]) as s:
+        bt, n, bad = s[f"{r['name']}.beat_times"], 0, 0
+        for i, (new0, _) in enumerate(z["bounds"]):
+            fresh = float(np.interp(new0 / TICKS + r["offset"], np.arange(len(bt)), bt))
+            for j in range(int(z["draws"])):
+                notes, bombs = of_events(np.concatenate([z[f"prev{i}"], z[f"w{i}_{j}"]]), bt, r["offset"])
+                found, swings = meaning.faults(notes, bombs, float(r["njs"] or 16))
+                bad += sum(t >= fresh - 1e-3 for v in found.values() for t in v)
+                n += swings * np.mean(notes["time"] >= fresh - 1e-3) if len(notes) else 0
+    return 1000 * bad / max(n, 1)
+
+
+def map_far(rows, versions, device, say, tick=lambda n: None, broken=None):
     """How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows,
-    travel and repeats. The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up."""
+    travel and repeats. The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up.
+    `broken`, a dict, is filled with how many patterns against the rules each version wrote per 1,000 swings, song by song."""
     from .data import fakes
     from .train.critic import load_windows
-    found = {}
+    found, rules = {}, {}
     with tempfile.TemporaryDirectory() as t:
         for turn, (name, ckpt) in enumerate(versions.items()):
             folder = Path(t) / str(turn) / "fakes" / "check"
@@ -100,10 +127,13 @@ def map_far(rows, versions, device, say, tick=lambda n: None):
                         print(err, flush=True)
                     if k % 5 == 4:
                         say(f"map model: {k + 1} of {len(rows)} songs by the {name} one")
+            rules[name] = {r["id"]: against_rules(p, r) for r in rows if (p := folder / f"{r['id']}_{r['name']}.npz").exists()}
             found[name] = {i: [(benchmark.traits(g[0][0]), [benchmark.traits(f) for f in g[0][1]]) for g in gs]
                            for i, gs in load_windows(folder.parent.parent, "check", rows)}
     ids = sorted(set.intersection(*(set(f) for f in found.values())))
-    far = lambda gs: np.mean([np.mean([abs(f[k] - h[k]) / SPREAD[k] for k in SPREAD]) for h, fs in gs for f in fs])
+    far = lambda gs: np.mean([apart(h, fs) for h, fs in gs])
+    if broken is not None:
+        broken.update({n: np.array([v[i] for i in ids]) for n, v in rules.items()})
     return "Distance from the human's habits", {n: np.array([far(f[i]) for i in ids]) for n, f in found.items()}
 
 
@@ -165,6 +195,23 @@ def verdict(name, old, new):
                 closer=round(100 * (1 - float(new.mean()) / max(float(old.mean()), 1e-9)), 1))
 
 
+GIVE = 0.03  # how much further from people's habits a model may be, as a part, when it breaks clearly fewer rules
+
+
+def with_rules(got, old, new):
+    """The verdict of a map model once the pattern rules count as well: clearly fewer broken ones make an otherwise equal model better, and clearly
+    more take a win away."""
+    if "change" not in got or len(old) != got["songs"]:
+        return got
+    change = benchmark.spread(new - old, sure=100 - 2.5 / looks())
+    got = dict(got, rules=dict(old=round(float(old.mean()), 2), new=round(float(new.mean()), 2), change=change))
+    if got["verdict"] == "same" and change["high"] < 0 and got["change"]["high"] < GIVE * got["old"]:
+        got.update(verdict="better", by="rules")
+    elif got["verdict"] == "better" and change["low"] > 0:
+        got.update(verdict="same", by="rules")
+    return got
+
+
 def mixed(kind, path, share, out):
     """Weights that lie between the original's (0) and the trained ones (1)."""
     import torch
@@ -174,19 +221,24 @@ def mixed(kind, path, share, out):
     from .train import common
     if kind == "rhythm":
         from .train import rhythm
-        first = {k: v for k, v in rhythm.with_detail(hub.base_rhythm()).state_dict().items()}
+        base = rhythm.with_detail(hub.base_rhythm())
+        first = base.state_dict()
     else:
         first = sample.read_checkpoint(hub.base(kind))["model"]
     new = torch.load(path, map_location="cpu", weights_only=False)
     for k, v in new["model"].items():
         if k in first and v.is_floating_point() and first[k].shape == v.shape:
             new["model"][k] = torch.lerp(first[k].float(), v.float(), share)
+    if kind == "rhythm":
+        hot = base.temp_add
+        new["temp_add"] = hot + share * (new.get("temp_add", hot) - hot)
     common.save(out, **dict(new, mix=share))
     return out
 
 
 MIXES = (0.2, 0.4, 0.7)  # besides the trained weights as they are
-TUNED_ON = 32  # songs
+TUNED_ON = 40  # songs
+RULE_COST = 0.005  # what one broken rule in 1,000 swings adds to the distance when versions are compared
 
 
 def best_mix(kind, data, device, say, tick=lambda n: None):
@@ -200,8 +252,9 @@ def best_mix(kind, data, device, say, tick=lambda n: None):
     say(f"Looking for the best mixture of the original and the trained {NAMES[kind]}")
     with tempfile.TemporaryDirectory(dir=best.parent) as t:
         files = {f"{round(100 * m)}% trained": mixed(kind, best, m, Path(t) / f"{round(100 * m)}.pt") for m in MIXES}
-        name, far = FAR[kind](rows, {"original": None, **files, "fully trained": best}, device, say, tick)
-        far = {k: float(np.mean(v)) for k, v in far.items() if len(v)}
+        broken = {}
+        name, far = FAR[kind](rows, {"original": None, **files, "fully trained": best}, device, say, tick, **(dict(broken=broken) if kind == "map" else {}))
+        far = {k: float(np.mean(v)) + RULE_COST * float(np.mean(broken.get(k, 0.0))) for k, v in far.items() if len(v)}
         if not far:
             return
         say(f"{name} on songs kept for choosing: " + ", ".join(f"{k} {v:.3f}" for k, v in far.items()))
@@ -217,7 +270,7 @@ SAYS = dict(better="does better than the original, so the app uses it from now o
             unsure=f"can't be judged: that takes at least {FEWEST} test songs. Download more maps. Until then the app uses the original.")
 
 
-def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print(m, flush=True), saved=None, missing=False):
+def run(kinds=KINDS, songs=pace.CHECKED, data=paths.DATA, device=None, say=lambda m: print(m, flush=True), saved=None, missing=False):
     """Checks the models trained here, only those without a result yet if `missing`, or the one saved model with the id `saved`."""
     import torch
 
@@ -240,8 +293,11 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
         count = pace.Count(f"check_{kind}", len(rows), after=sum(pace.checking(k, songs) for k in later), device=device)
         got = dict(verdict="unsure", songs=len(rows))
         if len(rows) >= FEWEST:
-            name, far = FAR[kind](rows, dict(original=None, new=best), device, say, count.at)
+            broken = {}
+            name, far = FAR[kind](rows, dict(original=None, new=best), device, say, count.at, **(dict(broken=broken) if kind == "map" else {}))
             got = verdict(name, far["original"], far["new"])
+            if broken:
+                got = with_rules(got, broken["original"], broken["new"])
         count.done(len(rows))
         out[kind] = got
         if saved:
@@ -251,6 +307,8 @@ def run(kinds=KINDS, songs=60, data=paths.DATA, device=None, say=lambda m: print
         if "change" in got:
             c = got["change"]
             say(f"{got['name']}: {got['old']:.3f} before, {got['new']:.3f} now, change {c['mean']:+.3f} ({got['sure']:g}% interval {c['low']:+.3f} to {c['high']:+.3f}). Lower is better.")
+        if "rules" in got:
+            say(f"Patterns against the rules in 1,000 swings: {got['rules']['old']:.1f} before, {got['rules']['new']:.1f} now.")
         say(f"This {NAMES[kind]} is {got['verdict'] if got['verdict'] in ('better', 'worse') else 'not clearly better or worse'} next to the original."
             if saved and got["verdict"] != "unsure" else f"The {NAMES[kind]} trained here {SAYS[got['verdict']]}")
     return out
@@ -279,7 +337,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default=str(paths.DATA))
     ap.add_argument("--kinds", nargs="+", choices=KINDS, default=KINDS)
-    ap.add_argument("--songs", type=int, default=60)
+    ap.add_argument("--songs", type=int, default=pace.CHECKED)
     ap.add_argument("--device")
     ap.add_argument("--saved", help="id of a model saved under Models")
     ap.add_argument("--missing", action="store_true", help="skip models that were checked already")

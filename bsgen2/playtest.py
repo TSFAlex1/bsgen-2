@@ -12,6 +12,8 @@ from bsgen import checks
 from bsgen.data import beat_to_sec
 from bsgen.tokens import BOMB, NOTE, TICKS
 
+from . import meaning
+
 TABLE = Path(__file__).with_name("moves.npz")
 NOTES = [("time", "f8"), ("line", "i4"), ("layer", "i4"), ("color", "i4"), ("cut_dir", "i4")]
 FORE = {0: (1, 3, 6, 7), 1: (1, 2, 6, 7)}
@@ -20,8 +22,9 @@ GAPS = (0.16, 0.24, 0.36, 0.6)  # seconds between two swings of a hand
 ONE, PAIR = (len(GAPS) + 1, 12, 9, 12, 9), (12, 9, 12, 9)
 ODD_MOVE, ODD_PAIR = -7.5, -10.5  # log chance under the human counts
 # what one of each costs next to the others
-COST = dict(reset=3.0, quick_reset=4.0, odd=1.0, odd_pair=1.0, wrist=1.5, hidden=1.0, crash=4.0)
+COST = dict(reset=3.0, quick_reset=4.0, shown_reset=0.5, ignored=4.0, odd=1.0, odd_pair=1.0, wrist=1.5, hidden=1.0, crash=4.0)
 # a difficulty over any of these is no example to learn from: about one and a half times what 99 in 100 ranked difficulties stay under
+# (counted without looking at bombs, so a reset that bombs show only makes a map pass more easily)
 AWFUL = dict(reset=15.0, quick_reset=16.0, odd=5.5, odd_pair=3.5, wrist=22.0, hidden=4.5, crash=0.3)
 
 
@@ -82,14 +85,22 @@ def find(notes, bombs, njs=18.0, difficulty="ExpertPlus"):
     sw = checks.swings(notes)
     out = []
     for h in (0, 1):
-        face = prev = None
+        face, prev, lanes = None, None, set()
         for s in sw[h]:
             t = float(notes["time"][s[0]])
             d = next((int(notes["cut_dir"][k]) for k in s if notes["cut_dir"][k] != 8), 8)
             now = (None if face is None else not face) if d == 8 else d in FORE[h]
-            if d != 8 and face is not None and now == face:
-                out.append((t, h, "quick_reset" if t - prev < 0.6 else "reset"))
-            face, prev = now, t
+            if d != 8 and face is not None and now is not None:
+                shown = 0
+                if len(bombs):
+                    near = bombs[(bombs["time"] > prev + 1e-3) & (bombs["time"] < t - 1e-3)]
+                    if len(near):
+                        shown = meaning.cue(near["layer"].astype(int) * 4 + near["line"], h, face, {int(notes["line"][k]) for k in s} | lanes)
+                if now == face:
+                    out.append((t, h, "shown_reset" if shown else "quick_reset" if t - prev < 0.6 else "reset"))
+                elif shown == 2:
+                    out.append((t, h, "ignored"))
+            face, prev, lanes = now, t, {int(notes["line"][k]) for k in s}
     twisted = []
     checks.wrist(notes, bombs, sw, twisted)
     out += [(t, None, "wrist") for t in twisted]

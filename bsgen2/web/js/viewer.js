@@ -1,8 +1,8 @@
-import {fill, h, api, oops, toast, clock, fix, store, star, starHue, icon, I} from './lib.js';
+import {fill, h, api, oops, toast, clock, fix, tempo, store, star, starHue, icon, I} from './lib.js';
 import preview from './preview.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
-const RED = 'var(--red)', BLUE = 'var(--blue)', KIND = {'double directional': 'Same way twice', reset: 'Reset', handclap: 'Handclap', 'stacked hitbox': 'Stacked hitbox', 'bomb on note': 'Bomb on a note'};
+const RED = 'var(--red)', BLUE = 'var(--blue)', KIND = {'surprise reset': 'Surprise reset', 'ignored bombs': 'Misleading bombs', reset: 'Reset', handclap: 'Handclap', 'stacked hitbox': 'Stacked hitbox', 'bomb on note': 'Bomb on a note'};
 export default async function viewer(root, app, [name, want]) {
   if (!name) {
     const all = await api('library');
@@ -50,7 +50,7 @@ export default async function viewer(root, app, [name, want]) {
     const c = L.counts, m = Object.fromEntries(L.metrics.map(x => [x.key, x]));
     fill(tiles, h('div', {class: 'hero', style: {'--c': starHue(L.stars)}}, h('span', null, 'Stars, estimated'), h('b', null, fix(L.stars, 2), h('i', null, '★')), h('small', null, L.asked ? `asked for ${fix(L.asked, 1)}` : `tech ${fix(L.tech)}, pass ${fix(L.passing)}`)),
       tile('Notes a second', fix(m.nps?.value, 2), `peak ${fix(m.peak_nps?.value)}`), tile('Notes', c.notes.toLocaleString('en'), `${c.swings.toLocaleString('en')} swings`), tile('Note speed', fix(L.njs, L.njs % 1 ? 1 : 0), `offset ${fix(L.njs_offset, 2)}`), tile('Reaction time', L.reaction + ' ms', `jump ${fix(L.jump)} m`),
-      tile('Bombs', c.bombs), tile('Walls', c.walls), tile('Arcs', c.arcs), tile('Chains', c.chains), tile('Tempo', fix(M.bpm, M.bpm % 1 ? 1 : 0), 'BPM'), tile('Length', clock(M.seconds), `notes from ${clock(L.notes[0][0])} to ${clock(L.notes.at(-1)[0])}`));
+      tile('Bombs', c.bombs), tile('Walls', c.walls), tile('Arcs', c.arcs), tile('Chains', c.chains), tile('Tempo', tempo(M.bpm), 'BPM'), tile('Length', clock(M.seconds), `notes from ${clock(L.notes[0][0])} to ${clock(L.notes.at(-1)[0])}`));
     const end = L.density[0].length * L.step, tx = L.density[0].map((_, i) => i * L.step), seen = {}; L.problems.forEach(p => seen[p.kind] = (seen[p.kind] || 0) + 1);
     let kind = ''; const list = h('ol', {class: 'problems'}), chips = h('div', {class: 'chips'});
     const drawP = () => { fill(chips, ...[['', L.problems.length], ...Object.entries(seen)].map(([k, n]) => h('button', {'aria-pressed': String(kind === k), onclick: () => { kind = k; drawP(); }}, k ? KIND[k] || k : 'All', h('b', null, n))));

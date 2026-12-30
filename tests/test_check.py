@@ -58,3 +58,27 @@ def test_songs_to_choose_by_are_not_the_ones_to_judge_by(monkeypatch):
     assert not choose & judge and all(s.startswith("new") for s in choose | judge) and min(len(choose), len(judge)) > 25
     rows["test"] = rows["test"][:4]
     assert len(check.songs_for(None, 60)) > 25  # too few new songs, so the others help out
+
+
+def test_breaking_fewer_rules_can_win():
+    rng = np.random.default_rng(0)
+    old = rng.normal(1, 0.1, 60)
+    level = check.verdict("m", old, old + np.tile([0.02, -0.02], 30))
+    assert level["verdict"] == "same"
+    many, few = rng.normal(9, 2, 60), rng.normal(3, 1, 60)
+    got = check.with_rules(level, many, few)
+    assert got["verdict"] == "better" and got["by"] == "rules" and got["rules"]["new"] < got["rules"]["old"]
+    assert check.with_rules(level, many, many)["verdict"] == "same"
+    won = check.verdict("m", old, old - 0.1)
+    assert won["verdict"] == "better" and check.with_rules(won, few, many)["verdict"] == "same"
+    lost = check.verdict("m", old, old + 0.1)
+    assert check.with_rules(lost, many, few)["verdict"] == "worse"
+
+
+def test_writing_the_average_does_not_win():
+    rng = np.random.default_rng(0)
+    draw = lambda: {k: float(rng.normal(0, check.SPREAD[k])) for k in check.SPREAD}
+    flat = {k: 0.0 for k in check.SPREAD}
+    alike = np.mean([check.apart(draw(), [draw() for _ in range(4)]) for _ in range(300)])
+    average = np.mean([check.apart(draw(), [flat] * 4) for _ in range(300)])
+    assert alike < average

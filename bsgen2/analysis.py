@@ -9,7 +9,7 @@ import numpy as np
 
 from bsgen import beatmap, checks, labeler, rating
 
-from . import ranked, shelf
+from . import meaning, ranked, shelf
 
 NORMS = Path(__file__).with_name("norms.json")
 SHORT = {"Easy": "Easy", "Normal": "Normal", "Hard": "Hard", "Expert": "Expert", "ExpertPlus": "Expert+"}
@@ -43,7 +43,9 @@ def parity(notes, bombs, sw=None):
                 now = want
                 if face is not None and want == face:
                     gap = t - prev
-                    helped = bool(np.any((bombs["time"] > prev) & (bombs["time"] <= t + 1e-3))) if len(bombs) else False
+                    near = bombs[(bombs["time"] > prev) & (bombs["time"] <= t + 1e-3)] if len(bombs) else bombs
+                    lanes = {int(notes["line"][i]) for i in s}
+                    helped = bool(len(near)) and meaning.cue(near["layer"].astype(int) * 4 + near["line"], h, face, lanes) > 0
                     out.append(dict(time=t, hand=h, gap=round(gap, 3), bomb=helped,
                                     kind="reset" if helped or gap > 0.6 else "double directional"))
             face, prev = now, t
@@ -151,11 +153,16 @@ def human_score(rows):
     return round(100 * float(np.mean(r))) if r else None
 
 
-def problems(notes, bombs, par, njs):
+def problems(notes, bombs, njs):
     """Things a playtester would point at, with the time to jump to."""
-    out = [dict(time=round(p["time"], 3), kind=p["kind"], hand="LR"[p["hand"]], level="warn" if p["kind"] != "reset" else "info",
-                text=("Left" if p["hand"] == 0 else "Right") + f" hand cuts the same way twice, {p['gap']:.2f} s apart"
-                + (", bombs show it" if p["bomb"] else "")) for p in par if p["kind"] != "reset" or p["gap"] < 1.0]
+    out = []
+    for r in meaning.readings(notes, bombs):
+        hand, gap = "Left" if r["hand"] == 0 else "Right", f"{r['gap']:.2f} s"
+        kind, level, text = (("ignored bombs", "warn", f"Bombs tell the {hand.lower()} hand to reset, but the next cut goes on as usual") if not r["reset"]
+                             else ("reset", "info", f"{hand} hand resets where bombs show it, {gap} apart") if r["cue"]
+                             else ("surprise reset", "warn", f"{hand} hand has to cut the same way twice, {gap} apart, and no bombs show it"))
+        if r["cue"] or r["gap"] < meaning.BREAK:
+            out.append(dict(time=round(r["time"], 3), kind=kind, hand="LR"[r["hand"]], level=level, text=text))
     t, line, layer, color, d = (notes[k] for k in ("time", "line", "layer", "color", "cut_dir"))
     lim = 1.425 / max(njs, 1.0)
     for i in range(len(notes)):
@@ -191,7 +198,7 @@ def report(path, wave=True):
     out = dict(name=path.stem, details={k: v for k, v in details.items() if k != "levels"}, levels=[])
     with beatmap.open_map(path) as z:
         info = beatmap.read_info(z)
-        out.update(title=info.song_name, artist=info.song_author, mapper=info.mapper, bpm=info.bpm)
+        out.update(title=info.song_name, artist=info.song_author, mapper=info.mapper, bpm=round(info.bpm, 3))
         y, sr = beatmap.read_audio(z, info)
         dur = len(y) / sr
         out["seconds"] = round(dur, 2)
@@ -234,7 +241,7 @@ def report(path, wave=True):
                 reaction=round(1000 * half), jump=round(2 * half * d.njs, 1), stars=round(est[0], 2) if est else None,
                 tech=round(est[1], 2) if est else None, passing=round(est[2], 2) if est else None, asked=mine.get("asked"),
                 counts=dict(notes=len(notes), swings=len(starts), bombs=len(d.bombs), walls=len(d.walls), arcs=d.n_arcs, chains=d.n_chains),
-                metrics=rows, score=human_score(rows), problems=problems(notes, d.bombs, par, d.njs), critic=mine.get("critic") or [],
+                metrics=rows, score=human_score(rows), problems=problems(notes, d.bombs, d.njs), critic=mine.get("critic") or [],
                 rules={s: ranked.check(s, lv) for s in ranked.SITES}, fixes=mine.get("fixes") or [], sps=round(ranked.sps(notes, sw), 3),
                 density=[_arr(series(h["time"], end)) for h in hands], step=2.0,
                 grid=[[[int(np.sum((h["line"] == x) & (h["layer"] == yy))) for x in range(4)] for yy in range(3)] for h in hands],
@@ -267,7 +274,7 @@ def summary(path):
     details = json.loads(side.read_text()) if side.exists() else {}
     with zipfile.ZipFile(path) as z:
         info = beatmap.read_info(z)
-    return dict(name=path.stem, title=re.sub(r" \(AI map\)$", "", info.song_name), artist=info.song_author, bpm=round(info.bpm, 2),
+    return dict(name=path.stem, title=re.sub(r" \(AI map\)$", "", info.song_name), artist=info.song_author, bpm=round(info.bpm, 3),
                 seconds=details.get("seconds"), made=path.stat().st_mtime, size=path.stat().st_size, seed=details.get("seed"),
                 levels=[dict(name=d["difficulty"], mode=d["characteristic"], label=SHORT.get(d["difficulty"], d["difficulty"]), njs=d["njs"],
                              est=next((x["est"] for x in details.get("levels", []) if x["difficulty"] == d["difficulty"]), None))

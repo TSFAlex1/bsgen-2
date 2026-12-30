@@ -25,7 +25,7 @@ from bsgen import data as D
 from bsgen import hub, sample, tokens
 from bsgen.tokens import CONTEXT, TICKS
 
-from .. import check, live, pace, paths
+from .. import check, live, meaning, pace, paths
 from ..data import phrases, sets, windows
 from ..data.fakes import human_events
 from . import common
@@ -36,7 +36,7 @@ class Pairs(torch.utils.data.Dataset):
 
     def __init__(self, rows, folder, mappers, edges, train=True):
         self.train, self.items = train, []
-        self.make = windows.MapWindows(rows, mappers, edges, train=train)
+        self.make = windows.MapWindows(rows, mappers, edges, train=train, rules=False)
         for i, r in enumerate(rows):
             p = Path(folder) / f"{r['id']}_{r['name']}.npz"
             if p.exists():
@@ -52,7 +52,7 @@ class Pairs(torch.utils.data.Dataset):
         rng = np.random.default_rng() if self.train else np.random.default_rng(j)
         with np.load(r["file"]) as z:
             logmel, fps, bt = z["logmel"], float(z["fps"]), z[f"{r['name']}.beat_times"]
-            ev = human_events(z, r)
+            ev = meaning.in_order(human_events(z, r))
         with np.load(p) as z:
             b, bad = int(z[f"b{k}"]), z[f"bad{k}"]
             own = z[f"w{k}_{int(np.argmax(bad + 1e-6 * rng.random(len(bad))))}"]
@@ -230,7 +230,9 @@ def main():
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
         new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn, a.rounds - turn + 1)
         free(dev)
-        name, far = check.map_far(check.songs_for(a.data, a.songs, split=check.CHOOSING), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True))
+        broken = {}
+        name, far = check.map_far(check.songs_for(a.data, a.songs, split=check.CHOOSING), dict(earlier=best, new=new), dev, lambda m: print(m, flush=True), broken=broken)
+        far = {k: v + check.RULE_COST * broken[k] for k, v in far.items()}
         old, now = far["earlier"], far["new"]
         got = check.verdict(name, old, now)
         ahead = "change" in got and got["change"]["mean"] < 0 and got["verdict"] != "worse"

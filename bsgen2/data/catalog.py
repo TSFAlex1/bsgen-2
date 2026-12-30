@@ -109,14 +109,17 @@ def snapshot(folder: Path):
 
 
 def test_rows(limit=200):
-    """Curated maps newer than bsgen 1.5.3."""
-    rows, page = {}, 0
-    while len(rows) < limit:
-        q = urllib.parse.urlencode({"sortOrder": "Latest", "from": UNSEEN_FROM, "curated": "true", "pageSize": 100})
+    """Maps newer than bsgen 1.5.3: the curated ones, then well liked ones by verified mappers. More songs show smaller differences between models."""
+    rows, page, want = {}, 0, [dict(curated="true"), dict(verified="true", minRating="0.8")]
+    while len(rows) < limit and want:
+        q = urllib.parse.urlencode({"sortOrder": "Latest", "from": UNSEEN_FROM, **want[0], "pageSize": 100})
         docs = get_json(f"{API}/search/text/{page}?{q}").get("docs", [])
         if not docs:
-            break
+            want, page = want[1:], 0
+            continue
         for d in docs:
+            if d["id"] in rows:
+                continue
             v = d["versions"][-1]
             diffs = [x for x in v["diffs"] if x["characteristic"] == "Standard"]
             if not diffs or d.get("automapper") or any(x.get("ne") or x.get("me") for x in diffs):

@@ -171,6 +171,7 @@ def parser():
     ap.add_argument("--top-p", type=float, default=None, help="default: by the stars (sample.MAP_TOP_P)")
     ap.add_argument("--candidates", type=int, default=None,
                     help=f"windows drawn for every 32 beats, of which the playtester keeps the best to play (default: {TESTED} on a GPU and {TESTED_CPU} without one)")
+    ap.add_argument("--surprise-resets", action="store_true", help="let a hand reset where no bombs show it, as bsgen 1.5.3 does")
     ap.add_argument("--playtest", type=float, default=1.0, help="how much resets, twisted wrists, tangles and moves people don't map count against a window (0: off, as in bsgen 1.5.3)")
     ap.add_argument("--critic", type=float, default=0.0, help="how much the critic's word counts between those windows (0: off, as in bsgen 1.5.3; "
                     "on whole unseen songs it made maps no better)")
@@ -542,6 +543,10 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             from bsgen2 import playtest
             tester = playtest.Picker(grid_times, 0.0, speed, star, args.playtest)
         asked = [x for x in (judge, tester) if x]
+        strict = None
+        if not args.surprise_resets:
+            from bsgen2 import meaning
+            strict = meaning.Strict(float(np.median(np.diff(grid_times))) / tokens.TICKS)
         with torch.cuda.stream(stream) if stream else contextlib.nullcontext():
             temp, top_p = sample.map_sampling(made_at)
             temp, top_p = temp if args.temp is None else args.temp, top_p if args.top_p is None else args.top_p
@@ -550,7 +555,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
                                     candidates=args.candidates, judge=(lambda *a: sum(x(*a) for x in asked)) if asked else None, controls=controls, styles=styles,
                                     max_loop=args.max_loop, dry=args.dry, xtc=args.xtc, min_p=args.min_p,
                                     turn=args.turn, hold=args.hold, times=times, pattern=patterns, arc_boost=args.arc_boost, arc_rate=args.arc_rate, walls=args.walls, music_fit=args.music_fit, off_grid=args.off_grid, repeat=args.repeat, copy_notes=args.copy,
-                                    use_plan=not args.no_plan, hooks=hooks, gen=gen, rng=rng, floor=sample.xtc_floor(star), top=sample.top_bias(star), fast=star,
+                                    use_plan=not args.no_plan, hooks=hooks, gen=gen, rng=rng, floor=sample.xtc_floor(star), top=sample.top_bias(star), fast=star, strict=strict,
                                     progress=lambda beat: progress(name, beat, n_beats) if progress else None)
         bombs, walls, arcs = tokens.to_objects(ev, offset)
         notes = tokens.to_notes(ev, offset)
@@ -564,10 +569,20 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         bombs, walls = bombs[bombs["beat"] >= start_beat], walls[walls["beat"] >= start_beat]
         chains = tokens.to_chains(ev, offset, tempo.to_seconds, bombs, walls, args.seed or 0)
         chains = chains[chains["beat"] <= end_beat]
-        fixes = []
+        fixes, settled = [], []
+
+        def settle():
+            nonlocal notes, bombs, arcs, chains, settled
+            if strict and len(notes) > 1:
+                notes, bombs, arcs, chains, did = meaning.settle(notes, bombs, walls, arcs, chains, tempo.to_seconds, speed, not args.no_bombs)
+                settled += did
+        settle()
         if args.ranked:
             notes, bombs, walls, arcs, chains, fixes = ranked.repair(args.ranked, notes, bombs, walls, arcs, chains, tempo.to_seconds, speed, dur)
             say("ranked rules: " + (", ".join(fixes) if fixes else "nothing had to change"))
+            settle()  # a repair can take a note or bomb a reset needed
+        if settled:
+            say("resets: " + ", ".join(settled))
         if late:
             say(f"{late} notes in the song's quiet ending left out")
         secs = tempo.to_seconds(notes["beat"])

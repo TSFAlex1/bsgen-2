@@ -70,6 +70,7 @@ GROUPS = [
         num("off_grid", "Avoid odd timings", 0, 8, 0.5, 0, "Holds back triplets and other off-grid notes where the music has no hit."),
     ]),
     dict(id="patterns", title="Patterns", note="How the notes are laid out", items=[
+        flag("bomb_resets", "Only reset where bombs show it", True, "A hand never has to reset by surprise. Bombs where the saber rests mean a reset, and nothing else does, except a pause of 2 seconds or more."),
         num("cfg", "Push toward the settings", 1, 3, 0.1, 1.5, "How strongly the map model follows stars, style and mapper over its own habits."),
         num("temp", "Pattern variety", 0.4, 1.4, 0.05, None, "Low is safe and repetitive, high is surprising and riskier.", auto=True),
         num("top_p", "Pattern cut-off", 0.5, 1, 0.01, None, "Rules out the least likely placements below this share.", auto=True),
@@ -192,6 +193,7 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
             raise ValueError("Ranked maps need lights. Pick a light show, or turn the ranked rules off.")
         if a.ranked == "scoresaber":
             a.chain_amount = "none"  # that site doesn't allow them
+    a.surprise_resets = not s["bomb_resets"]
     a.no_lights = s["lights"] == "none"
     a.lights = s["lights"] if s["lights"] != "none" else "model"
     a.no_lookup = not s["lookup"]

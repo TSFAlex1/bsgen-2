@@ -213,3 +213,23 @@ def test_the_yardstick_covers_every_trait():
     from bsgen2 import benchmark, check
     t = dict(new=np.ones(4, int), dir=np.zeros(4, int), cont=np.zeros((4, 12)), hand=np.array([0, 1, 0, 1]), cell=np.arange(4))
     assert set(benchmark.traits(t)) == set(check.SPREAD) and min(check.SPREAD.values()) > 0.01
+
+
+def test_rhythm_training_swaps_the_past(monkeypatch):
+    import torch
+
+    from bsgen2.train import rhythm as t
+
+    class Same(torch.nn.Module):
+        def forward(self, frames, sec, stars, style, prev, pad, level, ratings):
+            lg = torch.full((*prev.shape, 9), -20.0)
+            lg[..., 7] = 20.0
+            return lg
+    n, T = 64, 100
+    prev = torch.randint(0, 6, (n, T))
+    b = dict(frames=None, sec=None, stars=torch.zeros(n), prev=prev, pad=torch.zeros(n, T, dtype=torch.bool), level=None, ratings=None)
+    got = t.own_past(Same(), b, None, "cpu", 0.8)
+    part = (got != prev).float().mean(1)
+    assert 0.2 < part.mean() < 0.7 and part.std() > 0.1, "some songs keep most of the mapper's beats, some few"
+    assert (got == 7).any() and (got[:, 0] == prev[:, 0]).float().mean() > 0.9
+    assert torch.equal(t.own_past(Same(), b, None, "cpu", 0.0, stray=0.0), prev)

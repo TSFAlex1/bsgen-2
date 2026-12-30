@@ -6,6 +6,7 @@ from bsgen import data as D
 from bsgen import pattern, tokens
 from bsgen.tokens import AMOUNT_FIELDS, COND_FIELDS, CONTEXT, NOTE, TICKS, VOCAB, WALL, WINDOW
 
+from .. import meaning
 from . import sets
 from .fakes import human_events
 
@@ -45,7 +46,8 @@ def inputs(ev, r, logmel, fps, bt, b, drop=lambda what, p: False):
 class MapWindows(torch.utils.data.Dataset):
     """One item is one 16+32 beat window; training picks a fresh random place in the song every time."""
 
-    def __init__(self, rows, mappers, edges, train=True, per_map=6, mirrored=0.3):
+    def __init__(self, rows, mappers, edges, train=True, per_map=6, mirrored=0.3, rules=True):
+        self.rules = rules  # also say which tokens would break a rule
         self.rows, self.train, self.edges, self.mirrored = rows, train, edges, mirrored
         self.names = {m: i for i, m in enumerate(mappers)}
         self.items = []
@@ -79,6 +81,8 @@ class MapWindows(torch.utils.data.Dataset):
         with np.load(r["file"]) as z:
             logmel, fps, bt = z["logmel"], float(z["fps"]), z[f"{r['name']}.beat_times"]
             ev = human_events(z, r)
+        if self.rules:
+            ev = meaning.in_order(ev)
         if self.train and rng.random() < self.mirrored:
             ev = mirror(ev)
         notes = ev["tick"][ev["kind"] == NOTE]
@@ -93,13 +97,38 @@ class MapWindows(torch.utils.data.Dataset):
             ev_in = ev
         tk = tokens.encode(ev_in, t0, cond)[:D.MAX_TOKENS]
         audio = inputs(ev, r, logmel, fps, bt, b, lambda what, p: what in without or (self.train and rng.random() < p))
-        return audio, torch.tensor(tk), torch.from_numpy(D.loss_mask(tk, t0))
+        mask = D.loss_mask(tk, t0)
+        if not self.rules:
+            return audio, torch.tensor(tk), torch.from_numpy(mask)
+        return audio, torch.tensor(tk), *taught(tk, mask, tick_seconds(bt, b + CONTEXT + r["offset"]), r["njs"] or 16.0)
+
+
+def tick_seconds(bt, beat):
+    """Seconds one tick takes in the 32 beats from `beat` on."""
+    a = int(np.clip(beat, 0, len(bt) - 2))
+    z = min(a + WINDOW, len(bt) - 1)
+    return float(bt[z] - bt[a]) / (z - a) / TICKS
+
+
+def taught(tk, mask, sec, njs):
+    """(which tokens to learn, [(place, token)] that break a rule there). What the mapper did against the rules isn't learned."""
+    at, what, broke = meaning.teach([int(k) for k in tk], sec, njs)
+    mask = mask.copy()
+    mask[broke] = 0
+    keep = mask[at] > 0 if len(at) else np.zeros(0, bool)
+    return torch.from_numpy(mask), torch.from_numpy(np.stack([at[keep], what[keep]], 1))
 
 
 def collate(batch):
+    """(audio, tokens, mask), and with rules the tokens that break one as well: a table of places and tokens per window, filled up with -1."""
     audio = [torch.stack([b[0][i] for b in batch]) for i in range(len(batch[0][0]))]
     n = max(len(b[1]) for b in batch)
     tk, mask = torch.full((len(batch), n), VOCAB.PAD), torch.zeros(len(batch), n)
-    for j, (_, t, m) in enumerate(batch):
+    for j, (_, t, m, *_) in enumerate(batch):
         tk[j, :len(t)], mask[j, :len(m)] = t, m
-    return audio, tk, mask
+    if len(batch[0]) < 4:
+        return audio, tk, mask
+    bad = torch.full((len(batch), max(max(len(b[3]) for b in batch), 1), 2), -1)
+    for j, b in enumerate(batch):
+        bad[j, :len(b[3])] = b[3]
+    return audio, tk, mask, bad
