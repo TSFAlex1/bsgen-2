@@ -49,6 +49,12 @@ The first start installs everything into a `.venv` folder here and downloads the
   "All models as one file" puts every model you use in a single `.bsmodel` file, and one button uses them all after importing. Models that come with the app are only noted in it.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
 
+## Settings and About
+
+The More page has two tabs. **Settings** is for the whole app: colors, size, sounds and notifications when a map is done, shortcuts, your name on maps, Beat Saber's folder (finished maps can be
+unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and an
+update check, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
+
 ## What patterns mean
 
 Bombs where a saber rests, on the bottom row after a down swing, tell that hand to reset. In 361 human difficulties the hand did so 94 times in 100 when they covered both of
@@ -276,5 +282,6 @@ python -m pytest
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
 The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
+While serving it the app tells it the bot's name and picture.
 The pp formula follows [BeatLeader's website](https://github.com/BeatLeader/beatleader-website) (GPL-3.0).
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

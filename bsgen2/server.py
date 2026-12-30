@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.convertors import StringConvertor, register_url_convertor
 
-from . import __version__, pace, paths, relay, settings, shelf
+from . import __version__, options, pace, paths, relay, settings, shelf
 from .data import catalog
 from . import models as kept
 from .jobs import CARD, Job, Queue, explain
@@ -283,6 +283,7 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         raise HTTPException(400, "Add a song first.")
     levels = r.get("levels") or []
     a = settings.to_args(r.get("settings") or {}, levels, audio, youtube, picture, paths.LIBRARY)
+    a.credit = options.get()["credit"]
     a.song_stars = s.get("stars") if r.get("song") else None  # what the page showed for automatic stars
     if youtube:
         use = youtube_login()["use"]
@@ -1009,7 +1010,9 @@ def launch(s, given):
     log = paths.RUNS / f"{s['id']}.out"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w", encoding="utf-8") as f:
-        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, env=dict(os.environ, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_ASK=str(paths.RUNS / "ask.json"), BSGEN2_LOOKS=str(given.get("looks") or 1)))
+        more, how = options.for_training()
+        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, **how, env=dict(os.environ, **more, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_ASK=str(paths.RUNS / "ask.json"), BSGEN2_LOOKS=str(given.get("looks") or 1)))
+    options.step_back(proc)
     train.update(proc=proc, step=s["id"], given=given, log=str(log), began=time.time())
     return " ".join(["python", *cmd[2:]])
 
@@ -1263,15 +1266,82 @@ def train_stop():
 
 
 @app.get("/api/system")
-def system():
+def system(sizes: bool = True):
     out = device_info()
-    size = lambda p: sum(f.stat().st_size for f in p.rglob("*") if f.is_file()) if p.exists() else 0
-    out.update(home=str(paths.HOME), library=size(paths.LIBRARY), uploads=size(paths.UPLOADS), dataset=size(paths.DATA), runs=size(paths.RUNS),
-               python=sys.version.split()[0], platform=sys.platform)
+    if sizes:  # reads every file's size, which can take seconds
+        out.update(library=options.size(paths.LIBRARY), uploads=options.size(paths.UPLOADS), dataset=options.size(paths.DATA), runs=options.size(paths.RUNS))
+    out.update(home=str(paths.HOME), python=sys.version.split()[0], platform=sys.platform)
     step, whole = left_now()
     if step is not None:
         out["training"] = dict(name=next((s["name"] for s in STEPS if s["id"] == train.get("step")), "Training"), left=step if whole is None else whole)
     return out
+
+
+# the app itself
+
+def at_home(request):
+    """Folders and settings of this computer aren't for others in the network, when the app was opened to them."""
+    if request.client and request.client.host not in ("127.0.0.1", "::1", "testclient"):
+        raise HTTPException(403, "Only the computer the app runs on can do this.")
+
+
+@app.get("/api/options")
+def app_options():
+    return dict(options=options.get(), defaults=options.DEFAULTS, cpu=os.cpu_count(), here=options.get()["game_folder"] != "" and Path(options.get()["game_folder"]).is_dir())
+
+
+@app.post("/api/options")
+async def set_options(request: Request):
+    at_home(request)
+    options.put(await request.json())
+    return app_options()
+
+
+@app.get("/api/options/game")
+def find_game():
+    return options.find_game()
+
+
+@app.post("/api/options/show/{what}")
+def show_folder(what: str, request: Request):
+    at_home(request)
+    if what not in options.FOLDERS:
+        raise HTTPException(404)
+    options.show(what)
+    return dict(ok=True)
+
+
+@app.post("/api/options/clear-songs")
+def clear_songs(request: Request):
+    at_home(request)
+    if queue.busy():
+        raise HTTPException(409, "Wait for the map being made to finish first.")
+    freed = options.clear_uploads()
+    songs.clear()
+    return dict(freed=freed)
+
+
+@app.post("/api/library/{name}/game")
+def map_to_game(name: str, request: Request):
+    at_home(request)
+    to, new = options.to_game(on_shelf(name))
+    return dict(folder=str(to), new=new)
+
+
+@app.post("/api/update-check")
+def update_check():
+    return options.update()
+
+
+@app.get("/api/about")
+def about():
+    from . import meaning, ranked
+    from .data.prepare import index
+    rows = index()
+    return dict(version=__version__, build=options.build(), settings=sum(len(g["items"]) for g in settings.GROUPS), presets=len(settings.PRESETS),
+                maps=len(list(paths.LIBRARY.glob("*.zip"))) if paths.LIBRARY.exists() else 0, learned=len(rows), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
+                patterns=[dict(name=n, ref=meaning.REFS.get(k, "")) for k, n in meaning.NAMES.items()],
+                sites=[dict(id=k, name=v["name"], url=v["url"], hand=ranked.BY_HAND[k]) for k, v in ranked.SITES.items()], note=ranked.AI_NOTE)
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
@@ -1283,16 +1353,20 @@ def main():
 
     import uvicorn
     ap = argparse.ArgumentParser(prog="python -m bsgen2", description="BSGen 2: Beat Saber maps from any song, made on this computer.")
-    ap.add_argument("--port", type=int, default=7860)
+    ap.add_argument("--port", type=int, help="7860, or the one chosen under More, Settings")
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 opens the app to everyone on your network")
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
     paths.ensure()
+    mine = options.get()
+    a.port = a.port or mine["port"]
+    if mine["uploads_days"]:
+        options.clear_uploads(days=mine["uploads_days"])
     ensure_ffmpeg()
     if a.host not in ("127.0.0.1", "localhost"):
         hosts.clear()
     relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
-    if not a.no_browser:
+    if not a.no_browser and mine["open_browser"]:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")
     uvicorn.run(app, host=a.host, port=a.port, log_level="warning")

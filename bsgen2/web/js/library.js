@@ -1,7 +1,7 @@
-import {fill, h, api, oops, toast, clock, ago, tempo, bytes, star, sure, icon, I} from './lib.js';
+import {fill, h, api, oops, toast, clock, ago, tempo, bytes, star, sure, icon, I, prefs} from './lib.js';
 import {forget} from './app.js';
 export default async function library(root, app) {
-  let maps = await api('library'), q = '', sort = 'made';
+  let maps = await api('library'), q = '', sort = prefs.sort;
   const grid = h('div', {class: 'cards'}), file = h('input', {type: 'file', id: 'import', class: 'sr', accept: '.zip', onchange: async e => { const f = new FormData(); f.append('file', e.target.files[0]); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (x) { oops(x); } }});
   const top = m => Math.max(0, ...m.levels.map(l => l.est || 0));
   const total = h('p');
@@ -17,6 +17,6 @@ export default async function library(root, app) {
     if (!show.length) fill(grid, h('div', {class: 'empty'}, h('h2', null, maps.length ? 'Nothing matches' : 'No maps yet'), h('p', null, maps.length ? 'Try another word.' : 'Maps you make land here. You can also open any Beat Saber map zip to inspect it.'), !maps.length && h('a', {class: 'button', href: '#studio'}, 'Make one')));
   }
   root.append(file, h('header', {class: 'pagehead'}, h('div', null, h('h1', null, 'Library'), total), h('div', {class: 'row'}, h('input', {type: 'search', placeholder: 'Search', 'aria-label': 'Search the library', oninput: e => { q = e.target.value.toLowerCase(); draw(); }}),
-    h('select', {'aria-label': 'Sort by', onchange: e => { sort = e.target.value; draw(); }}, h('option', {value: 'made'}, 'Newest first'), h('option', {value: 'stars'}, 'Hardest first'), h('option', {value: 'title'}, 'By title')), h('label', {class: 'button', for: 'import'}, 'Open a map zip'))), grid);
+    h('select', {'aria-label': 'Sort by', onchange: e => { sort = e.target.value; draw(); }}, [['made', 'Newest first'], ['stars', 'Hardest first'], ['title', 'By title']].map(([value, t]) => h('option', {value, selected: value === sort}, t))), h('label', {class: 'button', for: 'import'}, 'Open a map zip'))), grid);
   draw();
 }

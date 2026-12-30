@@ -5,6 +5,8 @@ can read your maps without asking the browser, and a map that isn't on BeatSaver
 its code away from the app's controls. The game's stages are not part of it: like the site, it loads each one from BeatLeader the first
 time it is needed, and they are kept in workspace/stages. That is all it is allowed to load from anywhere else.
 """
+import base64
+import json
 import mimetypes
 import os
 import re
@@ -28,6 +30,10 @@ STAGES = "https://cdn.envs.beatleader.com/"
 NAME = re.compile(r"[\w-]+\.[0-9a-f]{12}\.(bsenv|bsobj|bssfx)\.gz")
 LOCAL = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; "
          "worker-src 'self' blob:; connect-src 'self' blob: data:; frame-ancestors 'self' http://{0}:*")
+# The replayer asks BeatLeader who set a replay. The bot has no profile there, and nothing is asked anywhere else, so its name and picture are given here.
+BOT = dict(id="", name="BSGen bot", country="", avatar="data:image/svg+xml;base64," + base64.b64encode(Path(__file__).with_name("web").joinpath("icon.svg").read_bytes()).decode())
+WHO = ("<style>a[href$='/u/0']{display:none!important}</style><script>{const ask=window.fetch,bot=" + json.dumps(BOT) + ";window.fetch=(a,...b)=>/\\/player\\/0$/.test(typeof a==='string'?a:a?.url||'')"
+       "?Promise.resolve(new Response(JSON.stringify(bot),{headers:{'Content-Type':'application/json'}})):ask.call(window,a,...b)}</script>")
 state = dict(port=None, cut_off=False)  # cut_off: BeatLeader could not be reached the last time it was asked
 loading = {}
 
@@ -91,6 +97,10 @@ def make(hosts, find, readable):
                             "<p>The map editor isn't part of this copy. It is on <a style='color:#fff' target='_blank' rel='noopener' "
                             "href='https://replayer.beatleader.com/editor'>replayer.beatleader.com</a>, where you can drop the map's zip.</p>"
                             "<a style='color:#fff' href='javascript:history.back()'>Back to the preview</a>")
+
+    @app.get("/")
+    def front():
+        return HTMLResponse((HERE / "index.html").read_text(encoding="utf-8").replace("<head>", "<head>" + WHO, 1))
 
     if HERE.exists():
         app.mount("/", StaticFiles(directory=HERE, html=True), name="replayer")

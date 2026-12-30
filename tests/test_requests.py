@@ -220,3 +220,10 @@ def test_the_built_in_replayer_is_complete():
         assert got.status_code == 200, at
     wasm = next((relay.HERE / "_app").rglob("bsr_web_bg*.wasm")).relative_to(relay.HERE).as_posix()
     assert r.get("/" + wasm).headers["content-type"] == "application/wasm"
+
+
+def test_the_bot_has_a_name_and_picture_in_the_replayer():
+    r = TestClient(relay.make(server.hosts, server.on_shelf, server.readable))
+    page = r.get("/").text
+    assert page.startswith("<!") and page.count("BSGen bot") == 1 and "data:image/svg+xml;base64," in page
+    assert "BSGen bot" not in (relay.HERE / "index.html").read_text(encoding="utf-8")

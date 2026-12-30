@@ -33,14 +33,14 @@ let toastTimer;
 export function toast(text, bad) {
   const t = $('#toast');
   t.textContent = text; t.className = 'on' + (bad ? ' bad' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', bad ? 7000 : 3500);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', prefs.toast * (bad ? 2000 : 1000));
 }
 export const oops = e => { console.error(e); toast(e.message, true); };
 
 export const clock = s => { s = Math.max(0, Math.round(s || 0)); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`; };
 // about how long, never more exact than it can be
 export const about = s => s == null ? '' : s < 55 ? `~${Math.max(5, Math.ceil(s / 5) * 5)} s` : s < 3570 ? `~${Math.round(s / 60)} min` : s < 36000 ? (([a, b]) => `~${a} h${b ? ` ${b} min` : ''}`)((m => [Math.floor(m / 60), m % 60])(Math.round(s / (s < 7200 ? 300 : 600)) * (s < 7200 ? 5 : 10))) : s < 172800 ? `~${Math.round(s / 3600)} h` : `~${+(s / 86400).toFixed(1)} days`;
-export const doneBy = s => { const t = new Date(Date.now() + s * 1000), days = Math.round((new Date(t).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5); return `done around ${t.toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'})}${days === 1 ? ' tomorrow' : days > 1 ? t.toLocaleDateString(undefined, {weekday: 'long'}).replace(/^/, ' on ') : ''}`; };
+export const doneBy = s => { const t = new Date(Date.now() + s * 1000), days = Math.round((new Date(t).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5); return `done around ${t.toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit', ...(prefs.clock === 'auto' ? {} : {hourCycle: prefs.clock === '24' ? 'h23' : 'h12'})})}${days === 1 ? ' tomorrow' : days > 1 ? t.toLocaleDateString(undefined, {weekday: 'long'}).replace(/^/, ' on ') : ''}`; };
 export const count = n => n == null ? '–' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'K' : Math.round(n).toLocaleString('en');
 export const bytes = b => b == null ? '–' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
 // a tempo with as many decimals as it needs, three at most
@@ -48,6 +48,8 @@ export const tempo = b => String(+(+b).toFixed(3));
 export const fix = (v, d = 1) => v == null || !isFinite(v) ? '–' : (+v).toFixed(d);
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 export const ago = t => { const s = Date.now() / 1000 - t; return s < 90 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : new Date(t * 1000).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'}); };
+// the app's settings, filled in by prefs.js
+export const prefs = {clock: 'auto', toast: 3.5};
 export const store = {get(k, d) { try { return JSON.parse(localStorage.getItem('bsgen2.' + k)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem('bsgen2.' + k, JSON.stringify(v)); } catch {} }};
 export const starHue = s => s == null ? 'var(--dim)' : ['#3fb68b', '#3fb68b', '#3fb68b', '#3aa6c9', '#3aa6c9', '#3d8bff', '#6f7bff', '#6f7bff', '#a066f0', '#a066f0', '#d654b8', '#d654b8', '#f0405f'][clamp(Math.floor(s), 0, 12)];
 export const star = s => h('span', {class: 'star', style: {'--c': starHue(s)}}, h('i'), fix(s, 1) + '★');

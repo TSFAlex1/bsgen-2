@@ -729,7 +729,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     name, sub = ranked.names(title) if args.ranked else (f"{title} (AI map)", "")
     export.write_pack(folder, level_job.result() if level_job else audio_bytes, bpm, name,
                       levels, subtitle=sub, tempo_changes=changes, fmt=args.format, cover=cover, artist=artist,
-                      environment=args.environment)
+                      environment=args.environment, credit=getattr(args, "credit", "") or "")
     details = dict(title=title, artist=artist, ranked=args.ranked, bpm=bpm, seed=args.seed, scene=args.environment, seconds=round(dur, 2),
                    models=dict({k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm")}, critic=str(hub.pick("critic")) if critic_model is not None else "off"),
                    settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser")},

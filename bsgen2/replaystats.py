@@ -16,7 +16,7 @@ import numpy as np
 
 from bsgen import beatmap, bsor, scorestats
 
-from . import paths
+from . import options, paths
 from .data import catalog
 
 FRESH = 6 * 3600
@@ -121,5 +121,5 @@ def report(replay, zip_path, difficulty):
     with beatmap.open_map(zip_path) as z:
         info = beatmap.read_info(z)
     made_here = (Path(zip_path).with_suffix("") / "details.json").exists() or "bsgen" in (info.mapper or "").lower()
-    known = dict.fromkeys(SITES, dict(state="unranked")) if made_here else official(bsor.map_hash(zip_path, info), difficulty)
+    known = dict.fromkeys(SITES, dict(state="unranked")) if made_here else dict.fromkeys(SITES, dict(state="off")) if not options.get()["sites"] else official(bsor.map_hash(zip_path, info), difficulty)
     return dict(stats=stats, made_here=made_here, pp=worth(stats, known))

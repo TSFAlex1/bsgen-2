@@ -10,6 +10,7 @@ const at = (xs, ys, x) => { let i = xs.findIndex(v => v >= x); if (i < 0) return
 // what the score would have earned a person, on the sites that ranked the map
 function worth(P, S, made) {
   const all = [['bl', 'BeatLeader', BL], ['ss', 'ScoreSaber', SS]], sites = all.filter(([k]) => P[k].state === 'ranked'), names = s => all.filter(([k]) => P[k].state === s).map(x => x[1]);
+  if (names('off').length) return panel('If a person had set this score', null, h('p', {class: 'dim'}, 'Looking up ranked maps is turned off under ', h('a', {href: '#more/settings/maps'}, 'More, Settings'), ', so there are no pp.'));
   const lost = names('unreachable'), not = names('unranked'), more = [not.length && sites.length && `Not ranked on ${not[0]}.`, lost.length && `${lost.join(' and ')} couldn’t be reached to see if this is ranked. Open this again when you’re online.`].filter(Boolean).join(' ');
   if (!sites.length) return panel('If a person had set this score', null, h('p', {class: 'dim'}, made ? 'Maps made here aren’t ranked, so there are no pp.' : [not.length && `This difficulty isn’t ranked on ${not.join(' or ')}, so it gives no pp there.`, more].filter(Boolean).join(' ')));
   const boxes = {}, out = h('output', {for: 'what-acc'});

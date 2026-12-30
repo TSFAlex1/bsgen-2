@@ -7,7 +7,7 @@ import traceback
 import uuid
 from pathlib import Path
 
-from . import pace
+from . import options, pace
 
 LINE = re.compile(r"(?:(\w+): )?([\d.]+)★, NJS ([\d.]+): (\d+) notes, ([\d.]+) notes/s")
 STAGES = ("queued", "listening", "rhythm", "mapping", "lights", "replay", "saving", "done")
@@ -143,6 +143,7 @@ class Queue:
         try:
             from bsgen import generate, hub
             a = job.args
+            options.use_threads()
             key = (str(hub.map_model()), a.device)
             if self.loaded.get("key") != key:
                 job.say("loading the models")
@@ -156,6 +157,8 @@ class Queue:
             side = Path(out).with_suffix("") / "details.json"
             if side.exists():  # what the page asked for, so that it can be asked for again
                 side.write_text(json.dumps(dict(json.loads(side.read_text()), request=job.what["request"], took=round(time.time() - job.began))))
+            if line := options.finished(out):
+                job.log.append((round(time.time() - job.began, 1), line))
             job.state, job.stage = "done", "done"
             job.pace.finished(job.began)
         except Stopped:

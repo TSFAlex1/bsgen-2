@@ -1,5 +1,6 @@
 import {fill, h, api, oops, toast, clock, fix, tempo, store, star, starHue, icon, I} from './lib.js';
 import preview from './preview.js';
+import {toGame} from './prefs.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
 const RED = 'var(--red)', BLUE = 'var(--blue)', KIND = {'surprise reset': 'Surprise reset', 'ignored bombs': 'Misleading bombs', reset: 'Reset', handclap: 'Handclap', 'stacked hitbox': 'Stacked hitbox', 'bomb on note': 'Bomb on a note'};
@@ -72,7 +73,7 @@ export default async function viewer(root, app, [name, want]) {
       D.models && panel('How it was made', D.took ? `In ${clock(D.took)}.` : null, h('dl', {class: 'plan'}, [['Map model', D.models.map], ['Rhythm model', D.models.rhythm], ['Critic', ['bsgen 1.5', 'off'].includes(D.models.critic) ? 'Off' : D.models.critic], ['Seed', D.seed], ['Hits on a sound', m.on_sound ? Math.round(m.on_sound.value * 100) + '%' : null], ['Drafts per phrase', D.settings?.candidates], ['Lights for', D.scene]].filter(x => x[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v).split(/[\\/]/).slice(-2).join('/'))))),
         R && h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: () => { store.set('settings', R.settings || {}); const all = app.meta.difficulties.map(d => ({name: d.name, on: false, stars: d.stars, njs: null, offset: null})); (R.levels || []).forEach(l => { const i = all.findIndex(x => x.name === l.name); if (i >= 0) all[i] = {...all[i], ...l, stars: l.stars ?? all[i].stars, auto: l.stars == null, on: true}; }); store.set('levels', all); store.set('preset', null); app.go('studio'); toast('Settings copied to the studio'); }}, 'Use these settings again'))));
   }
-  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
+  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
     h('div', {class: 'front'}, show3d.box, h('div', {class: 'song-line'}, line)), tiles, body);
   show(L);
   return () => show3d.close();
