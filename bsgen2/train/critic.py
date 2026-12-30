@@ -153,13 +153,11 @@ def main():
         v = evaluate(avg.model, val, dev)
         count.at(ep + 1)
         log(event="eval", epoch=ep + 1, loss=float(np.mean(run or [0])), **v)
+        misses = 0 if v["auc"] > best else misses + 1
         if v["auc"] >= best:
             best = v["auc"]
             common.save(log.folder / "best.pt", model={k: x.float().cpu() for k, x in avg.model.state_dict().items()},
                         config=avg.model.config, eval=v)
-            misses = 0
-        else:
-            misses += 1
         if live.over() or live.enough(misses):
             break
     count.done(ep + 1)
