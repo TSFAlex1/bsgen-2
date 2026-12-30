@@ -142,3 +142,70 @@ def test_updates(monkeypatch, there, state):
     monkeypatch.setattr(options, "build", lambda: dict(branch="main"))
     monkeypatch.setattr(options, "_git", lambda *a, wait=0: dict([("ls-remote", there and there + " ref"), ("rev-parse", "same"), ("merge-base", "" if there == "older" else None)]).get(a[0]) if there != "" or a[0] != "ls-remote" else "")
     assert options.update()["state"] == state
+
+
+def git(where, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=where, check=True, capture_output=True)
+
+
+@pytest.fixture
+def copy(tmp_path, monkeypatch):
+    """A copy of a small repository that has something newer since."""
+    there, here = tmp_path / "there", tmp_path / "here"
+    there.mkdir()
+    git(there, "init", "-b", "main")
+    (there / "a.txt").write_text("1")
+    git(there, "add", "."), git(there, "commit", "-m", "One")
+    git(tmp_path, "clone", str(there), str(here))
+    (there / "a.txt").write_text("2")
+    git(there, "commit", "-am", "Two")
+    monkeypatch.setattr(options.paths, "ROOT", here)
+    monkeypatch.setattr(server, "running", dict(id="x"))
+    return here
+
+
+def test_updating(copy):
+    (copy / "mine.txt").write_text("stays")
+    found = web.post("/api/update-check").json()
+    assert found["state"] == "newer" and found["news"] == ["Two"] and (copy / "a.txt").read_text() == "1"
+    got = web.post("/api/update").json()
+    assert got["state"] == "updated" and got["news"] == ["Two"] and (copy / "a.txt").read_text() == "2" and (copy / "mine.txt").exists()
+    assert options.update()["state"] == "newest" and web.get("/api/about").json()["updated"]
+    assert "Restart it first" in web.post("/api/train/data", json={}).json()["detail"]  # old and new files don't mix
+
+
+def test_an_update_never_throws_anything_away(copy):
+    (copy / "a.txt").write_text("mine")
+    r = web.post("/api/update")
+    assert r.status_code == 400 and "a.txt" in r.json()["detail"] and (copy / "a.txt").read_text() == "mine"
+    assert not server.running.get("updated") and not server.running["updating"]
+    git(copy, "commit", "-am", "Mine")
+    r = web.post("/api/update")
+    assert r.status_code == 400 and "changes of its own" in r.json()["detail"] and (copy / "a.txt").read_text() == "mine"
+
+
+def test_no_restart_in_the_middle_of_something(copy, monkeypatch):
+    class Going:
+        should_exit = False
+    server.running.update(server=Going(), port=None)
+    monkeypatch.setattr(server, "train_running", lambda: True)
+    assert web.post("/api/restart").status_code == web.post("/api/update").status_code == 409
+    monkeypatch.setattr(server, "train_running", lambda: False)
+    assert web.post("/api/restart").json() == dict(id="x", port=options.get()["port"]) and web.get("/api/alive").json()["id"] == "x"
+    import time
+    time.sleep(0.8)
+    assert server.running["server"].should_exit
+
+
+def test_windows_gets_a_minimised_window(monkeypatch):
+    class Info:
+        dwFlags = wShowWindow = 0
+    ran = {}
+    monkeypatch.setattr(options, "os", type("os", (), dict(name="nt", environ={"A": "b"})))
+    monkeypatch.setattr(subprocess, "STARTUPINFO", Info, raising=False)
+    monkeypatch.setattr(subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_CONSOLE", 16, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **k: ran.update(k, cmd=cmd))
+    options.start_again(["--no-browser"])
+    assert ran["cmd"] == [sys.executable, str(paths.ROOT / "launch.py"), "--no-browser"] and ran["env"] == dict(A="b", BSGEN2_RESTARTED="1")
+    assert (ran["startupinfo"].dwFlags, ran["startupinfo"].wShowWindow, ran["creationflags"]) == (1, 7, 16)

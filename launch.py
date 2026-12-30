@@ -52,7 +52,7 @@ def setup():
         return
     if sys.version_info < (3, 10):
         sys.exit("Python 3.10 or newer is needed.")
-    print("First start: setting things up in .venv. This happens once.", flush=True)
+    print("Installing the packages this update needs." if STAMP.exists() else "First start: setting things up in .venv. This happens once.", flush=True)
     if not PY.exists():
         run(sys.executable, "-m", "venv", VENV)
         run(PY, "-m", "pip", "install", "--upgrade", "pip")
@@ -84,4 +84,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as e:
+        if e.code and os.name == "nt" and os.environ.get("BSGEN2_RESTARTED"):  # its window would close before anybody could read why
+            if isinstance(e.code, str):
+                print(e.code)
+            input("\nThe app didn't start. Press Enter to close this window.")
+        raise

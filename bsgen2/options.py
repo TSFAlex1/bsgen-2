@@ -225,8 +225,49 @@ def build():
     return dict(commit=got[0], date=got[1], change=got[2], branch=_git("rev-parse", "--abbrev-ref", "HEAD")) if len(got) == 3 else {}
 
 
+def _said(r):
+    return " ".join((r.stderr or r.stdout or "").split())[-400:]
+
+
+def _git_says(*args, wait=300):
+    """For what may go wrong: raises with git's own words."""
+    try:
+        r = subprocess.run(["git", *args], cwd=paths.ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=wait,
+                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never", LC_ALL="C"))
+    except OSError:
+        raise ValueError("git wasn't found on this computer.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("GitHub took too long to answer. Try again.") from None
+    if r.returncode:
+        raise ValueError(_said(r) or "git stopped without saying why.")
+    return r.stdout.strip()
+
+
+def news(there):
+    """What changed since the version that is here, newest first."""
+    return (_git("log", "--no-merges", "-50", "--format=%s", f"HEAD..{there}") or "").splitlines()
+
+
+def install():
+    """Gets the newest version and puts it in place. Only ever moves forward: nothing that was changed or added here is thrown away."""
+    now = update()
+    if now["state"] != "newer":
+        raise ValueError(now["say"])
+    _git_says("fetch", "origin", f"refs/heads/{build()['branch']}")
+    there = _git_says("rev-parse", "FETCH_HEAD")
+    changes = news(there)
+    if _git("merge-base", "--is-ancestor", "HEAD", there) is None:
+        raise ValueError("This copy has changes of its own that were committed with git, so it can't update by itself. Nothing was changed.")
+    try:
+        _git_says("merge", "--ff-only", "--no-edit", there)
+    except ValueError as e:
+        files = re.search(r"overwritten by merge: (.+?) (?:Please|Aborting)", str(e))
+        raise ValueError(f"Files that were changed here are in the way: {files[1]}. Nothing was updated." if files else f"The update couldn't be put in place. git says: {e}") from None
+    return dict(state="updated", say="Updated. Restart the app to use it.", news=changes, build=build())
+
+
 def update():
-    """Asks where the code came from whether there is something newer. Nothing is downloaded."""
+    """Asks where the code came from whether there is something newer. The app stays as it is."""
     b = build()
     if not b:
         return dict(state="unknown", say="This copy wasn't made with git, so it can't be compared. Get the newest one from where you got this.")
@@ -238,4 +279,19 @@ def update():
     there = there.split()[0]
     if there == _git("rev-parse", "HEAD") or _git("merge-base", "--is-ancestor", there, "HEAD") is not None:
         return dict(state="newest", say="You have the newest version.")
-    return dict(state="newer", say="There is a newer version. Close the app, run git pull in its folder and start it again.")
+    got = _git("fetch", "origin", f"refs/heads/{b['branch']}", wait=120) is not None  # only so that it can say what is new
+    return dict(state="newer", say="There is a newer version.", news=news(there) if got else [])
+
+
+def start_again(args):
+    """Starts launch.py once more, which also installs packages an update needs. On Windows that is a window of its own, minimised.
+    Elsewhere it goes on in the same terminal, so there this never returns."""
+    cmd, env = [sys.executable, str(paths.ROOT / "launch.py"), *args], dict(os.environ, BSGEN2_RESTARTED="1")
+    if os.name == "nt":
+        how = subprocess.STARTUPINFO()
+        how.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        how.wShowWindow = 7  # minimised, without taking the keyboard away from what is in front
+        return subprocess.Popen(cmd, cwd=paths.ROOT, env=env, startupinfo=how, creationflags=subprocess.CREATE_NEW_CONSOLE)
+    os.chdir(paths.ROOT)
+    sys.stdout.flush(), sys.stderr.flush()
+    os.execve(sys.executable, cmd, env)

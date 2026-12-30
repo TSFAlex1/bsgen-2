@@ -52,8 +52,12 @@ The first start installs everything into a `.venv` folder here and downloads the
 ## Settings and About
 
 The More page has two tabs. **Settings** is for the whole app: colors, size, sounds and notifications when a map is done, shortcuts, your name on maps, Beat Saber's folder (finished maps can be
-unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and an
-update check, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
+unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and
+updates, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
+
+**Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" starts `launch.py` again, which also installs packages the update needs. On Windows that's a new,
+minimised window in the taskbar and the old one closes; elsewhere it goes on in the same terminal. The page opens again by itself. Your maps, models and settings stay. It needs
+a copy made with `git clone`, waits until nothing is being made or trained, and stops without touching anything if you changed the same files yourself.
 
 ## What patterns mean
 

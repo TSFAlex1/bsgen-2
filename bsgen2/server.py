@@ -37,6 +37,7 @@ class ShelfName(StringConvertor):
 register_url_convertor("shelf", ShelfName())
 queue = Queue()
 songs, reports, train = {}, {}, {}
+running = dict(id=uuid.uuid4().hex)  # this start of the app, and whether it was updated since
 hosts = {"127.0.0.1", "localhost", "[::1]", "testserver"}
 
 
@@ -50,6 +51,8 @@ async def only_this_page(request: Request, call_next):
     path = request.scope["path"]  # request.url cuts names at a "#"
     if request.method not in ("GET", "HEAD") and origin and re.sub(r"^https?://", "", origin) != request.headers.get("host"):
         return JSONResponse({"detail": "Requests from other sites aren't allowed."}, 403)
+    if (running.get("updated") or running.get("updating")) and request.method not in ("GET", "HEAD") and not path.startswith(("/api/restart", "/api/update", "/api/options")):
+        return JSONResponse({"detail": "The app was updated. Restart it first, under More, About." if running.get("updated") else "The app is updating. Wait a moment."}, 409)  # new files and old ones don't mix
     r = await call_next(request)
     if not path.startswith(("/api/library", "/api/replays")):
         r.headers["Cache-Control"] = "no-cache"
@@ -1366,18 +1369,78 @@ def update_check():
     return options.update()
 
 
+def not_now():
+    """An update or a restart in the middle of something would break it."""
+    if train_running():
+        raise HTTPException(409, "A model is training. Wait for it to finish, or stop it on the Train page.")
+    if queue.busy():
+        raise HTTPException(409, "A map is being made. Wait for it to finish first.")
+    if any(w.get("state") == "playing" for w in watching.values()):
+        raise HTTPException(409, "The bot is playing a map. Wait for it to finish first.")
+
+
+@app.post("/api/update")
+def update_now(request: Request):
+    at_home(request)
+    with updating:
+        not_now()
+        if running.get("updated"):
+            return running["updated"]
+        running["updating"] = True
+        try:
+            running["updated"] = got = options.install()
+        finally:
+            running["updating"] = False
+        return got
+
+
+updating = threading.Lock()
+
+
+@app.get("/api/alive")
+def alive():
+    return dict(id=running["id"])
+
+
+@app.post("/api/restart")
+def restart(request: Request):
+    """Ends this app and starts it again. `port` is where it will be."""
+    at_home(request)
+    with updating:
+        not_now()
+        if "server" not in running:
+            raise HTTPException(409, "The app wasn't started by itself, so it can't restart itself. Close it and start it again.")
+        if not running.get("again"):
+            running["again"] = True
+            threading.Timer(0.5, lambda: setattr(running["server"], "should_exit", True)).start()
+    return dict(id=running["id"], port=running["port"] or options.get()["port"])
+
+
 @app.get("/api/about")
 def about():
     from . import meaning, ranked
     from .data.prepare import index
     rows = index()
-    return dict(version=__version__, build=options.build(), settings=sum(len(g["items"]) for g in settings.GROUPS), presets=len(settings.PRESETS),
+    return dict(version=__version__, updated=bool(running.get("updated")), build=options.build(), settings=sum(len(g["items"]) for g in settings.GROUPS), presets=len(settings.PRESETS),
                 maps=len(list(paths.LIBRARY.glob("*.zip"))) if paths.LIBRARY.exists() else 0, learned=len(rows), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
                 patterns=[dict(name=n, ref=meaning.REFS.get(k, "")) for k, n in meaning.NAMES.items()],
                 sites=[dict(id=k, name=v["name"], url=v["url"], hand=ranked.BY_HAND[k]) for k, v in ranked.SITES.items()], note=ranked.AI_NOTE)
 
 
 app.mount("/", StaticFiles(directory=WEB, html=True), name="web")
+
+
+def wait_for(host, port, seconds=20):
+    """After a restart: until the last one has let go of its address."""
+    import socket
+    for turn in range(seconds * 5):
+        with socket.socket() as s:
+            if os.name != "nt":
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                return s.bind((host, port))
+            except OSError:
+                time.sleep(0.2)
 
 
 def main():
@@ -1392,14 +1455,24 @@ def main():
     a = ap.parse_args()
     paths.ensure()
     mine = options.get()
+    running["port"] = a.port  # only if it was asked for
     a.port = a.port or mine["port"]
     if mine["uploads_days"]:
         options.clear_uploads(days=mine["uploads_days"])
     ensure_ffmpeg()
     if a.host not in ("127.0.0.1", "localhost"):
         hosts.clear()
+    if os.environ.pop("BSGEN2_RESTARTED", None):
+        wait_for(a.host, a.port)
     relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
     if not a.no_browser and mine["open_browser"]:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")
-    uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
+    running["server"] = server = uvicorn.Server(uvicorn.Config(app, host=a.host, port=a.port, log_level="warning", timeout_graceful_shutdown=3))
+    server.run()
+    if not server.started:
+        sys.exit(3)
+    if running.get("again"):
+        print("Starting again...", flush=True)
+        options.start_again(["--host", a.host, "--no-browser", *(["--port", str(running["port"])] if running["port"] else [])])
+        os._exit(0)  # whatever still runs in the background must not hold the window open
