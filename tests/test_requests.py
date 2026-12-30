@@ -161,12 +161,17 @@ def test_the_download_gets_the_filters(monkeypatch, tmp_path):
     ran = []
 
     class Done:
+        pid = 0
         def __init__(self, cmd, **k): ran.append(cmd)
         def poll(self): return 0
+        def wait(self, *a): return 0
     monkeypatch.setattr(server.subprocess, "Popen", Done)
     monkeypatch.setitem(server.train, "proc", None)
     r = web.post("/api/train/data", json={"maps": 50, "filters": {"styles": ["speed", "nope"], "stars": [8, 12]}})
     assert r.status_code == 200
+    end = time.time() + 20
+    while server.auto_running() and time.time() < end:  # it is started by a thread
+        time.sleep(0.02)
     got = json.loads(ran[0][ran[0].index("--filters") + 1])
     assert got["styles"] == ["speed"] and got["stars"] == [8, 12] and "--maps" in ran[0]
     monkeypatch.setitem(server.train, "proc", None)
