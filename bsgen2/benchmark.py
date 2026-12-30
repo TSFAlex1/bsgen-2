@@ -130,7 +130,7 @@ def write_one(x):
 
     from .data import sets
     row, which, tries, hot, *dev = x
-    dev = dev[0] if dev else "cpu"
+    dev, seed = dev[0] if dev else "cpu", dev[1] if len(dev) > 1 else 7
     torch.set_num_threads(1)
     from bsgen import hub, rhythm
     m = rhythm.loaded(str(which or hub.base_rhythm()), dev)
@@ -139,7 +139,7 @@ def write_one(x):
     human, off = sets.hit_ticks(notes, row["offset"]), row["offset"]
     if hot is not None:
         m.temp_add = hot
-    t = rhythm.best_of(m, logmel, fps, bt, off, row["n_beats"], row["stars"], tries, dev=dev, gen=torch.Generator(device=dev).manual_seed(7))
+    t = rhythm.best_of(m, logmel, fps, bt, off, row["n_beats"], row["stars"], tries, dev=dev, gen=torch.Generator(device=dev).manual_seed(seed))
     return row["id"], bool(which), rhythm_marks(np.asarray(t), human, logmel, fps, bt, off) if len(t) > 9 else None
 
 

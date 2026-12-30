@@ -49,6 +49,26 @@ The first start installs everything into a `.venv` folder here and downloads the
   "All models as one file" puts every model you use in a single `.bsmodel` file, and one button uses them all after importing. Models that come with the app are only noted in it.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
 
+## What patterns mean
+
+Bombs where a saber rests, on the bottom row after a down swing, tell that hand to reset. In 361 human difficulties the hand did so 94 times in 100 when they covered both of
+its lanes, and less than once in 100 when bombs were only elsewhere. A reset without them comes as a surprise, which ScoreSaber (G.1.A) and BeatLeader (R5.C) object to. So:
+
+- **While a map is written**, a hand can only reset once bombs have shown it, or after a pause of two seconds or more. Once they have, it does reset.
+- **At the end** every difficulty is read again. A surprise reset that is left gets bombs, or loses one note, and bombs that ask for a reset nobody makes are removed.
+- **In training** the map model is marked down for believing in moves that are against the rules: surprise resets, ignored bombs, handclaps, notes in the other
+  hand's way, cuts in one swing that don't fit together and notes hidden at eye height. Where a mapper breaks one of these rules, that note isn't learned from.
+- **On the map page** surprise resets and misleading bombs are listed under "Worth a look".
+
+"Only reset where bombs show it" under Patterns turns the first two off. The rules are in one place, `bsgen2/meaning.py`.
+
+## Tempo
+
+The tempo is found to three decimals. Every beat in the song gives its own time, and a line through all of them settles the last digits. A round tempo (whole, then .5, .1, .01) is used
+when the grid then stays within 10, 6, 4 and 3 ms to the end of the song. On 130 songs with one
+steady tempo that weren't used to set this up, 89% now come out exactly as the mapper had them, to three decimals, up from 33%. Two things it doesn't settle: whether a song is counted at
+one speed or at twice that, where it agreed with the mapper on about 9 songs in 10, as before, and songs that aren't steady, whose grid follows the music instead.
+
 ## Ranked rules
 
 Set "Make it by the rules of" to BeatLeader or ScoreSaber, or use one of the two presets. While making the map this:
@@ -140,7 +160,14 @@ on from their last save with "Carry on" in the list of steps.
   the trained one are tried as well, and whichever writes closest to people is kept. This is judged on songs newer than bsgen 1.5.3, because older ones mislead: a rhythm
   model trained for an hour here looked 20% closer to people than the original on songs like the ones it had learned from, and was 24% further off on 48 newer ones. The
   mixture at 35% was level with the original there (2% closer, [-6, 11]).
+- **Listening instead of copying.** That rhythm model had always been handed the mapper's last beats while it learned, so it learned to copy them. A model trained overnight
+  that way still named 46% of the beats right when it got the wrong song, where the original got 33%, and fewer than the original (46% against 54%) when the last beats were wrong.
+  Now up to 80% of the past beats are its own guesses, and what it hears in the music alone counts when the best step is picked. After a few hundred small steps here, the
+  new way got 50% right with the wrong last beats, and the old way 43%. Written alone on 24 new songs, neither was clearly different from the original (3% further off, ±12, and 12%, ±14),
+  so whether it wins on a full run is for the test on your computer to say.
+- **A finer test.** Up to 100 new songs instead of about 45, every rhythm written twice, and a map score that no longer rewards playing it safe.
 - **The test.** That one and the original then write other new songs, which it was neither trained nor picked on. Only a clear win counts.
+  For the map model the test also counts patterns against the rules: clearly fewer of them make an otherwise equal model the better one.
 - **Extra goes.** If the map or rhythm model isn't clearly better by then, it is trained again, from the best so far when that is ahead, up to twice.
   The rules on the Train page say how often. Because more tests are more chances to be lucky, each has to clear a higher bar.
 
@@ -231,7 +258,7 @@ at the end of training; `check` is for training you stopped early. The Models pa
 1. Timing finds the tempo and beat grid, following songs that drift.
 2. The rhythm model decides when notes come.
 3. A pattern plan and the map model place notes, bombs, walls and arcs, 32 beats at a time.
-4. Several drafts are written for each 32 beats, and a playtester made of plain rules keeps the one with the fewest resets, twisted wrists,
+4. Several drafts are written for each 32 beats, and a playtester made of plain rules keeps the one with the fewest surprise resets, twisted wrists,
    tangled hands and moves people don't map.
 5. A star model rates the result, and it is made again if it is far from the stars asked for.
 6. The lighting model writes the show.

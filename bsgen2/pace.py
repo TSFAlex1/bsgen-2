@@ -13,7 +13,7 @@ from statistics import median
 from . import live, paths
 
 # seconds for one of each on a laptop RTX 4060, before this computer has done any
-USUAL = dict(maps=0.6, replays=0.6, check_rhythm=8, check_map=20, check_player=6, fakes=8, critic=15)
+USUAL = dict(maps=0.6, replays=0.6, check_rhythm=16, check_map=20, check_player=6, fakes=8, critic=15)
 SLOWER = 8  # without a graphics card, for all but the downloads
 DOWNLOADS = ("maps", "replays")
 CHECKED = 100  # songs a trainer checks its result on

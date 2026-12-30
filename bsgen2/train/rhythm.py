@@ -92,41 +92,6 @@ def score(held, alone):
     return 0.7 * held + 0.3 * alone
 
 
-@torch.no_grad()
-def entropies(model, rows, dev, temps, batch=4, crop=512):
-    """How open the choice of each beat is at these temperatures, in nats."""
-    model.eval()
-    ds = sets.Songs(rows, model.vocab, train=False, crop=crop, detail=bool(model.config.get("detail")))
-    out, n = np.zeros(len(temps)), 0.0
-    for i in range(0, len(rows), batch):
-        b = {k: v.to(dev) for k, v in sets.collate([ds[j] for j in range(i, min(i + batch, len(rows)))]).items()}
-        style = torch.full((len(b["stars"]),), rhythm.style_index(None), device=dev)
-        with common.autocast(dev):
-            lg = model(b["frames"], b["sec"], b["stars"], style, b["prev"], b["pad"], b["level"], b["ratings"])
-        for k, t in enumerate(temps):
-            lp = torch.log_softmax(lg.float() / t, -1)
-            out[k] += float((-(lp.exp() * lp.clamp(min=-60)).sum(-1) * b["weight"]).sum())
-        n += float(b["weight"].sum())
-    return out / n
-
-
-USUAL = 0.8  # bsgen.rhythm.TEMP
-TEMPS = np.arange(0.4, 1.45, 0.05)
-
-
-def usual_openness(rows, dev):
-    first = rhythm.load(str(hub.base_rhythm()), "cpu").to(dev)
-    return float(entropies(first, rows, dev, [USUAL + first.temp_add])[0])
-
-
-def as_open(model, rows, dev, goal):
-    """Sets the temperature the model writes with so that it takes as many chances as the original does. The original is too sure of itself and is
-    drawn from hotter to make up for it; training cures that, and with the old temperature on top the rhythms came out random."""
-    got = entropies(model, rows, dev, TEMPS)
-    model.temp_add = round(float(np.interp(goal, np.maximum.accumulate(got), TEMPS)) - USUAL, 3)
-    return model.temp_add
-
-
 def pack(model):
     return dict(model={k: v.float().cpu() for k, v in model.state_dict().items()}, config=model.config,
                 patterns=[list(p) for p in model.vocab.patterns], usual=model.usual, temp_add=model.temp_add)
@@ -170,7 +135,7 @@ def main():
     log(event="start", device=dev, train=len(rows), held=len(held), steps=total if not a.minutes else None)
     base, alone = measure(model, held, dev)
     log(event="eval", step=step, held=base, alone=alone, note="before training")
-    shown, goal = base, usual_openness(held[:24], dev)
+    shown = base
     seen, clock, misses = time.time(), live.Clock(a.minutes or 1e9), 0
 
     def tell(part):
@@ -213,7 +178,6 @@ def main():
                 misses = 0 if v < best else misses + 1
                 if v < best:
                     best, shown = v, held_out
-                    as_open(avg.model, held[:24], dev, goal)
                     common.save(log.folder / "best.pt", **pack(avg.model), step=step, held=held_out, before=base)
                 common.save(last, **pack(avg.model), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best, scored=True)
                 seen = time.time()

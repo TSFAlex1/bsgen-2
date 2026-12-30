@@ -68,19 +68,21 @@ def pool(device):
 def rhythm_far(rows, versions, device, say, tick=lambda n: None):
     """How far each version's rhythm is from the human's, song by song: hits, gaps between them, density, repetition and loudness.
     `versions` is {name: weights, or None for the original}; the first one sets the scale."""
-    got, names = {}, list(versions)
-    todo = [(n, r) for r in rows for n in names]
+    got, names, seeds = {}, list(versions), (7, 8)  # every song twice, since luck in one draft is most of the difference
+    todo = [(n, r, s) for r in rows for n in names for s in seeds]
+    each = len(names) * len(seeds)
     with pool(device) as ex:
-        for k, ((n, _), (i, _, m)) in enumerate(zip(todo, ex.map(benchmark.write_one, [(r, versions[n] and str(versions[n]), 8, None, device) for n, r in todo]))):
-            got.setdefault(i, {})[n] = m
-            tick((k + 1) / len(names))
-            if (k + 1) % (10 * len(names)) == 0:
-                say(f"rhythm model: {(k + 1) // len(names)} of {len(rows)} songs")
-    songs = [g for g in got.values() if all(g.get(n) for n in names)]
+        for k, ((n, _, _), (i, _, m)) in enumerate(zip(todo, ex.map(benchmark.write_one, [(r, versions[n] and str(versions[n]), 8, None, device, s) for n, r, s in todo]))):
+            if m:
+                got.setdefault(i, {}).setdefault(n, []).append(m)
+            tick((k + 1) / each)
+            if (k + 1) % (10 * each) == 0:
+                say(f"rhythm model: {(k + 1) // each} of {len(rows)} songs")
+    songs = [{n: {k: np.mean([m[k] for m in ms]) for k in ms[0]} for n, ms in g.items()} for g in got.values() if all(g.get(n) for n in names)]
     keys = ("miss", "gaps", "density", "repeats", "loudness")
     table = {n: np.array([[1 - g[n]["match"] if k == "miss" else g[n][k] for k in keys] for g in songs]).reshape(-1, len(keys)) for n in names}
     usual = table[names[0]].mean(0) + 1e-6 if songs else 1
-    return "Distance from the human", {n: (t / usual).mean(1) for n, t in table.items()}
+    return "Distance from the human", {n: np.sqrt(t / usual).mean(1) for n, t in table.items()}  # the root, so that one odd song doesn't decide
 
 
 def apart(human, drafts):
@@ -221,17 +223,13 @@ def mixed(kind, path, share, out):
     from .train import common
     if kind == "rhythm":
         from .train import rhythm
-        base = rhythm.with_detail(hub.base_rhythm())
-        first = base.state_dict()
+        first = rhythm.with_detail(hub.base_rhythm()).state_dict()
     else:
         first = sample.read_checkpoint(hub.base(kind))["model"]
     new = torch.load(path, map_location="cpu", weights_only=False)
     for k, v in new["model"].items():
         if k in first and v.is_floating_point() and first[k].shape == v.shape:
             new["model"][k] = torch.lerp(first[k].float(), v.float(), share)
-    if kind == "rhythm":
-        hot = base.temp_add
-        new["temp_add"] = hot + share * (new.get("temp_add", hot) - hot)
     common.save(out, **dict(new, mix=share))
     return out
 
