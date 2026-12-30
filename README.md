@@ -186,9 +186,20 @@ the app keeps using the original.
 ### The replay model
 
 This is the one that plays finished maps for the replay. "Train everything" trains it once, for 30 minutes to 5 hours depending on the plan, and leaves it out from then on
-unless you tick "Train again". It learns from replays of real people on [BeatLeader](https://beatleader.com), for the maps you have: clean plays with at least 90% accuracy, no
-modifiers and no pauses. Of each only the movements are kept, without names. Replays that miss the notes by this app's own rules, for example because the player moved
+unless you tick "Train again". It learns from replays of real people on [BeatLeader](https://beatleader.com), for the maps you have: whole plays without
+modifiers or pauses. Of each only the movements are kept, without names. Replays that miss the notes by this app's own rules, for example because the player moved
 their room, are left out. Then both versions play unseen maps without help, and the new one is used once it loses clearly fewer points. If BeatLeader can't be reached, the other steps carry on.
+
+### Which replays it learns from
+
+The step "Get replays of people" downloads them, as many as you ask for. "Replays to learn from" on the Train page sets which ones:
+
+- **the play**: accuracy from and to, most mistakes, full combos only, only players from the top 10,000, 1,000 or 100, the best scores or plays from all over the leaderboard,
+  and how many replays of one difficulty. Usually that's at least 90% accuracy, at most 1% mistakes and the two best of each difficulty.
+- **the map that was played**: difficulties, stars, ranked only. Replays always come from the maps you have, and the filters for maps count too.
+
+Like those for maps, these filters hold for what is already here, and the page shows how many fit. "Downloaded replays" beside them shows what you have and can remove it.
+Replays only teach the replay model. The rhythm and map models learn from maps, because a replay shows how a map was played, not how to make one.
 
 ### Which maps it learns from
 
@@ -214,6 +225,10 @@ python launch.py train data --maps 3000
 ```
 
 ```bash
+python launch.py train replays --replays 800
+```
+
+```bash
 python launch.py train rhythm --minutes 90
 ```
 
@@ -226,7 +241,7 @@ python launch.py train phrases --minutes 240 --rounds 3
 ```
 
 ```bash
-python launch.py train player --minutes 60 --replays 800
+python launch.py train player --minutes 60
 ```
 
 ```bash

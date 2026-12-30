@@ -2,7 +2,7 @@
 
     python -m bsgen2.train.player --minutes 60 --replays 800
 
-It starts from the released 1.5 one and gets the replays from BeatLeader first. In the end both versions play the same unseen maps
+It starts from the released 1.5 one and learns from the replays data/replays.py got, or gets some first. In the end both versions play the same unseen maps
 without any help, and the new one is used only if it loses fewer points.
 """
 import argparse
@@ -46,7 +46,7 @@ def main():
     ap.add_argument("--out", default=str(paths.RUNS / "player"))
     ap.add_argument("--init")
     ap.add_argument("--minutes", type=float, default=60)
-    ap.add_argument("--replays", type=int, default=800, help="how many to have; those here already count")
+    ap.add_argument("--replays", type=int, default=0, help="get more until there are so many; without it, 800 if there are too few to learn from")
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--accum", type=int, default=1)
     ap.add_argument("--lr", type=float, default=2e-5)
@@ -59,8 +59,9 @@ def main():
     dev = common.device(a.device)
     torch.manual_seed(0)
     after = a.minutes * 60 + pace.checking("player")
+    more = a.replays or (800 if sum(map(len, replays.usable(a.data).values())) < 25 else 0)
     try:
-        replays.gather(a.data, a.replays, log=lambda m: print(m, flush=True), after=after)
+        more and replays.gather(a.data, more, log=lambda m: print(m, flush=True), after=after)
     except replays.Unreachable as e:
         raise SystemExit(str(e))
     if live.over():
@@ -70,7 +71,7 @@ def main():
     try:
         train, held = replays.pack(a.data, packed, dev)
         if train < 20 or held < 2:
-            raise SystemExit("Too few of the maps here have good replays. Download more maps first.")
+            raise SystemExit("Too few replays fit. Get more of them, loosen their filters, or download more maps first.")
         fit_model(a, dev, log, packed, train, held)
     finally:
         shutil.rmtree(packed, ignore_errors=True)

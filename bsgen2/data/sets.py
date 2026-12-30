@@ -17,10 +17,10 @@ def split_of(r):
     return "val" if r["split"] == "train" and zlib.crc32(str(r["song"]).encode()) % 20 == 0 else r["split"]
 
 
-def diffs(folder=paths.DATA, split="train", min_grid=0.9):
+def diffs(folder=paths.DATA, split="train", min_grid=0.9, use=None):
     """One entry per difficulty. Maps the filters leave out aren't among them; the test songs are always the same."""
     folder = Path(folder)
-    use = None if split == "test" else chosen(folder)
+    use = None if split == "test" else chosen(folder) if use is None else use
     out = []
     for r in index(folder):
         if split_of(r) != split or use is not None and r["id"] not in use:

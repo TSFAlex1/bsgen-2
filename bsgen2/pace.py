@@ -108,15 +108,17 @@ def checking(kind, songs=CHECKED + MIXED, fast=None):
 
 def estimate(step, given, to_get=None, missing=False):
     """Seconds a training step takes with these options."""
-    if step not in ("data", "rhythm", "map", "phrases", "player", "check", "fakes", "critic"):
+    if step not in ("data", "replays", "rhythm", "map", "phrases", "player", "check", "fakes", "critic"):
         return 0
     n = {k: float(v) for k, v in given.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     if step == "data":
         return (n["maps"] if to_get is None else to_get) * one("maps", True) + 5
+    if step == "replays":
+        return (n["replays"] if to_get is None else to_get) * one("replays", True) + 5
     if step == "phrases":
         return n["minutes"] * 60 + checking("map", CHECKED)
     if step in ("rhythm", "map", "player"):
-        return n["minutes"] * 60 + checking(step) + (n["replays"] * one("replays", True) if step == "player" else 0)
+        return n["minutes"] * 60 + checking(step)
     if step == "check":
         return 5 if missing else sum(checking(k, n["songs"]) for k in ("rhythm", "map", "player"))
     return n["songs"] * one("fakes") if step == "fakes" else n["epochs"] * one("critic")

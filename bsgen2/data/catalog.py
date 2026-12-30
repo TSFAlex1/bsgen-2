@@ -58,10 +58,10 @@ FILTERS = [
 GROUPS = dict(quality="Quality", kind="Kind of map", who="Mappers and names")
 
 
-def check(given):
+def check(given, filters=FILTERS):
     """Fills in what is missing and forces the rest into range."""
     out = {}
-    for f in FILTERS:
+    for f in filters:
         v = given.get(f["key"], f["default"])
         if f["type"] == "span":
             v = v if isinstance(v, (list, tuple)) and len(v) == 2 else f["default"]

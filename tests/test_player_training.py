@@ -47,7 +47,7 @@ def test_a_pause_cuts_the_replay():
 def test_only_clean_plays_of_this_map_count():
     s = dict(replay="https://x/1.bsor", accuracy=0.95, modifiers="", pauses=0, missedNotes=1, badCuts=0, bombCuts=0, wallsHit=0)
     bad = [dict(s, modifiers="SF"), dict(s, pauses=1), dict(s, accuracy=0.7), dict(s, missedNotes=9), dict(s, replay=None)]
-    assert replays.worth(bad + [s], 300) == [("https://x/1.bsor", 0.95)]
+    assert [(p["url"], p["acc"]) for p in replays.worth(bad + [s], 300)] == [("https://x/1.bsor", 0.95)]
     times = np.arange(100) * 0.5
     rep = bsor.Replay({}, None, np.zeros(100, bsor.NOTE_DTYPE), None, None, None)
     rep.notes["spawn_time"] = times
@@ -91,6 +91,73 @@ def test_the_trainer_learns_and_keeps_the_best(tmp_path):
     assert models.kind_of(models.read(tmp_path / "run" / "best.pt")[0]) == "player"
 
 
+def test_filters_choose_the_plays():
+    f = lambda **x: replays.check(x)
+    play = dict(acc=0.95, slips=0.004, fc=False, rank=500)
+    assert replays.passes(play, f()) and replays.passes(play, f(rank="1000")) and not replays.passes(play, f(rank="100"))
+    assert not replays.passes(play, f(fc=True)) and not replays.passes(play, f(accuracy=[96, 100])) and not replays.passes(play, f(slips=0))
+    old = dict(acc=0.95, slips=None, fc=None, rank=None)  # from before this was stored
+    assert replays.passes(old, f()) and not replays.passes(old, f(rank="10000")) and not replays.passes(old, f(fc=True))
+    row = dict(name="Expert", stars=6.0, ranked=False)
+    assert replays.of_map(row, f()) and not replays.of_map(row, f(levels=["Easy"])) and not replays.of_map(row, f(stars=[7, 9])) and not replays.of_map(row, f(ranked=True))
+    plays = [dict(acc=a / 100) for a in range(90, 99)]
+    assert [p["acc"] for p in replays.order(plays, f(per_level=2))[:2]] == [0.98, 0.97]
+    assert [p["acc"] for p in replays.order(plays, f(per_level=2, pick="mixed"))[:2]] == [0.98, 0.9]
+    assert replays._asked(f()) == replays._asked(f(ranked=True)) == "" != replays._asked(f(fc=True))  # other plays: every map is asked again
+
+
+def one_map(folder):
+    row = dict(id="aa", split="train", song="s", mapper="m", ranked=True, seconds=60, hash="H",
+               diffs=[dict(name=n, on_grid=1, n_beats=99, stars=st, notes=100, njs=16) for n, st in (("Easy", 2), ("Expert", 7))])
+    (folder / "replays").mkdir(parents=True)
+    (folder / "index.jsonl").write_text(json.dumps(row) + "\n")
+    for name, acc in (("aa_Easy_0", 0.97), ("aa_Expert_0", 0.95), ("aa_Expert_1", 0.91), ("gone_Expert_0", 0.99)):
+        np.savez(folder / "replays" / f"{name}.npz", motion=np.zeros((600, 27), np.float16), t0=0.0, height=1.7, acc=acc, njs=16.0)
+
+
+def test_replays_here_are_counted_and_chosen(tmp_path):
+    one_map(tmp_path)
+    assert replays.listing(tmp_path)["aa_Easy_0"]["sec"] == 10 and len((tmp_path / "replays" / "plays.jsonl").read_text().splitlines()) == 4
+    (tmp_path / "replays" / "broken_Easy_0.npz").write_bytes(b"x")
+    assert len(replays.listing(tmp_path)) == 4
+    assert replays.usable(tmp_path) == {"aa_Easy": ["aa_Easy_0"], "aa_Expert": ["aa_Expert_0", "aa_Expert_1"]}  # nothing of a map that isn't here
+    replays.want(tmp_path, dict(accuracy=[90, 96], per_level=1))
+    assert replays.usable(tmp_path) == {"aa_Expert": ["aa_Expert_0"]}
+
+
+def test_only_as_many_replays_as_asked_for(tmp_path, monkeypatch):
+    one_map(tmp_path)
+    asked = []
+    monkeypatch.setattr(replays, "get", lambda row, folder, f, here, fitting: asked.append((row["name"], here, fitting)) or 1)
+    replays.gather(tmp_path, 3, log=lambda m: None)
+    assert asked == []  # three fit already
+    replays.want(tmp_path, dict(accuracy=[90, 96]))
+    replays.gather(tmp_path, 4, log=lambda m: None)
+    assert sorted(asked) == [("Easy", {0: 0.97}, 0), ("Expert", {0: 0.95, 1: 0.91}, 2)]
+
+
+def test_the_page_shows_and_removes_replays(monkeypatch):
+    from fastapi.testclient import TestClient
+    from bsgen2 import paths
+    monkeypatch.setattr(server, "train", {})
+    web = TestClient(server.app)
+    for f in ("index.jsonl", "replays"):
+        assert not (paths.DATA / f).exists()
+    one_map(paths.DATA)
+    try:
+        got = web.get("/api/train").json()
+        assert got["replays"]["count"] == 4 and got["replays"]["levels"] == 3 and sum(got["replays"]["accs"]) == 4
+        plan = lambda **f: web.post("/api/train-plan", json=dict(options=dict(replays=dict(replays=100, filters=f)))).json()
+        few, all_ = plan(levels=["Easy"]), plan()
+        assert (few["replays"], all_["replays"]) == (1, 3) and few["steps"]["replays"] > all_["steps"]["replays"]
+        assert web.post("/api/train-clear/replays").json() == dict(ok=True)
+        assert web.get("/api/train").json()["replays"]["count"] == 0 and web.get("/api/train").json()["maps"] == 1
+    finally:
+        import shutil
+        shutil.rmtree(paths.DATA / "replays", ignore_errors=True)
+        (paths.DATA / "index.jsonl").unlink()
+
+
 def test_points_lost():
     hit = lambda before=1.0, kind=0: (1.0, 0, 0, 0, 1, kind, 1.0, 0, before, 1.0, 0.0, 5.0, np.zeros(3), np.zeros(3))
     assert check.points_lost([hit()] * 9) == 0
@@ -120,8 +187,9 @@ def trained(monkeypatch):
 
 def test_training_everything_plays_only_once(trained, monkeypatch):
     step = next(s for s in server.STEPS if s["id"] == "player")
-    monkeypatch.setattr(server, "STEPS", [dict(id="a", name="a", module="this", note="", options=[]), dict(step, module="this")])
-    for options, steps in (({}, ["a"]), (dict(player=dict(again=True)), ["a", "player"])):
+    get = next(s for s in server.STEPS if s["id"] == "replays")
+    monkeypatch.setattr(server, "STEPS", [dict(id="a", name="a", module="this", note="", options=[]), dict(get, module="this"), dict(step, module="this")])
+    for options, steps in (({}, ["a"]), (dict(player=dict(again=True)), ["a", "replays", "player"])):
         monkeypatch.setattr(server, "train", {})
         from fastapi.testclient import TestClient
         web = TestClient(server.app)

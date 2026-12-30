@@ -2,7 +2,7 @@
 
     python launch.py                  start the app
     python launch.py --setup-only     install and check, then stop
-    python launch.py train map ...    run a training step (data, rhythm, map, phrases, player, check, fakes, critic, norms, moves)
+    python launch.py train map ...    run a training step (data, replays, rhythm, map, phrases, player, check, fakes, critic, norms, moves)
 """
 import os
 import shutil
@@ -16,7 +16,7 @@ PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 STAMP = VENV / "ready.txt"
 # CUDA builds to try, the one with the widest driver support first
 CUDA = ("cu128", "cu126", "cu130", "cu132")
-STEPS = dict(data="bsgen2.data.prepare", rhythm="bsgen2.train.rhythm", map="bsgen2.train.map", phrases="bsgen2.train.phrases", player="bsgen2.train.player", check="bsgen2.check", fakes="bsgen2.data.fakes",
+STEPS = dict(data="bsgen2.data.prepare", replays="bsgen2.data.replays", rhythm="bsgen2.train.rhythm", map="bsgen2.train.map", phrases="bsgen2.train.phrases", player="bsgen2.train.player", check="bsgen2.check", fakes="bsgen2.data.fakes",
              critic="bsgen2.train.critic", norms="bsgen2.data.norms", moves="bsgen2.data.moves")
 
 

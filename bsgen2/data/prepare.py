@@ -144,12 +144,12 @@ def _plays(todo):
         return {}
 
 
-def plays(folder, rows, log=print):
+def plays(folder, rows, log=print, look=True):
     """{"id/difficulty": how it plays}, worked out here for maps read before this was stored with them."""
     path = Path(folder) / "plays.json"
     old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     todo = {}
-    for r in rows:
+    for r in rows if look else ():
         names = [d["name"] for d in r["diffs"] if "plays" not in d and f"{r['id']}/{d['name']}" not in old]
         if names and (file := Path(folder) / "songs" / f"{r['id']}.npz").exists():
             todo[r["id"]] = (str(file), names)
@@ -177,12 +177,12 @@ def want(folder, filters):
     p.write_text(json.dumps(catalog.check(filters)), encoding="utf-8")
 
 
-def choose(rows, folder, f, played):
+def choose(rows, folder, f, played, fit=None):
     """Of the maps here, {id: difficulties} to learn from. Downloaded maps that no longer pass the filters stay on disk, unused."""
     from .. import playtest
     if not (Path(folder) / "maps.parquet").exists():
         return {r["id"]: [d["name"] for d in r["diffs"]] for r in rows}
-    fit = set(catalog.pick(folder, f).id)
+    fit = set(catalog.pick(folder, f).id) if fit is None else fit
     top = next(x for x in catalog.FILTERS if x["key"] == "stars")
     lo, hi = f["stars"]
     out = {}

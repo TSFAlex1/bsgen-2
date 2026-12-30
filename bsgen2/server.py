@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.convertors import StringConvertor, register_url_convertor
 
 from . import __version__, options, pace, paths, relay, settings, shelf
-from .data import catalog
+from .data import catalog, replays as plays_of
 from . import models as kept
 from .jobs import CARD, Job, Queue, explain
 
@@ -761,14 +761,16 @@ def download(write):
 STEPS = [
     dict(id="data", ends=True, name="Get human maps", module="bsgen2.data.prepare", note="Downloads the best-rated maps that pass the filters.",
          options=[dict(key="maps", label="Maps", default=1500, min=20, max=20000)], filters=catalog.FILTERS),
+    dict(id="replays", ends=True, name="Get replays of people", module="bsgen2.data.replays", note="Downloads how people on BeatLeader played the maps you have, for the replay model.", serves="player", optional=True,
+         options=[dict(key="replays", label="Replays", default=800, min=40, max=20000)], filters=plays_of.FILTERS),
     dict(id="rhythm", ends=True, name="Train the rhythm model", module="bsgen2.train.rhythm", note="Learns when notes come. Checked against the original at the end.",
          options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
     dict(id="map", ends=True, name="Train the map model", module="bsgen2.train.map", note="Learns where notes go. The biggest model, so give it an evening or a night.",
          options=[dict(key="minutes", label="Minutes", default=240, min=5, max=7200), dict(key="batch", label="Batch", default=8, min=1, max=32)]),
     dict(id="phrases", ends=True, name="Train on whole phrases", module="bsgen2.train.phrases", note="Learns to prefer what people did over its own version. A round is only kept if it helped.",
          options=[dict(key="minutes", label="Minutes", default=240, min=20, max=7200), dict(key="rounds", label="Rounds", default=3, min=1, max=20), dict(key="batch", label="Batch", default=4, min=1, max=16)]),
-    dict(id="player", ends=True, name="Train the replay model", module="bsgen2.train.player", note="Learns to play maps from replays of real people on BeatLeader, which it downloads first. “Train everything” does this once.", once=True, optional=True,
-         options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="replays", label="Replays", default=800, min=40, max=10000), dict(key="batch", label="Batch", default=32, min=1, max=128)]),
+    dict(id="player", ends=True, name="Train the replay model", module="bsgen2.train.player", note="Learns to play maps from the replays of people. With too few of them here it gets 800 first.", once=True, optional=True,
+         options=[dict(key="minutes", label="Minutes", default=60, min=5, max=2880), dict(key="batch", label="Batch", default=32, min=1, max=128)]),
     dict(id="check", name="Check the trained models", module="bsgen2.check", note="Only needed if you stopped a training step early.",
          options=[dict(key="songs", label="Songs", default=100, min=12, max=300)]),
     dict(id="fakes", ends=True, name="Write drafts for the critic", module="bsgen2.data.fakes", note="The map model maps parts of human-mapped songs.",
@@ -780,10 +782,10 @@ STEPS = [
 
 # how far the "Train everything" button goes
 PLANS = [
-    dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), player=dict(minutes=30, replays=300), check=dict(songs=60), fakes=dict(songs=200), critic=dict(epochs=15))),
-    dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), player=dict(minutes=60, replays=800), check=dict(songs=100), fakes=dict(songs=400), critic=dict(epochs=30))),
-    dict(id="weekend", name="Weekend", note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), player=dict(minutes=150, replays=2000), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
-    dict(id="all", name="All out", note="The strongest this computer can train", options=dict(data=dict(maps=12000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), player=dict(minutes=300, replays=4000), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
+    dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), replays=dict(replays=300), player=dict(minutes=30), check=dict(songs=60), fakes=dict(songs=200), critic=dict(epochs=15))),
+    dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), replays=dict(replays=800), player=dict(minutes=60), check=dict(songs=100), fakes=dict(songs=400), critic=dict(epochs=30))),
+    dict(id="weekend", name="Weekend", note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), replays=dict(replays=2000), player=dict(minutes=150), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
+    dict(id="all", name="All out", note="The strongest this computer can train", options=dict(data=dict(maps=12000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), replays=dict(replays=4000), player=dict(minutes=300), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
 ]
 
 
@@ -849,11 +851,12 @@ def late(auto):
 def finished(s):
     """Whether "Train everything" can leave a step out because it was done before."""
     from bsgen import hub
-    return bool(s.get("once")) and hub.trained(s["id"]).exists() and hub.checked(s["id"]) is not None
+    k = s.get("serves", s["id"])  # replays are only for the replay model
+    return bool(s.get("once") or s.get("serves")) and hub.trained(k).exists() and hub.checked(k) is not None
 
 
 def once_done(options):
-    return {s["id"] for s in STEPS if finished(s) and not (options.get(s["id"]) or {}).get("again")}
+    return {s["id"] for s in STEPS if finished(s) and not (options.get(s.get("serves", s["id"])) or {}).get("again")}
 
 
 def option(s, given, key):
@@ -861,12 +864,14 @@ def option(s, given, key):
     return min(max(int(given.get(key) or o["default"]), o["min"]), o["max"])
 
 
-def times(options, skip=(), fits=None, all_steps=True):
-    """{step: about how many seconds}. `fits` is (maps that pass the filters, how many of them are here)."""
+def times(options, skip=(), fits=None, all_steps=True, plays=None):
+    """{step: about how many seconds}. `fits` is (maps that pass the filters, how many of them are here), `plays` how many fitting replays are."""
     out = {}
     for s in STEPS:
         given = {o["key"]: option(s, options.get(s["id"]) or {}, o["key"]) for o in s["options"]}
         more = None if fits is None else max(min(given["maps"], fits[0]) - fits[1], 0) if s["id"] == "data" else None
+        if s["id"] == "replays" and plays is not None:
+            more = max(given["replays"] - plays, 0)
         out[s["id"]] = 0 if s["id"] in skip else round(pace.estimate(s["id"], given, more, missing=all_steps))
     return out
 
@@ -940,25 +945,40 @@ def train_state():
     if train.get("log") and Path(train["log"]).exists():
         tail = Path(train["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
     step_left, whole_left = left_now()
-    return dict(steps=STEPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
+    return dict(steps=STEPS, replays=replays_here(), replay_groups=plays_of.GROUPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
                 notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, once=[s["id"] for s in STEPS if finished(s)], results=results(len(rows)), map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
                 code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"), phase=pace.doing(train["began"]) if step_running() else None)
 
 
-def fitting(f):
-    """(maps that pass the filters, how many of them are here, how many aren't among the ones here), once the list of all maps is here."""
-    if not (paths.DATA / "maps.parquet").exists():
-        return None
-    from .data.prepare import index
-    here = [r["id"] for r in index() if r["split"] == "train"]
-    fit = set(catalog.pick(paths.DATA, f).id)
-    mine = sum(i in fit for i in here)
-    return len(fit), mine, len(here) - mine
+def replays_here():
+    here = plays_of.listing()
+    accs = [0] * 11  # below 90%, then for each percent
+    for p in here.values():
+        accs[min(max(int(p["acc"] * 100 + 1e-6) - 89, 0), 10)] += 1
+    return dict(count=len(here), levels=len({k.rsplit("_", 1)[0] for k in here}), hours=round(sum(p["sec"] for p in here.values()) / 3600, 1),
+                fc=sum(bool(p.get("fc")) for p in here.values()), accs=accs)
 
 
-async def fits_of(data):
+def fitting(f, plays):
+    """(maps that pass the filters, how many of them are here, how many aren't among the ones here), once the list of all maps is here,
+    and how many of the replays here pass theirs."""
+    from .data import prepare
+    rows = [r for r in prepare.index() if r["split"] == "train"]
+    fit = set(catalog.pick(paths.DATA, f).id) if (paths.DATA / "maps.parquet").exists() else None
+    good = 0
+    if plays_of.listing():
+        use = prepare.choose(rows, paths.DATA, f, prepare.plays(paths.DATA, rows, look=False) if f["clean"] else {}, fit)
+        good = sum(map(len, plays_of.usable(paths.DATA, plays, plays_of.rows_for(paths.DATA, use)).values()))
+    if fit is None:
+        return None, good
+    mine = sum(r["id"] in fit for r in rows)
+    return (len(fit), mine, len(rows) - mine), good
+
+
+async def fits_of(options):
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(fitting, catalog.check((data or {}).get("filters") or {}))
+    given = lambda k: (options.get(k) or {}).get("filters") or {}
+    return await run_in_threadpool(fitting, catalog.check(given("data")), plays_of.check(given("replays")))
 
 
 @app.post("/api/train-plan")
@@ -966,12 +986,12 @@ async def train_plan(request: Request):
     """What the options and filters come to: how many maps, and about how long each step and plan takes."""
     r = await request.json()
     options, skip = r.get("options") or {}, set(r.get("skip") or ())
-    fits = await fits_of(options.get("data"))
+    fits, plays = await fits_of(options)
     skip |= once_done(options)
-    whole = times(options, skip, fits)
-    alone = times(options, (), fits, all_steps=False)
-    return dict(fit=fits and fits[0], mine=fits and fits[1], left_out=fits and fits[2], steps=alone, whole=sum(whole.values()),
-                plans={p["id"]: sum(times({k: dict(options.get(k) or {}, **v) for k, v in p["options"].items()}, skip, fits).values()) for p in PLANS})
+    whole = times(options, skip, fits, plays=plays)
+    alone = times(options, (), fits, all_steps=False, plays=plays)
+    return dict(fit=fits and fits[0], mine=fits and fits[1], left_out=fits and fits[2], replays=plays, steps=alone, whole=sum(whole.values()),
+                plans={p["id"]: sum(times({k: dict(options.get(k) or {}, **v) for k, v in p["options"].items()}, skip, fits, plays=plays).values()) for p in PLANS})
 
 
 @app.post("/api/train-clear")
@@ -986,11 +1006,20 @@ def train_clear():
     return dict(ok=True)
 
 
+@app.post("/api/train-clear/replays")
+def replays_clear():
+    """Removes the downloaded replays. The trained replay model stays."""
+    if train_running():
+        raise HTTPException(409, "Stop the training first.")
+    shutil.rmtree(paths.DATA / "replays", ignore_errors=True)
+    return dict(ok=True)
+
+
 def launch(s, given):
     cmd = [sys.executable, "-u", "-m", s["module"]]
     for o in s["options"]:
         cmd += [f"--{o['key']}", str(option(s, given, o["key"]))]
-    if s.get("filters"):
+    if s["id"] == "data":
         cmd += ["--filters", json.dumps(catalog.check(given.get("filters") or {}))]
     if s["id"] in ("rhythm", "map", "player"):
         if given.get("resume") and s["id"] != "player":
@@ -1017,8 +1046,10 @@ def launch(s, given):
     return " ".join(["python", *cmd[2:]])
 
 
-def remember_filters(f):
-    """Every trainer reads them from the training set's folder, so maps that don't pass aren't learned from even when they are here."""
+def remember_filters(f, plays=None):
+    """Every trainer reads them from the training set's folder, so maps and replays that don't pass aren't learned from even when they are here."""
+    if plays is not None:
+        plays_of.want(paths.DATA, plays)
     if f is not None:
         from .data.prepare import want
         want(paths.DATA, f)
@@ -1160,8 +1191,9 @@ async def train_all(request: Request):
     steps = [s["id"] for s in STEPS if s["id"] not in skip]
     if not steps:
         raise HTTPException(400, "Every step is left out. Turn at least one back on.")
-    remember_filters((options.get("data") or {}).get("filters"))
-    train["times"] = times(options, fits=await fits_of(options.get("data")))
+    remember_filters((options.get("data") or {}).get("filters"), (options.get("replays") or {}).get("filters"))
+    fits, plays = await fits_of(options)
+    train["times"] = times(options, fits=fits, plays=plays)
     options["check"] = dict(options.get("check") or {}, missing=True)  # training checks its own result
     set_going(steps, options, rules_of(r.get("rules")))
     return dict(ok=True)
@@ -1180,7 +1212,7 @@ async def train_more(request: Request):
     if not index():
         raise HTTPException(400, "The maps to learn from aren't here any more. Get them first, with the first step.")
     options = {k: {a: b for a, b in v.items() if a != "resume"} for k, v in (r.get("options") or {}).items() if isinstance(v, dict)}
-    remember_filters((options.get("data") or {}).get("filters"))
+    remember_filters((options.get("data") or {}).get("filters"), (options.get("replays") or {}).get("filters"))
     train["times"] = times(options, all_steps=False)
     set_going([again_with(k) for k, n in want.items() for _ in range(n)], options, dict(rules_of(r.get("rules")), goes=0, enough=True),
               spent={k: 0.5 for k in want})  # these come on top of a run that didn't win, so luck counts for less
@@ -1241,8 +1273,9 @@ async def train_start(step: str, request: Request):
     given = await request.json()
     if given.get("saved"):
         kept.where(given["saved"])
-    remember_filters(given.get("filters"))
-    train["times"] = times({step: given}, fits=await fits_of(given) if step == "data" else None, all_steps=False)
+    remember_filters(given.get("filters"), given.get("plays"))
+    fits, plays = await fits_of(dict(data=given, replays=dict(filters=given.get("plays")))) if step in ("data", "replays") else (None, None)
+    train["times"] = times({step: given}, fits=fits, all_steps=False, plays=plays)
     set_going([step], {step: given}, rules_of(given.pop("rules", None)), alone=True)
     return dict(ok=True)
 

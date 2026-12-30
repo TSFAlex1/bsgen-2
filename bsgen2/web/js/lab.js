@@ -61,10 +61,10 @@ export async function models(root, app) {
 
 export async function train(root) {
   const val = store.get('train', {}); let timer, stop = false, busy = false, D = null, P = null, shape = '', planWait, planTurn = 0;
-  const top = h('div'), rulesBox = h('div', {class: 'ruleset'}), whole = h('section', {class: 'panel whole'}, top, rulesBox), maps = h('section', {class: 'panel maps'}), steps = h('section', {class: 'panel steps'}), curves = h('div', {class: 'trio two'}), dataset = h('section', {class: 'panel'});
+  const top = h('div'), rulesBox = h('div', {class: 'ruleset'}), whole = h('section', {class: 'panel whole'}, top, rulesBox), maps = h('section', {class: 'panel maps'}), plays = h('section', {class: 'panel maps'}), steps = h('section', {class: 'panel steps'}), curves = h('div', {class: 'trio two'}), dataset = h('section', {class: 'panel'}), playset = h('section', {class: 'panel'});
   const tail = h('pre', {id: 'log', class: 'tall'}), output = h('details', {class: 'panel output'}, h('summary', null, h('h2', null, 'Output')), tail);
-  root.append(head('Train', 'Teach the models from maps by people, on your own graphics card.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, maps, steps, curves), h('div', {class: 'stack'}, dataset, output)));
-  const skip = () => val.skip ||= [], keep = () => store.set('train', val), given = () => Object.fromEntries(D.steps.map(s => [s.id, val[s.id] || {}])), F = () => (val.data ||= {}).filters ||= {};
+  root.append(head('Train', 'Teach the models from maps and replays by people, on your own graphics card.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, maps, plays, steps, curves), h('div', {class: 'stack'}, dataset, playset, output)));
+  const skip = () => val.skip ||= [], keep = () => store.set('train', val), given = () => Object.fromEntries(D.steps.map(s => [s.id, val[s.id] || {}])), filtersOf = i => (val[i] ||= {}).filters ||= {}, F = () => filtersOf('data'), step = i => D.steps.find(s => s.id === i);
   const halt = () => api('train-stop', undefined, 'POST').then(load).catch(oops);
   const live = (what, said) => api('train-live', {at: D.auto?.done.length, ...what}).then(() => said && toast(said)).catch(oops).then(load);
 
@@ -93,22 +93,25 @@ export async function train(root) {
     clearTimeout(planWait); if (!P) drawTimes();
     planWait = setTimeout(async () => { const mine = ++planTurn; try { const r = await api('train-plan', {options: given(), skip: skip()}); if (mine === planTurn && !stop) { P = r; drawTimes(); } } catch (e) { console.error(e); } }, 200);
   }
-  const fits = h('div', {class: 'fits', 'aria-live': 'polite'}), wholeTime = h('span'), planTimes = {}, stepTimes = {};
+  const fits = h('div', {class: 'fits', 'aria-live': 'polite'}), playFits = h('div', {class: 'fits', 'aria-live': 'polite'}), wholeTime = h('span'), planTimes = {}, stepTimes = {};
   function drawTimes() {
     for (const [k, el] of Object.entries(planTimes)) el.textContent = P ? about(P.plans[k]) : '…';
     for (const [k, el] of Object.entries(stepTimes)) if (D.running !== k) el.textContent = P ? about(P.steps[k]) : '…';
     const more = P ? rules().goes * ['rhythm', 'phrases'].filter(i => !skip().includes(i)).reduce((t, i) => t + P.steps[i], 0) : 0;
     if (!D.running) again?.();
     wholeTime.textContent = P ? `${about(P.whole)}, ${doneBy(P.whole)}${more ? `. Extra goes would add up to ${about(more)}` : ''}` : '';
-    const asked = val.data?.maps ?? D.steps[0].options[0].default, one = (n, t, c) => h('div', {class: c || ''}, h('b', null, n.toLocaleString('en')), h('span', null, t));
+    const one = (n, t, c) => h('div', {class: c || ''}, h('b', null, n.toLocaleString('en')), h('span', null, t));
+    const asked = val.data?.maps ?? D.steps[0].options[0].default, wantPlays = val.replays?.replays ?? step('replays').options[0].default;
+    fill(playFits, !P ? h('p', {class: 'dim'}, 'Counting the replays that fit…') : [one(P.replays, 'of the replays here fit'), D.replays.count > P.replays && one(D.replays.count - P.replays, 'here that don’t fit, or their maps don’t')],
+      P && h('p', {class: 'dim wide'}, P.replays >= wantPlays ? `You asked for ${count(wantPlays)}, so there are enough.` : `The step “${step('replays').name}” gets more, up to ${count(wantPlays)}. It takes them from the maps you have.`));
     fill(fits, !P ? h('p', {class: 'dim'}, 'Counting the maps that fit…') : P.fit == null ? h('p', {class: 'dim'}, 'How many maps fit shows once the list of all maps is here. Step 1 gets it.')
       : [one(P.fit, F().stars ? 'maps fit, before stars' : 'maps fit'), one(P.mine, 'of them already here'), P.left_out > 0 && one(P.left_out, 'here that don’t fit, so nothing learns from them')],
       P?.fit != null && asked > P.fit && h('p', {class: 'dim wide'}, `You asked for ${count(asked)}, so step 1 gets every map that fits. Fewer likes or votes let more in.`));
   }
 
-  // which maps to learn from
-  function filterRow(f, on) {
-    const now = () => F()[f.key] ?? f.default, same = (a, b) => JSON.stringify(a) === JSON.stringify(b), id = 'f-' + f.key;
+  // which maps and replays to learn from; `i` is the step the filter belongs to
+  function filterRow(f, on, i = 'data') {
+    const F = () => filtersOf(i), now = () => F()[f.key] ?? f.default, same = (a, b) => JSON.stringify(a) === JSON.stringify(b), id = `f-${i}-${f.key}`;
     const put = v => { if (same(v, f.default) || v == null) delete F()[f.key]; else F()[f.key] = v; keep(); row.classList.toggle('changed', f.key in F()); changedCount(); plan(); };
     const num = (v, name, set, own) => h('input', {type: 'number', id: own, min: f.min, max: f.max, step: f.step, value: v, disabled: on, 'aria-label': name, onchange: e => { const x = e.target.value === '' ? NaN : +e.target.value; set(isNaN(x) ? null : Math.min(Math.max(x, f.min), f.max), e.target); }});
     const three = () => { const other = D.steps[0].filters.find(x => x.key === f.against), no = () => F()[other.key] ?? [], order = f.options.map(o => o.value);
@@ -129,7 +132,14 @@ export async function train(root) {
     return row;
   }
   const changedSum = h('span'), resetB = h('button', {class: 'quiet', onclick: () => { val.data.filters = {}; keep(); drawMaps(); plan(); }}, 'Reset filters');
-  const changedCount = () => { const all = D.steps[0].filters, n = all.filter(f => f.key in F()).length, more = all.filter(f => f.group !== 'quality' && f.key in F()).length; resetB.hidden = !n; fill(changedSum, more ? `${more} changed` : 'Style, stars, length, music, mappers, words'); };
+  const changedCount = () => { const all = D.steps[0].filters, n = all.filter(f => f.key in F()).length, more = all.filter(f => f.group !== 'quality' && f.key in F()).length; resetB.hidden = !n; resetPlays.hidden = !step('replays').filters.some(f => f.key in filtersOf('replays')); fill(changedSum, more ? `${more} changed` : 'Style, stars, length, music, mappers, words'); };
+  const resetPlays = h('button', {class: 'quiet', onclick: () => { val.replays.filters = {}; keep(); drawPlays(); plan(); }}, 'Reset filters');
+  function drawPlays() {
+    const on = !!D.running, all = step('replays').filters;
+    fill(plays, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Replays to learn from'), h('p', null, 'How people on BeatLeader played your maps. The replay model learns its movements from them.')), resetPlays), playFits,
+      Object.entries(D.replay_groups).map(([g, name]) => [h('h3', null, name), h('div', {class: 'filterlist'}, all.filter(f => f.group === g).map(f => filterRow(f, on, 'replays')))]).flat());
+    changedCount();
+  }
   function drawMaps() {
     const on = !!D.running, all = D.steps[0].filters, of = g => all.filter(f => f.group === g && !all.some(x => x.against === f.key)).map(f => filterRow(f, on));
     const more = h('details', {class: 'more', open: store.get('filtersOpen', false), ontoggle: () => store.set('filtersOpen', more.open)}, h('summary', null, h('b', null, 'More filters'), changedSum),
@@ -139,7 +149,7 @@ export async function train(root) {
   }
 
   // everything, one step after the other
-  const had = i => D.once.includes(i) && !val[i]?.again;
+  const had = i => D.once.includes(i) && !val[step(i).serves || i]?.again;
   // more tries for the models that didn't win, as many as their test suggests
   const tries = {};
   function advised(d) {
@@ -181,7 +191,7 @@ export async function train(root) {
     drawRules(); if (d.running && A) return drawRun();
     const use = p => { val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); drawWhole(); drawSteps(); plan(); };
     const more = P && todo.some(s => s.id === 'data') ? Math.max(Math.min(val.data?.maps ?? 1500, P.fit ?? 1e9) - (P.mine ?? d.maps), 0) * d.map_bytes : 0;
-    fill(top, h('header', null, h('h2', null, 'Train everything'), h('p', null, 'Gets the maps, then runs every ticked step below by itself.')),
+    fill(top, h('header', null, h('h2', null, 'Train everything'), h('p', null, 'Gets the maps and replays, then runs every ticked step below by itself.')),
       A && h('p', {class: 'note ' + (A.state === 'failed' ? 'bad' : '')}, A.state === 'done' ? `${A.ended_by === 'time' ? 'The last run reached the time you set and ended after' : A.ended_by ? 'The last run ended after the step you chose, after' : 'The last run finished in'} ${clock(A.ended - A.began)}.${A.missed.length ? ` This didn’t work: ${A.missed.map(k => named(A.steps[k])).join(', ')}. The output says why.` : ''}` : A.state === 'stopped' ? 'The last run was stopped. Finished steps are kept.' : `“${named(A.error)}” stopped with an error, so the rest didn’t run. ${A.why || 'The output says why.'}`),
       Object.keys(d.results).length > 0 && h('ul', {class: 'results'}, Object.entries(d.results).map(([k, x]) => h('li', null, h('b', null, x.name), h('span', {class: 'verdict ' + (x.verdict === 'better' ? 'better' : x.verdict === 'worse' ? 'worse' : 'same')}, {better: 'Better', same: 'Not clearly better', worse: 'Worse', unsure: 'Too few songs'}[x.verdict] || 'Not checked'), h('span', {class: 'dim'}, x.closer == null ? '' : k === 'player' ? `Loses ${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'more' : 'fewer'} points than bsgen 1.5’s` : `${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'further from' : 'closer to'} human maps than bsgen 1.5’s`, x.rules ? `. Patterns against the rules in 1,000 swings: ${fix(x.rules.old, 1)} before, ${fix(x.rules.new, 1)} now` : '', x.closer == null ? '' : x.used ? '. In use.' : '. Not in use.')))), advised(d),
       h('div', {class: 'plans', role: 'group', 'aria-label': 'How far to go'}, d.plans.map(p => h('button', {'aria-pressed': String(picked === p), onclick: () => use(p)}, h('b', null, p.name), planTimes[p.id] = h('span', null, P ? about(P.plans[p.id]) : '…'), h('small', null, p.note)))),
@@ -196,12 +206,12 @@ export async function train(root) {
       const on = d.running === s.id, opt = val[s.id] ||= {}, failed = d.last === s.id && !on && d.code > 0;
       return h('div', {class: 'step' + (on ? ' on' : '') + (skip().includes(s.id) || had(s.id) ? ' off' : '')},
         h('label', {class: 'tick'}, h('input', {type: 'checkbox', 'aria-label': `Include “${s.name}”`, checked: !skip().includes(s.id), disabled: !!d.running, onchange: e => { val.skip = skip().filter(x => x !== s.id); if (!e.target.checked) val.skip.push(s.id); keep(); drawWhole(); drawSteps(); plan(); }})),
-        h('div', {class: 'about'}, h('h3', null, s.name), h('p', null, s.note), had(s.id) && h('p', {class: 'dim'}, 'Already trained, so “Train everything” leaves it out.'), failed && h('p', {class: 'note bad'}, 'This stopped with an error. The output says why.')),
+        h('div', {class: 'about'}, h('h3', null, s.name), h('p', null, s.note), had(s.id) && h('p', {class: 'dim'}, s.serves ? 'Only for the replay model, which is trained already, so “Train everything” leaves it out.' : 'Already trained, so “Train everything” leaves it out.'), failed && h('p', {class: 'note bad'}, 'This stopped with an error. The output says why.')),
         h('div', {class: 'opts'}, s.options.map(o => h('label', null, o.label, h('input', {type: 'number', min: o.min, max: o.max, value: opt[o.key] ?? o.default, disabled: !!d.running, onchange: e => { opt[o.key] = +e.target.value; val.plan = null; keep(); drawWhole(); plan(); }}))),
           ['rhythm', 'map'].includes(s.id) && d.logs[s.id] && h('label', {class: 'check', title: 'Goes on where the last training of this model stopped'}, h('input', {type: 'checkbox', checked: !!opt.resume, disabled: !!d.running, onchange: e => { opt.resume = e.target.checked; keep(); }}), 'Carry on'),
-          d.once.includes(s.id) && h('label', {class: 'check', title: 'Trained already, so “Train everything” leaves it out unless this is ticked'}, h('input', {type: 'checkbox', checked: !!opt.again, disabled: !!d.running, onchange: e => { opt.again = e.target.checked; keep(); drawWhole(); drawSteps(); plan(); }}), 'Train again')),
+          d.once.includes(s.id) && !s.serves && h('label', {class: 'check', title: 'Trained already, so “Train everything” leaves it out unless this is ticked'}, h('input', {type: 'checkbox', checked: !!opt.again, disabled: !!d.running, onchange: e => { opt.again = e.target.checked; keep(); drawWhole(); drawSteps(); plan(); }}), 'Train again')),
         stepTimes[s.id] = h('span', {class: 'time'}, on ? (d.step_left != null ? `${about(d.step_left)} left` : '…') : P ? about(P.steps[s.id]) : '…'),
-        on ? h('span', {class: 'dim'}, 'Running') : h('button', {class: 'quiet', disabled: !!d.running, onclick: () => api('train/' + s.id, {...opt, filters: F(), rules: {...rules(), goes: 0}}).then(load).catch(oops)}, 'Start')); })));
+        on ? h('span', {class: 'dim'}, 'Running') : h('button', {class: 'quiet', disabled: !!d.running, onclick: () => api('train/' + s.id, {...opt, filters: F(), plays: filtersOf('replays'), rules: {...rules(), goes: 0}}).then(load).catch(oops)}, 'Start')); })));
   }
   function drawCurves() {
     const d = D, seen = k => d.logs[k]?.filter(x => x.event === 'eval') || [];
@@ -210,14 +220,16 @@ export async function train(root) {
       d.logs.critic && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Critic'), h('p', null, 'How often it tells a human phrase from the model’s, on unseen songs')), lines([{name: 'Right', color: 'var(--violet)', x: seen('critic').map(x => x.epoch), y: seen('critic').map(x => x.auc * 100)}], {yMin: 50, yMax: 100, yFmt: v => Math.round(v) + '%', xFmt: v => Math.round(v), xName: 'Round', height: 180})) || '');
   }
   function draw(d) {
-    const first = !D, key = JSON.stringify([d.running, d.code, d.last, d.auto, d.phase, d.maps, d.once, d.results]); D = d;
+    const first = !D, key = JSON.stringify([d.running, d.code, d.last, d.auto, d.phase, d.maps, d.once, d.results, d.running ? 0 : d.replays.count]); D = d;
     if (key !== shape) {
       const was = shape && JSON.parse(shape); shape = key;
-      if (first || !!was[0] !== !!d.running) drawMaps();
+      if (first || !!was[0] !== !!d.running) { drawMaps(); drawPlays(); }
       drawWhole(); drawSteps(); plan(); if (d.code > 0 && !d.running) output.open = true;
     } else if (d.running) { for (const [el, f] of ticks) el.textContent = f(); if (stepTimes[d.running] && d.step_left != null) stepTimes[d.running].textContent = `${about(d.step_left)} left`; }
     if (first && d.running) output.open = innerWidth > 900;
     fill(dataset, h('header', null, h('h2', null, 'Downloaded maps')), d.maps ? [dl([['Maps', count(d.maps)], ['Difficulties', count(d.levels)], ['Music', `${fix(d.hours, 0)} hours`], ['Notes', count(d.notes)], ['Kept aside for testing', `${d.held} maps`]]), h('h3', null, 'Difficulties by stars'), bars(d.stars, d.stars.map((_, i) => i + '★'), {every: 3}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(d.maps)} downloaded maps? Trained models stay. Getting the maps again takes as long as the first time.`)) api('train-clear', undefined, 'POST').then(load).catch(oops); }}, 'Remove these maps'))] : h('p', {class: 'dim'}, 'None yet. The first step gets them.'));
+    const R = d.replays;
+    fill(playset, h('header', null, h('h2', null, 'Downloaded replays')), R.count ? [dl([['Replays', count(R.count)], ['Difficulties', count(R.levels)], ['Movement', `${fix(R.hours, 1)} hours`], ['Full combos', count(R.fc)]]), h('h3', null, 'Replays by accuracy'), bars(R.accs, R.accs.map((_, i) => i ? `${89 + i}%` : '<90%'), {every: 2}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(R.count)} downloaded replays? Trained models and maps stay. Getting the replays again takes as long as the first time.`)) api('train-clear/replays', undefined, 'POST').then(load).catch(oops); }}, 'Remove these replays'))] : h('p', {class: 'dim'}, d.maps ? `None yet. The step “${step('replays').name}” gets them.` : 'None yet. Get maps first, then replays of them.'));
     tail.textContent = d.tail.join('\n') || 'Nothing has run yet.'; tail.scrollTop = tail.scrollHeight;
     drawCurves(); return d;
   }
