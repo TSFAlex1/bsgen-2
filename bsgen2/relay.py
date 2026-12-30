@@ -32,7 +32,7 @@ LOCAL = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'uns
          "worker-src 'self' blob:; connect-src 'self' blob: data:; frame-ancestors 'self' http://{0}:*")
 # The replayer asks BeatLeader who set a replay. The bot has no profile there, and nothing is asked anywhere else, so its name and picture are given here.
 BOT = dict(id="", name="BSGen bot", country="", avatar="data:image/svg+xml;base64," + base64.b64encode(Path(__file__).with_name("web").joinpath("icon.svg").read_bytes()).decode())
-WHO = ("<style>a[href$='/u/0']{display:none!important}</style><script>{const ask=window.fetch,bot=" + json.dumps(BOT) + ";window.fetch=(a,...b)=>/\\/player\\/0$/.test(typeof a==='string'?a:a?.url||'')"
+WHO = ("<style>#playerChip .cardLinks{display:none!important}</style><script>{const ask=window.fetch,bot=" + json.dumps(BOT) + ";window.fetch=(a,...b)=>/\\/player\\/0$/.test(typeof a==='string'?a:a?.url||'')"
        "?Promise.resolve(new Response(JSON.stringify(bot),{headers:{'Content-Type':'application/json'}})):ask.call(window,a,...b)}</script>")
 state = dict(port=None, cut_off=False)  # cut_off: BeatLeader could not be reached the last time it was asked
 loading = {}
