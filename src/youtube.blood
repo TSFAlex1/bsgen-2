@@ -55,6 +55,8 @@ pub struct Login {
     pub used: i64
 }
 
+priv fn number(d: [u8], at: u64) -> u64 { d[at].to_u64() << 24 | d[at + 1].to_u64() << 16 | d[at + 2].to_u64() << 8 | d[at + 3].to_u64() }
+
 /// Only looks at the names of the cookies in a browser's file, never at what is in them.
 pub fn login_in(path: str, firefox: bool) -> State needs { std.sys.Fs } {
     // Windows doesn't let anyone read it while the browser is open
@@ -64,6 +66,13 @@ pub fn login_in(path: str, firefox: bool) -> State needs { std.sys.Fs } {
         data[18] = 1
         data[19] = 1
     }
+    // Firefox makes its file longer than what is in it, to have room; the file says how many pages count
+    if data.len() >= 100 && number(data, 24) == number(data, 92) {
+        let page = data[16].to_u64() << 8 | data[17].to_u64()
+        let whole = number(data, 28) * (if page == 1 { 65_536 } else { page })
+        if whole > 0 && whole < data.len() { data.truncate(whole) }
+    }
+    let raw = data.clone()
     let sql = if firefox { "SELECT name, '' FROM moz_cookies WHERE host LIKE '%youtube.com'" } else { "SELECT name, substr(encrypted_value, 1, 3) FROM cookies WHERE host_key LIKE '%youtube.com'" }
     let found: u64 = 0
     let locked: u64 = 0
@@ -78,7 +87,12 @@ pub fn login_in(path: str, firefox: bool) -> State needs { std.sys.Fs } {
             // Chrome's newest lock, which only Chrome can open
             if rows.cell(i, 1) is .Some(v) && word(v) == "v20" { locked += 1 }
         }
-    } catch { _ => return .Out }
+    } catch { _ => {
+        // a file that can't be understood isn't a missing login: yt-dlp may still read it
+        let all = std.text.from_utf8_lossy(raw)
+        if !std.text.contains(all, "youtube.com") || !SIGNED_IN.any({ n => std.text.contains(all, n) }) { return .Out }
+        return if !firefox && std.text.contains(all, "v20") { .Locked } else { .Ready }
+    } }
     if found == 0 { .Out } else if locked == found { .Locked } else { .Ready }
 }
 
@@ -99,7 +113,7 @@ priv fn folders(dir: str) -> Vec<str> needs { std.sys.Fs } {
 priv fn places() -> Vec<(str, str)> needs { std.sys.Env } {
     let out: Vec<(str, str)> = []
     if std.sys.Env.var_non_empty("HOME") is .Some(h) {
-        for p in [".mozilla/firefox", ".config/mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox", "Library/Application Support/Firefox/Profiles"] { out.push(("firefox", "$h/$p")) }
+        for p in [".mozilla/firefox", ".config/mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox", ".var/app/org.mozilla.firefox/config/mozilla/firefox", "Library/Application Support/Firefox/Profiles"] { out.push(("firefox", "$h/$p")) }
         let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$h/.config"
         for (b, p) in [("chrome", "google-chrome"), ("edge", "microsoft-edge"), ("brave", "BraveSoftware/Brave-Browser"), ("opera", "opera"), ("vivaldi", "vivaldi"), ("chromium", "chromium"), ("whale", "naver-whale")] { out.push((b.clone(), "$config/$p")) }
         for (b, p) in [("chrome", "Google/Chrome"), ("edge", "Microsoft Edge"), ("brave", "BraveSoftware/Brave-Browser"), ("opera", "com.operasoftware.Opera"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium"), ("whale", "Naver/Whale")] { out.push((b.clone(), "$h/Library/Application Support/$p")) }
@@ -109,6 +123,8 @@ priv fn places() -> Vec<(str, str)> needs { std.sys.Env } {
         out.push(("opera", "$a/Opera Software/Opera Stable"))
     }
     if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(a) {
+        // the one from Microsoft's shop
+        out.push(("firefox", "$a/Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Roaming/Mozilla/Firefox/Profiles"))
         for (b, p) in [("chrome", "Google/Chrome"), ("edge", "Microsoft/Edge"), ("brave", "BraveSoftware/Brave-Browser"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium"), ("whale", "Naver/Naver Whale")] { out.push((b.clone(), "$a/$p/User Data")) }
     }
     out

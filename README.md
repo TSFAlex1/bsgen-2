@@ -28,6 +28,7 @@ asks first and uses `winget`:
 | [LLVM](https://github.com/llvm/llvm-project/releases/latest) | Blood builds with its compiler and linker | about 400 MB |
 | [Visual Studio Build Tools](https://aka.ms/vs/17/release/vs_BuildTools.exe) with "Desktop development with C++" | Windows' own libraries | several GB |
 | [ffmpeg](https://ffmpeg.org/download.html) | reads the songs | about 200 MB |
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com) | only for YouTube links | about 60 MB |
 
 Blood calls its Windows version experimental. The app's was tested under Wine, not yet on a real Windows PC.
 

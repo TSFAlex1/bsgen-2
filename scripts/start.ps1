@@ -175,9 +175,27 @@ function Install-Ffmpeg {
     Update-Path
 }
 
+# Only for songs from YouTube links. YouTube changes often, so an old one won't do, and it needs a program that runs JavaScript.
+function Install-YtDlp {
+    $new = $false
+    if (Test-Program 'yt-dlp.exe') { $new = "$(& yt-dlp.exe --version)" -ge '2026.10.26' }
+    $script = (Test-Program 'deno.exe') -or (Test-Program 'node.exe')
+    if (($new -and $script) -or -not (Test-Program 'winget.exe')) { return }
+    Say ''
+    if (-not (Read-Yes 'For songs from YouTube links the app needs a current yt-dlp and Deno (about 60 MB). Install them now?')) { return }
+    if (-not $new) { & winget.exe install --exact --id yt-dlp.yt-dlp --source winget --accept-package-agreements --accept-source-agreements | Out-Host }
+    if (-not $script) { & winget.exe install --exact --id DenoLand.Deno --source winget --accept-package-agreements --accept-source-agreements | Out-Host }
+    Update-Path
+}
+
 Update-Path
-if (Test-Old) { Build-App }
-if (-not $env:BSGEN2_RESTARTED) { Install-Ffmpeg }
+$old = Test-Old
+if ($old) { Build-App }
+if (-not $env:BSGEN2_RESTARTED) {
+    Install-Ffmpeg
+    # It isn't needed for anything else, so this is only asked after the app was built
+    if ($old) { Install-YtDlp }
+}
 $env:BSGEN2_STARTER = '1'
 & $App @Given
 $code = $LASTEXITCODE

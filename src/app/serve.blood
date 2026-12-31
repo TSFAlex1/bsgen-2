@@ -48,11 +48,13 @@ fn first_free(at: [u8; 4], from: u16, to: u16, shared: bool, tries: u64) -> Opti
 fn drop_it(move fd: Option<std.os.Fd>) needs { std.sys.Net } { match move fd { .Some(x) => std.sys.Net.close_quiet(move x), .None => () } }
 
 /// Opens the app in the browser.
-fn open_page(url: str) needs { std.sys.Process, std.sys.Env } {
-    let ways: Vec<str> = if std.os.windows() { ["rundll32"] } else { ["xdg-open", "open"] }
-    for prog in ways {
+fn open_page(url: str) needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    if std.os.windows() {
+        bsgen.windows.launch("rundll32", ["url.dll,FileProtocolHandler", url.clone()], "") catch { _ => std.sys.Stdio.write_out("The browser couldn't be opened. Open $url yourself.\n") ?? () }
+        return
+    }
+    for prog in ["xdg-open", "open"] {
         let c = std.sys.command(prog)
-        if std.os.windows() { std.sys.arg(mut c, "url.dll,FileProtocolHandler") }
         std.sys.arg(mut c, url)
         std.sys.timeout(mut c, 10_000_000_000)
         if (try { std.sys.run_bytes(c, 4096)?.status is .Code { code: 0 } } catch { _ => false }) { return }

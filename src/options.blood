@@ -185,12 +185,8 @@ pub fn show(what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails 
     }
     if p.len() == 0 || !bsgen.wire.folder_there(p) { fail no("That folder isn't there yet.") }
     if std.os.windows() {
-        let c = std.sys.command("cmd")
-        for x in ["/d", "/c", "start", "."] { std.sys.arg(mut c, x) }
-        std.sys.in_dir(mut c, p)
-        std.sys.timeout(mut c, 10_000_000_000)
-        if (try { std.sys.run_bytes(c, 4096)?.status is .Code { code: 0 } } catch { _ => false }) { return }
-        fail no("The folder couldn't be opened. It is $p")
+        bsgen.windows.launch("explorer", ["."], p) catch { _ => fail no("The folder couldn't be opened. It is $p") }
+        return
     }
     for prog in ["xdg-open", "open"] {
         let c = std.sys.command(prog)

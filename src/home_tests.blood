@@ -162,6 +162,31 @@ fn song(home: str, browser: Option<str>, cookies: Option<str>) -> str needs { st
     }
 }
 
+test "Firefox's login is found the way Firefox keeps it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let home = place("firefox")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let profile = "$home/Mozilla/Firefox/Profiles/x.default-release"
+        std.sys.Fs.make_dir_all(profile)?
+        let whole = std.sys.Fs.read("tests/golden/firefox.sqlite")?
+        provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", home.clone())])?) } {
+            // Firefox makes the file longer than what is in it
+            let long = whole.clone()
+            long.append_cloned(Vec.filled(524_288 - whole.len(), 0u8))
+            // and one that is cut off may still be read by yt-dlp
+            for d in [whole.clone(), long, whole[..whole.len() - 1000].to_vec()] {
+                std.sys.Fs.write("$profile/cookies.sqlite", d)?
+                let found = bsgen.youtube.logins()
+                assert found.len() == 1 && found[0].browser == "firefox" && found[0].state is .Ready
+            }
+            for d in ["", "SAPISID", "youtube.com"] {
+                std.sys.Fs.write("$profile/cookies.sqlite", std.bytes.of_str(d))?
+                assert bsgen.youtube.logins()[0].state is .Out
+            }
+        }
+    }
+}
+
 test "the login is only used after YouTube asks for it" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Watch.Quiet } {
         let home = place("youtube")

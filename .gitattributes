@@ -2,5 +2,6 @@
 *.bat text eol=crlf
 *.sh text eol=lf
 *.safetensors binary
+*.sqlite binary
 *.pyd binary
 *.so binary
