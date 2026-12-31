@@ -15,10 +15,10 @@ fn trained() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malf
     std.sys.Fs.write("${bsgen.paths.runs()}/map/best.json", std.bytes.of_str("${about[..about.len() - 1]},\"mappers\":[]}"))?
 }
 
-fn bring(data: [u8]) -> Option<bsgen.kept.Brought> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } { try { .Some(bsgen.kept.bring_in(data, "x.bsmodel")?) } catch { _ => .None } }
+fn bring(data: [u8]) -> Option<bsgen.kept.Brought> needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } { try { .Some(bsgen.kept.bring_in(data, "x.bsmodel")?) } catch { _ => .None } }
 
 test "a model survives the trip to another computer" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.Web.Off, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here, bsgen.Web.Off, bsgen.Watch.Quiet } {
         let home = place("model")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -50,7 +50,7 @@ test "a model survives the trip to another computer" {
 }
 
 test "all models travel in one file" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.Web.Off, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here, bsgen.Web.Off, bsgen.Watch.Quiet } {
         let home = place("set")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -72,7 +72,7 @@ test "all models travel in one file" {
 }
 
 test "a model that won is saved before new training" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here } {
         let home = place("won")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -118,7 +118,7 @@ fn state(v: std.json.Value) -> str { bsgen.js.text_or(v, "state", "") }
 fn rank(home: str, sites: str) needs { std.sys.Fs } fails { std.sys.IoError } { bsgen.paths.write("$home/sites.txt", sites)? }
 
 test "pp come from the sites that ranked the map" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here } {
         let home = place("pp")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } { provide { Sites } {
@@ -163,7 +163,7 @@ fn song(home: str, browser: Option<str>, cookies: Option<str>) -> str needs { st
 }
 
 test "Firefox's login is found the way Firefox keeps it" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here } {
         let home = place("firefox")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         let profile = "$home/Mozilla/Firefox/Profiles/x.default-release"
@@ -188,7 +188,7 @@ test "Firefox's login is found the way Firefox keeps it" {
 }
 
 test "the login is only used after YouTube asks for it" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.nn.Here, std.sys.SystemProcess, bsgen.Watch.Quiet } {
         let home = place("youtube")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         std.sys.Fs.make_dir_all(home)?

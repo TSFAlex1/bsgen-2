@@ -192,7 +192,7 @@ pub struct Rhythms {
     pub temp_add: f64
 }
 
-pub fn load(path: str) -> Rhythms needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { with_words(bsgen.rhythm_model.load(path)?) }
+pub fn load(path: str) -> Rhythms needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { with_words(bsgen.rhythm_model.load(path)?) }
 
 pub fn with_words(move model: bsgen.rhythm_model.RhythmModel) -> Rhythms {
     let patterns: Vec<Vec<i64>> = [[x.to_i64() for x in bsgen.js.nums(p)] for p in bsgen.js.list(model.about, "patterns")]
@@ -245,7 +245,7 @@ pub fn sample_top_p(mut rng: std.rand.Rng, scores: [f32], temp: f64, p: f64) -> 
 }
 
 /// Writes `each` rhythms for every wish: the ticks of the hits, for all the wishes in order.
-pub fn generate(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], each: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn generate(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], each: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let m = asks.len()
     let n = m * each
     let width = N_IN + r.model.detail
@@ -289,12 +289,14 @@ pub fn generate(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], each:
                     level: [if free { std.f32.NAN } else { level[i] }], ratings: if free { [std.f32.NAN, std.f32.NAN] } else { [ratings[2 * i], ratings[2 * i + 1]] }, deaf: if kind == 2 { [true] } else { [] }
                 }
                 let g = bsgen.nn.Graph.new(false)
+                defer bsgen.nn.Graph.close(move g)
                 let far = r.model.encode(mut g, wish)
-                memories.push(g.value(far).to_vec())
+                memories.push(g.value(far))
             }
         }
         let rows = memories.len() * each
         let w = r.model.start(memories, each)
+        defer bsgen.rhythm_model.Writer.close(move w)
         let prev = Vec.filled<u32>(rows, words.to_u32())
         for t in 0..span {
             if t % 16 == 0 { bsgen.Watch.check()? }
@@ -593,7 +595,7 @@ pub fn choose(r: Rhythms, s: bsgen.song.Song, ear: Ear, a: Ask, move rhythms: Ve
 }
 
 /// Writes `tries` rhythms for every wish and keeps the best of each.
-pub fn best_of(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], tries: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn best_of(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], tries: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let made: Vec<Vec<Vec<i64>>> = [[] for _ in asks]
     let left = std.num.max(tries, 1)
     while left > 0 {

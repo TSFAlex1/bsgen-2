@@ -58,7 +58,7 @@ fn one_song(data: str, folder: str, d: bsgen.maps.Diff) -> Option<SongPairs> nee
 }
 
 /// The windows of every difficulty that has drafts in the folder, those of one `half` of the songs if it is "a" or "b".
-pub fn load_pairs(data: str, folder: str, rows: [bsgen.maps.Diff], half: Option<str>) -> Vec<SongPairs> needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn load_pairs(data: str, folder: str, rows: [bsgen.maps.Diff], half: Option<str>) -> Vec<SongPairs> needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card } {
     let use: Vec<bsgen.maps.Diff> = []
     for d in rows {
         if half is .Some(h) && h != (if std.hash.crc32(std.bytes.of_str(d.id)) % 2 == 0 { "a" } else { "b" }) { continue }
@@ -149,10 +149,10 @@ fn sigmoid(x: f64) -> f64 { 1.0 / (1.0 + (-x).exp()) }
 fn doubt(x: f64, y: f64) -> f64 { std.num.max(x, 0.0) - x * y + (1.0 + (-x.abs()).exp()).ln() }
 
 /// The surprise at who mapped each of these windows, the first `people` of them being by people, over the windows and a little over their notes.
-pub fn learn_pairs(m: bsgen.critic_model.Critic, mut g: bsgen.nn.Graph, t: bsgen.critic_model.Table, people: u64) -> f64 needs { std.tasks.Tasks } {
+pub fn learn_pairs(m: bsgen.critic_model.Critic, mut g: bsgen.nn.Graph, t: bsgen.critic_model.Table, people: u64) -> f64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     g.clear()
     let id = m.notes(mut g, t)
-    let z = g.value(id).to_vec()
+    let z = g.value(id)
     let each = z.len() / t.batch
     let fresh: Vec<bool> = [t.fresh[i] == 1 && !t.pad[i] for i in 0..z.len()]
     let all = std.num.max(bsgen.num.count(fresh, { x => x }), 1).to_f64()
@@ -182,7 +182,7 @@ pub fn learn_pairs(m: bsgen.critic_model.Critic, mut g: bsgen.nn.Graph, t: bsgen
 
 struct Marks { auc: f64, pair: f64, human: f64, fake: f64, best: f64 }
 
-fn test_critic(m: bsgen.critic_model.Critic, songs: [SongPairs]) -> Marks needs { std.tasks.Tasks } {
+fn test_critic(m: bsgen.critic_model.Critic, songs: [SongPairs]) -> Marks needs { std.tasks.Tasks, bsgen.nn.Card } {
     let (human, fake, best, first): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
     for x in songs {
         for (p, _) in x.each {
@@ -203,7 +203,7 @@ fn test_critic(m: bsgen.critic_model.Critic, songs: [SongPairs]) -> Marks needs 
     }
 }
 
-pub fn train_critic(o: CriticPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { CantTrain, std.sys.IoError } {
+pub fn train_critic(o: CriticPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { CantTrain, std.sys.IoError } {
     let rng = std.rand.seeded(0)
     let train = load_pairs(o.data, "${o.data}/fakes/train", bsgen.maps.split(o.data, "train"), o.half)
     if train.len() < 2 || o.dim < 32 || o.dim % 32 != 0 { fail CantTrain { why: "There are no drafts by the map model to learn from yet. Write some first." } }
@@ -212,6 +212,7 @@ pub fn train_critic(o: CriticPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.
     for _ in 0..std.num.max(train.len() / 8, 1) { held.push(train.pop() ?? break) }
     let about = "{\"config\":{\"d\":${o.dim},\"layers\":${o.layers},\"heads\":${o.dim / 32},\"dropout\":0.15,\"audio\":true}}"
     let m = new_critic(o.dim, o.layers, about, mut rng) catch { _ => fail CantTrain { why: "A critic can't have that size." } }
+    m.p.send()
     let avg = Average.new(m.p, 0.99)
     let opt = Adam { base: o.rate, decay: 0.05 }
     let log = Log.new(o.out)?
@@ -226,6 +227,7 @@ pub fn train_critic(o: CriticPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.
     let misses = 0u64
     let count = bsgen.pace.Count.new("critic", o.epochs, 0, 0.0, "work")
     let g = bsgen.nn.Graph.new(true)
+    defer bsgen.nn.Graph.close(move g)
     g.drop = 0.15
     g.seed(1)
     let done = 0u64

@@ -90,7 +90,7 @@ fn some_beats(o: RhythmPlan, d: bsgen.maps.Diff, w: Words, seed: u64) -> Option<
 }
 
 /// The model's summed surprise at one song. With `by` it learns from it, that many times.
-pub fn learn_song(m: bsgen.rhythm_model.RhythmModel, mut g: bsgen.nn.Graph, b: Beats, prev: Vec<u32>, by: Option<f64>) -> f64 needs { std.tasks.Tasks } {
+pub fn learn_song(m: bsgen.rhythm_model.RhythmModel, mut g: bsgen.nn.Graph, b: Beats, prev: Vec<u32>, by: Option<f64>) -> f64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     g.clear()
     let far = m.encode(mut g, b.wish)
     let y = m.decode(mut g, far, prev, 1, .None)
@@ -107,9 +107,10 @@ fn total(xs: [f32]) -> f64 {
 
 /// Surprise per beat over songs it hasn't seen, after the mapper's own last beats, and when those are from elsewhere in the song so that only
 /// the music helps.
-pub fn test_rhythm(m: bsgen.rhythm_model.RhythmModel, data: str, rows: [bsgen.maps.Diff], w: Words) -> (f64, f64) needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn test_rhythm(m: bsgen.rhythm_model.RhythmModel, data: str, rows: [bsgen.maps.Diff], w: Words) -> (f64, f64) needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card } {
     let (a, b, n) = (0.0f64, 0.0f64, 0.0f64)
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let rng = std.rand.seeded(0)
     for d in rows {
         let .Some(file) = song_of(data, d) else { continue }
@@ -126,9 +127,10 @@ pub fn test_rhythm(m: bsgen.rhythm_model.RhythmModel, data: str, rows: [bsgen.ma
 /// beats before. So hearing the song counts as well.
 fn rhythm_score(held: f64, alone: f64) -> f64 { 0.7 * held + 0.3 * alone }
 
-pub fn train_rhythm(o: RhythmPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped, bsgen.nn.BadModel, std.Malformed } {
+pub fn train_rhythm(o: RhythmPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped, bsgen.nn.BadModel, std.Malformed } {
     let from = if o.init is .Some(p) { p } else { bsgen.hub.start("rhythm")? }
     let m = with_detail(from)?
+    m.p.send()
     let w = words_of(m)
     let rows = bsgen.maps.split(o.data, "train")
     let rng = std.rand.seeded(0)
@@ -157,9 +159,11 @@ pub fn train_rhythm(o: RhythmPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.
     let misses = 0u64
     let part = 0.0f64
     let g = bsgen.nn.Graph.new(true)
+    defer bsgen.nn.Graph.close(move g)
     g.drop = 0.1
     g.seed(1)
     let quiet = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move quiet)
     // one difficulty of each star level is as welcome as another, whatever the set holds
     let bin: Vec<u64> = [bsgen.num.clip(d.stars.floor(), 0.0, 15.0).to_u64() for d in rows]
     let many = Vec.filled(16, 0.0f64)
@@ -212,7 +216,7 @@ pub fn train_rhythm(o: RhythmPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.
                     save("${o.out}/best.safetensors", m.p, with_facts(m.about, [("step", "$step"), ("held", n(now_held)), ("before", n(base))]))?
                 }
                 avg.swap(mut m.p)
-                save_state(last, m.p, avg, opt, "{\"step\":$step,\"best\":${bsgen.js.number(best)}}")?
+                save_state(last, mut m.p, mut avg, mut opt, "{\"step\":$step,\"best\":${bsgen.js.number(best)}}")?
                 seen = bsgen.paths.now()
                 done = done || bsgen.live.enough(misses)
             }

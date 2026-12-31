@@ -60,7 +60,7 @@ test "rhythms are weighed as in the original" {
 }
 
 test "a small model writes rhythms" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let r = with_words(bsgen.rhythm_model.load("tests/golden/rhythm_small.safetensors")?)
         assert r.patterns.len() == 0
         for i in 0..r.model.vocab - 1 { r.patterns.push([(i * 5 % 48).to_i64()]) }

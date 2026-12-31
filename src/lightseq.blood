@@ -144,13 +144,14 @@ fn Hand.take(mut h: Hand, v: Vocab, word: u64, notes: Vec<u8>, beats: u64) {
 }
 
 /// `tries` shows for each of the `notes`, as words.
-pub fn LightSeq.shows(m: LightSeq, frames: [f32], notes: [Vec<u8>], sec: [f32], kinds: [Kind], tries: u64, how: Draw, mut luck: bsgen.Luck) -> Vec<Vec<u64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn LightSeq.shows(m: LightSeq, frames: [f32], notes: [Vec<u8>], sec: [f32], kinds: [Kind], tries: u64, how: Draw, mut luck: bsgen.Luck) -> Vec<Vec<u64>> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let t = sec.len()
     let rows = notes.len() * tries
     let deaf = how.audio != 0.0
     let heard: Vec<Vec<f32>> = [m.hear(frames, notes[i], sec, kinds[i], false) for i in 0..notes.len()]
     if deaf { for i in 0..notes.len() { heard.push(m.hear(frames, notes[i], sec, kinds[i], true)) } }
     let w = m.write(heard, tries, 1024)
+    defer bsgen.lightseq.Writer.close(move w)
     let v: view Vocab = m.words
     let sizes: Vec<u64> = if how.grouped { [std.num.min(x.len(), GROUPS - 1) for x in v.when] } else { [] }
     let none: Vec<u64> = []
@@ -517,7 +518,7 @@ fn miss(m: bsgen.show.Show, notes: [u8], sec: [f32], busy: f64, fade: f64, tags:
 }
 
 /// A show for these notes.
-pub fn LightSeq.light(m: LightSeq, s: bsgen.song.Song, notes: [bsgen.Note], w: Wish, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn LightSeq.light(m: LightSeq, s: bsgen.song.Song, notes: [bsgen.Note], w: Wish, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     if notes.len() == 0 { return [] }
     let last = notes[0].beat
     for n in notes { last = std.num.max(last, n.beat) }

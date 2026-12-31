@@ -256,7 +256,7 @@ pub struct Drawn {
 /// Draws as many continuations of a window as there are `rules`. `asked` are the tokens before it for every way of asking, with their
 /// weights, and `free` the same with nothing asked for.
 pub fn sample_window(m: bsgen.map_model.MapModel, far: [f32], asked: [Vec<u32>], weights: [f64], free: Vec<u32>, move rules: Vec<bsgen.rules.Rules>, l: Leaning, t: Taste,
-                     strict: Option<f64>, mut rng: std.rand.Rng) -> Vec<Drawn> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+                     strict: Option<f64>, mut rng: std.rand.Rng) -> Vec<Drawn> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let n = rules.len()
     let k = asked.len()
     let guided = t.cfg != 1.0 || k > 1
@@ -272,6 +272,7 @@ pub fn sample_window(m: bsgen.map_model.MapModel, far: [f32], asked: [Vec<u32>],
     // rows that went to a moment without notes: what they were before, in case nothing comes of it
     let before: Vec<Option<bsgen.rules.Rules>> = [.None for _ in 0..n]
     let (w, raw) = m.start(far, rows)
+    defer bsgen.map_model.Writer.close(move w)
     let step: u64 = 0
     while w.len() < m.max_tokens && !done.all({ x => x }) {
         if step % 32 == 0 { bsgen.Watch.check()? }

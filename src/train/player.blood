@@ -27,7 +27,7 @@ pub struct Mist { pub noise: Vec<f32>, pub t: f32 }
 pub fn Mist.new(mut rng: std.rand.Rng) -> Mist { Mist { noise: [rng.normal_f32() for _ in 0..FRAMES * WIDTH], t: (1.0 / (1.0 + (-rng.normal()).exp())).to_f32() } }
 
 /// How far the way the model would go is from the way to what the person did.
-pub fn learn_moment(m: bsgen.player_model.Player, mut g: bsgen.nn.Graph, x: bsgen.player.Moment, mist: Mist, by: Option<f64>) -> f64 needs { std.tasks.Tasks } {
+pub fn learn_moment(m: bsgen.player_model.Player, mut g: bsgen.nn.Graph, x: bsgen.player.Moment, mist: Mist, by: Option<f64>) -> f64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     g.clear()
     let wide = m.spread()
     let k = FRAMES * WIDTH
@@ -47,8 +47,9 @@ pub fn learn_moment(m: bsgen.player_model.Player, mut g: bsgen.nn.Graph, x: bsge
 }
 
 /// How far its movements are from people's in moments it hasn't seen, always with the same noise.
-fn test_player(m: bsgen.player_model.Player, xs: [bsgen.player.Moment]) -> f64 needs { std.tasks.Tasks } {
+fn test_player(m: bsgen.player_model.Player, xs: [bsgen.player.Moment]) -> f64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let rng = std.rand.seeded(0)
     let sum = 0.0f64
     for x in xs { sum += learn_moment(m, mut g, x, Mist.new(mut rng), .None) }
@@ -56,13 +57,13 @@ fn test_player(m: bsgen.player_model.Player, xs: [bsgen.player.Moment]) -> f64 n
 }
 
 /// The labeler that sees how hands turn, needed to read what a replay was played on.
-pub fn hands_of() -> bsgen.labeler.Labeler needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+pub fn hands_of() -> bsgen.labeler.Labeler needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
     let p = bsgen.hub.fetch("labeler.safetensors")?
     bsgen.labeler.load(p) catch { _ => fail unread("model that sees how hands turn") }
 }
 
 /// Gives false when it was ended before the training began.
-pub fn train_player(o: PlayerPlan, workers: u64) -> bool needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
+pub fn train_player(o: PlayerPlan, workers: u64) -> bool needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
     let after = bsgen.pace.checking("player", bsgen.pace.CHECKED)
     let rows = bsgen.replays.rows_for(o.data)
     let more = o.replays
@@ -85,7 +86,7 @@ pub fn train_player(o: PlayerPlan, workers: u64) -> bool needs { std.sys.Host, s
     true
 }
 
-fn fit_player(o: PlayerPlan, log: Log, move all: bsgen.player.Moments, after: f64) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
+fn fit_player(o: PlayerPlan, log: Log, move all: bsgen.player.Moments, after: f64) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
     let held = bsgen.num.count(all.plays, { p => p.val })
     let train = all.plays.len() - held
     if train < 20 || held < 2 { fail CantTrain { why: "Too few replays fit. Get more of them, loosen their filters, or download more maps first." } }
@@ -112,6 +113,7 @@ fn fit_player(o: PlayerPlan, log: Log, move all: bsgen.player.Moments, after: f6
     let misses = 0u64
     let step = 0u64
     let g = bsgen.nn.Graph.new(true)
+    defer bsgen.nn.Graph.close(move g)
     let run: Vec<f64> = []
     let end = "${o.out}/best.safetensors"
     loop {

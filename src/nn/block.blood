@@ -119,7 +119,7 @@ pub fn join_attention(p: Params) -> Params {
     out
 }
 
-pub fn Graph.lin(mut g: Graph, p: Params, x: Id, l: Lin) -> Id needs { std.tasks.Tasks } { g.linear(p, x, l.w, .Some(l.b)) }
+pub fn Graph.lin(mut g: Graph, p: Params, x: Id, l: Lin) -> Id needs { std.tasks.Tasks, Card } { g.linear(p, x, l.w, .Some(l.b)) }
 
 /// How the layers of a model look at their input.
 pub struct Look {
@@ -133,7 +133,7 @@ pub struct Look {
     pub far_hidden: Option<Vec<bool>> = .None
 }
 
-pub fn Graph.block(mut g: Graph, p: Params, b: Block, x: Id, far: Option<Id>, look: Look) -> Id needs { std.tasks.Tasks } {
+pub fn Graph.block(mut g: Graph, p: Params, b: Block, x: Id, far: Option<Id>, look: Look) -> Id needs { std.tasks.Tasks, Card } {
     let d = g.cols(x)
     let normed = g.norm(p, x, b.norm.w, b.norm.b)
     let qkv = g.lin(p, normed, b.qkv)
@@ -181,7 +181,9 @@ pub struct Memory {
 /// Writes sequences one token at a time, remembering the keys and values of all tokens before.
 ///
 /// Every row looks at one of the memories. All rows have the same length.
-pub struct Stepper {
+///
+/// `close` it when done, which gives back what it has on the card.
+pub linear struct Stepper {
     pub rows: u64
     pub len: u64
     heads: u64
@@ -197,19 +199,32 @@ pub struct Stepper {
     values: Vec<Vec<f32>>
     memories: Vec<Memory>
     of: Vec<u64>
+    card: bool
+    desk: Desk
 }
 
-pub fn Stepper.new(layers: u64, rows: u64, d: u64, heads: u64, room: u64, rope: bool) -> Stepper {
+pub fn Stepper.new(layers: u64, rows: u64, d: u64, heads: u64, room: u64, rope: bool) -> Stepper needs { Card } {
+    let card = Card.on()
+    let size = if card { 0 } else { rows * room * d }
     Stepper {
         rows, len: 0, heads, d, room, rope
-        keys: [Vec.filled<f32>(rows * room * d, 0.0) for _ in 0..layers]
-        values: [Vec.filled<f32>(rows * room * d, 0.0) for _ in 0..layers]
-        memories: [], of: Vec.filled(rows, 0)
+        keys: [Vec.filled<f32>(size, 0.0) for _ in 0..layers]
+        values: [Vec.filled<f32>(size, 0.0) for _ in 0..layers]
+        memories: [], of: Vec.filled(rows, 0), card, desk: Desk {}
     }
 }
 
+pub fn Stepper.close(move s: Stepper) needs { Card } {
+    leave_desk(mut s.desk)
+    let Stepper { .. } = move s
+}
+
 /// Lets rows `from` to `to` look at `far`, a table with one row per step.
-pub fn Stepper.look_at(mut s: Stepper, p: Params, blocks: Vec<Block>, far: [f32], from: u64, to: u64) needs { std.tasks.Tasks } {
+pub fn Stepper.look_at(mut s: Stepper, p: Params, blocks: Vec<Block>, far: [f32], from: u64, to: u64) needs { std.tasks.Tasks, Card } {
+    if s.card {
+        look_at_there(mut s, p, blocks, far, from, to)
+        return
+    }
     let steps = far.len() / s.d
     let dh = s.d / s.heads
     let m = Memory { keys: [], values: [] }
@@ -236,8 +251,42 @@ pub fn Stepper.back(mut s: Stepper, n: u64) { s.len -= n }
 /// Keeps the first `n` rows of what was written.
 pub fn Stepper.restart(mut s: Stepper) { s.len = 0 }
 
-/// One new token per row: from its input to what the last layer makes of it.
-pub fn Stepper.step(mut s: Stepper, p: Params, blocks: Vec<Block>, mut x: Vec<f32>) needs { std.tasks.Tasks } {
+/// How a model gets from its last layer to a score for every word: a norm and a matrix.
+@derive(Copy)
+pub struct Head { pub norm: Lin, pub w: u64, pub b: Option<u64> = .None }
+
+/// One new token per row, given as its input; returns the scores of what comes next, or nothing if they aren't wanted.
+pub fn Stepper.say(mut s: Stepper, p: Params, blocks: Vec<Block>, move x: Vec<f32>, head: Head, scored: bool) -> Vec<f32> needs { std.tasks.Tasks, Card } {
+    let words = p.all[head.w].shape[0]
+    if s.card {
+        let y = step_there(mut s, p, blocks, x)
+        if !scored {
+            free(y)
+            return []
+        }
+        let z = normed(p, y, head.norm.w, head.norm.b)
+        free(y)
+        let from = full(z)
+        free(z)
+        let t = op("mm", "", [.Give(from), .Give(op("t", "", [.T(p.there[head.w])]))])
+        if head.b is .Some(b) { t = plus(.Give(t), .T(p.there[b])) }
+        let out = Vec.filled<f32>(s.rows * words, 0.0)
+        Card.down(t, [s.rows.to_i64(), words.to_i64()], mut out)
+        free(t)
+        return out
+    }
+    s.step(p, blocks, mut x)
+    if !scored { return [] }
+    let y = Vec.filled<f32>(x.len(), 0.0)
+    layer_norm(x, p.all[head.norm.w].data, p.all[head.norm.b].data, mut y)
+    let out = Vec.filled<f32>(s.rows * words, 0.0)
+    times_matrix(s.rows, y, p, head.w, mut out)
+    if head.b is .Some(b) { add_row(mut out, p.all[b].data) }
+    out
+}
+
+/// The same on the processor: from the input to what the last layer makes of it.
+priv fn Stepper.step(mut s: Stepper, p: Params, blocks: Vec<Block>, mut x: Vec<f32>) needs { std.tasks.Tasks, Card } {
     let (rows, d, heads) = (s.rows, s.d, s.heads)
     let dh = d / heads
     assert s.ring || s.len < s.room

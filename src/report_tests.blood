@@ -17,7 +17,7 @@ fn unlike(a: std.json.Value, b: std.json.Value, at: str, mut out: Vec<str>) {
 
 test "the page of a map says what the original said" {
     let env = std.sys.EnvMap.from([("BSGEN_MODELS", "tests/golden/base"), ("BSGEN2_ROOT", "."), ("BSGEN2_HOME", "/tmp/bsgen2_tests/report"), ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("TMPDIR", "/tmp")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, bsgen.Watch.Quiet, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, bsgen.Watch.Quiet, std.tasks.PoolTasks, bsgen.nn.Here } {
         let want = bsgen.paths.read("tests/golden/report.json") ?? return assert false
         let got = bsgen.js.parse(bsgen.report.full("tests/golden/human.zip")?) ?? return assert false
         let out: Vec<str> = []

@@ -43,7 +43,8 @@ struct Node {
     op: Op
 }
 
-pub struct Graph {
+/// `close` it when done, which gives back what it has on the card.
+pub linear struct Graph {
     pub learn: bool
     /// Share of values dropped while learning.
     pub drop: f32 = 0.0
@@ -55,25 +56,54 @@ pub struct Graph {
     grads: Vec<Vec<f32>>
     pub param_grads: Vec<Vec<f32>>
     rng: std.rand.Rng
+    /// On a card: the values there, and what going back needs besides them.
+    card: bool
+    there: Vec<u64> = []
+    more: Vec<Vec<u64>> = []
+    grads_there: Vec<u64> = []
+    param_there: Vec<u64> = []
 }
 
-pub fn Graph.new(learn: bool) -> Graph {
-    Graph { learn, nodes: [], vals: [], grads: [], param_grads: [], rng: std.rand.seeded(0) }
+/// What was learned about the numbers of a model: here, or on the card.
+pub struct Grads { pub here: Vec<Vec<f32>> = [], pub there: Vec<u64> = [] }
+
+pub fn Graph.new(learn: bool) -> Graph needs { Card } {
+    Graph { learn, nodes: [], vals: [], grads: [], param_grads: [], rng: std.rand.seeded(0), card: Card.on() }
+}
+
+pub fn Graph.close(move g: Graph) needs { Card } {
+    g.clear()
+    free_all(mut g.param_there)
+    let Graph { .. } = move g
 }
 
 pub fn Graph.seed(mut g: Graph, seed: u64) { g.rng = std.rand.seeded(seed) }
 
 /// Forgets the calculation, but not what was learned from it.
-pub fn Graph.clear(mut g: Graph) {
+pub fn Graph.clear(mut g: Graph) needs { Card } {
+    free_all(mut g.there)
+    for i in 0..g.more.len() { free_all(mut g.more[i]) }
+    g.more.clear()
+    free_all(mut g.grads_there)
     g.nodes.clear()
     g.vals.clear()
     g.grads.clear()
 }
 
-pub fn Graph.value(g: Graph, x: Id) -> [f32] { g.vals[x.at.to_u64()] }
+pub fn Graph.value(g: Graph, x: Id) -> Vec<f32> needs { Card } {
+    if !g.card { return g.vals[x.at.to_u64()].clone() }
+    let out = Vec.filled<f32>(g.rows(x) * g.cols(x), 0.0)
+    Card.down(g.there[x.at.to_u64()], [g.rows(x).to_i64(), g.cols(x).to_i64()], mut out)
+    out
+}
 pub fn Graph.rows(g: Graph, x: Id) -> u64 { g.nodes[x.at.to_u64()].rows }
 pub fn Graph.cols(g: Graph, x: Id) -> u64 { g.nodes[x.at.to_u64()].cols }
-pub fn Graph.grad(g: Graph, x: Id) -> [f32] { g.grads[x.at.to_u64()] }
+pub fn Graph.grad(g: Graph, x: Id) -> Vec<f32> needs { Card } {
+    if !g.card { return g.grads[x.at.to_u64()].clone() }
+    let out = Vec.filled<f32>(g.rows(x) * g.cols(x), 0.0)
+    Card.down(g.grads_there[x.at.to_u64()], [g.rows(x).to_i64(), g.cols(x).to_i64()], mut out)
+    out
+}
 
 priv fn push(mut g: Graph, rows: u64, cols: u64, move op: Op, move data: Vec<f32>) -> Id {
     g.nodes.push(Node { rows, cols, op })
@@ -81,12 +111,17 @@ priv fn push(mut g: Graph, rows: u64, cols: u64, move op: Op, move data: Vec<f32
     Id { at: (g.vals.len() - 1).to_u32() }
 }
 
-pub fn Graph.input(mut g: Graph, rows: u64, cols: u64, move data: Vec<f32>) -> Id {
+pub fn Graph.input(mut g: Graph, rows: u64, cols: u64, move data: Vec<f32>) -> Id needs { Card } {
     assert data.len() == rows * cols
+    if g.card {
+        let t = Card.up(data, [rows.to_i64(), cols.to_i64()])
+        return keep(mut g, rows, cols, .Input, t, [])
+    }
     push(mut g, rows, cols, .Input, data)
 }
 
-pub fn Graph.linear(mut g: Graph, p: Params, x: Id, w: u64, b: Option<u64>) -> Id needs { std.tasks.Tasks } {
+pub fn Graph.linear(mut g: Graph, p: Params, x: Id, w: u64, b: Option<u64>) -> Id needs { std.tasks.Tasks, Card } {
+    if g.card { return linear_there(mut g, p, x, w, b) }
     let xi = x.at.to_u64()
     let rows = g.nodes[xi].rows
     let n = p.all[w].shape[0]
@@ -110,7 +145,8 @@ pub fn times_matrix(rows: u64, x: [f32], p: Params, w: u64, mut out: [f32]) need
 }
 
 /// Adds row `rows[i]` of a table to row `i`; rows out of the table are skipped.
-pub fn Graph.embed_add(mut g: Graph, p: Params, x: Id, w: u64, move rows: Vec<u32>) -> Id {
+pub fn Graph.embed_add(mut g: Graph, p: Params, x: Id, w: u64, move rows: Vec<u32>) -> Id needs { Card } {
+    if g.card { return embed_there(mut g, p, x, w, rows) }
     let out = g.vals[x.at.to_u64()].clone()
     let d = g.nodes[x.at.to_u64()].cols
     let n = g.nodes[x.at.to_u64()].rows
@@ -124,7 +160,7 @@ pub fn Graph.embed_add(mut g: Graph, p: Params, x: Id, w: u64, move rows: Vec<u3
     push(mut g, n, d, .Embed { x: x.at, w, rows }, out)
 }
 
-pub fn Graph.embed(mut g: Graph, p: Params, w: u64, move rows: Vec<u32>) -> Id {
+pub fn Graph.embed(mut g: Graph, p: Params, w: u64, move rows: Vec<u32>) -> Id needs { Card } {
     // a lone row counts as a table of one
     let d = if p.all[w].shape.len() == 1 { p.all[w].data.len() } else { p.all[w].cols() }
     let n = rows.len()
@@ -133,7 +169,7 @@ pub fn Graph.embed(mut g: Graph, p: Params, w: u64, move rows: Vec<u32>) -> Id {
 }
 
 /// Adds the first rows of a table to every sequence of the batch, from row `from` on.
-pub fn Graph.place(mut g: Graph, p: Params, x: Id, w: u64, batch: u64, from: u64) -> Id {
+pub fn Graph.place(mut g: Graph, p: Params, x: Id, w: u64, batch: u64, from: u64) -> Id needs { Card } {
     let n = g.rows(x)
     let t = n / batch
     let rows = Vec.with_capacity<u32>(n)
@@ -141,7 +177,12 @@ pub fn Graph.place(mut g: Graph, p: Params, x: Id, w: u64, batch: u64, from: u64
     g.embed_add(p, x, w, rows)
 }
 
-pub fn Graph.add(mut g: Graph, a: Id, b: Id) -> Id {
+pub fn Graph.add(mut g: Graph, a: Id, b: Id) -> Id needs { Card } {
+    if g.card {
+        let y = plus(.T(at(g, a)), .T(at(g, b)))
+        let (n, d) = (g.rows(a), g.cols(a))
+        return keep(mut g, n, d, .Add { a: a.at, b: b.at }, y, [])
+    }
     let out = g.vals[a.at.to_u64()].clone()
     assert out.len() == g.vals[b.at.to_u64()].len()
     add(mut out, g.vals[b.at.to_u64()])
@@ -150,7 +191,8 @@ pub fn Graph.add(mut g: Graph, a: Id, b: Id) -> Id {
 }
 
 /// Adds one row of `b` to all steps of a sequence of `a`.
-pub fn Graph.spread(mut g: Graph, a: Id, b: Id) -> Id {
+pub fn Graph.spread(mut g: Graph, a: Id, b: Id) -> Id needs { Card } {
+    if g.card { return spread_there(mut g, a, b) }
     let out = g.vals[a.at.to_u64()].clone()
     let (rows, d) = (g.rows(a), g.cols(a))
     let t = rows / g.rows(b)
@@ -159,7 +201,12 @@ pub fn Graph.spread(mut g: Graph, a: Id, b: Id) -> Id {
     push(mut g, rows, d, .Spread { a: a.at, b: b.at, t }, out)
 }
 
-pub fn Graph.scale(mut g: Graph, x: Id, by: f32) -> Id {
+pub fn Graph.scale(mut g: Graph, x: Id, by: f32) -> Id needs { Card } {
+    if g.card {
+        let y = Card.scale(at(g, x), by.to_f64())
+        let (n, d) = (g.rows(x), g.cols(x))
+        return keep(mut g, n, d, .Scale { x: x.at, by }, y, [])
+    }
     let out = g.vals[x.at.to_u64()].clone()
     scale(mut out, by)
     let (rows, cols) = (g.rows(x), g.cols(x))
@@ -167,7 +214,13 @@ pub fn Graph.scale(mut g: Graph, x: Id, by: f32) -> Id {
 }
 
 /// Every column times its own number.
-pub fn Graph.scale_columns(mut g: Graph, x: Id, move by: Vec<f32>) -> Id {
+pub fn Graph.scale_columns(mut g: Graph, x: Id, move by: Vec<f32>) -> Id needs { Card } {
+    if g.card {
+        let (n, d) = (g.rows(x), g.cols(x))
+        let k = Card.up(by, [d.to_i64()])
+        let y = times(.T(at(g, x)), .T(k))
+        return keep(mut g, n, d, .Columns { x: x.at, by: [] }, y, [k])
+    }
     let out = g.vals[x.at.to_u64()].clone()
     let (rows, cols) = (g.rows(x), g.cols(x))
     for i in 0..rows { for j in 0..cols { out[i * cols + j] *= by[j] } }
@@ -175,8 +228,9 @@ pub fn Graph.scale_columns(mut g: Graph, x: Id, move by: Vec<f32>) -> Id {
 }
 
 /// Drops values at random while learning.
-pub fn Graph.dropout(mut g: Graph, x: Id) -> Id {
+pub fn Graph.dropout(mut g: Graph, x: Id) -> Id needs { Card } {
     if !g.learn || g.drop <= 0.0 { return x }
+    if g.card { return dropout_there(mut g, x) }
     let (rows, cols) = (g.rows(x), g.cols(x))
     let keep = 1.0 - g.drop
     let by = Vec.filled<f32>(rows * cols, 0.0)
@@ -186,14 +240,24 @@ pub fn Graph.dropout(mut g: Graph, x: Id) -> Id {
     push(mut g, rows, cols, .Mask { x: x.at, by }, out)
 }
 
-pub fn Graph.gelu(mut g: Graph, x: Id) -> Id needs { std.tasks.Tasks } {
+pub fn Graph.gelu(mut g: Graph, x: Id) -> Id needs { std.tasks.Tasks, Card } {
+    if g.card {
+        let y = op("gelu", "", [.T(at(g, x)), .Word("none")])
+        let (n, d) = (g.rows(x), g.cols(x))
+        return keep(mut g, n, d, .Gelu { x: x.at }, y, [])
+    }
     let out = g.vals[x.at.to_u64()].clone()
     gelu(mut out)
     let (rows, cols) = (g.rows(x), g.cols(x))
     push(mut g, rows, cols, .Gelu { x: x.at }, out)
 }
 
-pub fn Graph.norm(mut g: Graph, p: Params, x: Id, w: u64, b: u64) -> Id {
+pub fn Graph.norm(mut g: Graph, p: Params, x: Id, w: u64, b: u64) -> Id needs { Card } {
+    if g.card {
+        let y = normed(p, at(g, x), w, b)
+        let (n, d) = (g.rows(x), g.cols(x))
+        return keep(mut g, n, d, .Norm { x: x.at, w, b }, y, [])
+    }
     let (rows, cols) = (g.rows(x), g.cols(x))
     let out = Vec.filled<f32>(rows * cols, 0.0)
     layer_norm(g.vals[x.at.to_u64()], p.all[w].data, p.all[b].data, mut out)
@@ -217,7 +281,12 @@ priv fn windows(x: [f32], batch: u64, t: u64, c: u64, k: u64, stride: u64, pad: 
     out
 }
 
-pub fn Graph.conv(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, stride: u64, pad: u64) -> Id needs { std.tasks.Tasks } {
+pub fn Graph.conv(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, stride: u64, pad: u64) -> Id needs { std.tasks.Tasks, Card } {
+    if g.card {
+        let y = conv_there(p, at(g, x), w, b, batch, g.cols(x), stride, pad, 1, 1)
+        let from = g.rows(x) / batch
+        return keep(mut g, batch * ((from + 2 * pad - p.all[w].shape[2]) / stride + 1), p.all[w].shape[0], .Conv { x: x.at, w, b, batch, stride, pad }, y, [])
+    }
     let c = g.cols(x)
     let t = g.rows(x) / batch
     let n = p.all[w].shape[0]
@@ -232,7 +301,13 @@ pub fn Graph.conv(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, st
 }
 
 /// A convolution within each channel.
-pub fn Graph.depthwise(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, pad: u64, dilation: u64) -> Id {
+pub fn Graph.depthwise(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, pad: u64, dilation: u64) -> Id needs { Card } {
+    if g.card {
+        let (n, d) = (g.rows(x), g.cols(x))
+        assert 2 * pad == dilation * (p.all[w].shape[2] - 1)
+        let y = conv_there(p, at(g, x), w, b, batch, d, 1, pad, dilation, d)
+        return keep(mut g, n, d, .Depthwise { x: x.at, w, b, batch, pad, dilation }, y, [])
+    }
     let c = g.cols(x)
     let rows = g.rows(x)
     let t = rows / batch
@@ -280,7 +355,8 @@ priv fn head_of(x: [f32], at: u64, t: u64, d: u64, from: u64, n: u64) -> Vec<f32
 /// Attention from `q` to `k` and `v`, whose batch is `batch` or 1 (then all sequences look at the same one).
 ///
 /// `hidden` marks steps of `k` nobody may look at; `causal` hides the steps still to come.
-pub fn Graph.attend(mut g: Graph, q: Id, k: Id, v: Id, batch: u64, heads: u64, causal: bool, hidden: Option<Vec<bool>>) -> Id needs { std.tasks.Tasks } {
+pub fn Graph.attend(mut g: Graph, q: Id, k: Id, v: Id, batch: u64, heads: u64, causal: bool, hidden: Option<Vec<bool>>) -> Id needs { std.tasks.Tasks, Card } {
+    if g.card { return attend_there(mut g, q, k, v, batch, heads, causal, hidden) }
     let d = g.cols(q)
     let t = g.rows(q) / batch
     let s = g.rows(k) / batch
@@ -365,7 +441,8 @@ pub fn turn_row(mut row: [f32], cs: [f32], sn: [f32], back: bool) {
     }
 }
 
-pub fn Graph.rope(mut g: Graph, x: Id, batch: u64, heads: u64, start: u64) -> Id {
+pub fn Graph.rope(mut g: Graph, x: Id, batch: u64, heads: u64, start: u64) -> Id needs { Card } {
+    if g.card { return rope_there(mut g, x, batch, heads, start) }
     let (rows, d) = (g.rows(x), g.cols(x))
     let out = g.vals[x.at.to_u64()].clone()
     turn_all(mut out, rows / batch, d, heads, start, false)
@@ -382,14 +459,20 @@ priv fn turn_all(mut x: [f32], t: u64, d: u64, heads: u64, start: u64, back: boo
 }
 
 /// Columns `from` to `from + n`.
-pub fn Graph.columns(mut g: Graph, x: Id, from: u64, n: u64) -> Id {
+pub fn Graph.columns(mut g: Graph, x: Id, from: u64, n: u64) -> Id needs { Card } {
+    if g.card {
+        let y = cut(.T(at(g, x)), 1, from, n)
+        let rows = g.rows(x)
+        return keep(mut g, rows, n, .Cut { x: x.at, from }, y, [])
+    }
     let (rows, d) = (g.rows(x), g.cols(x))
     let out = head_of(g.vals[x.at.to_u64()], 0, rows, d, from, n)
     push(mut g, rows, n, .Cut { x: x.at, from }, out)
 }
 
 /// Sequences put behind each other, for every one of the batch.
-pub fn Graph.join(mut g: Graph, parts: Vec<Id>, batch: u64) -> Id {
+pub fn Graph.join(mut g: Graph, parts: Vec<Id>, batch: u64) -> Id needs { Card } {
+    if g.card { return join_there(mut g, parts, batch) }
     let d = g.cols(parts[0])
     let rows: u64 = 0
     for x in parts { rows += g.rows(x) }
@@ -404,7 +487,8 @@ pub fn Graph.join(mut g: Graph, parts: Vec<Id>, batch: u64) -> Id {
 }
 
 /// Steps `from` to `from + n` of every sequence.
-pub fn Graph.part(mut g: Graph, x: Id, batch: u64, from: u64, n: u64) -> Id {
+pub fn Graph.part(mut g: Graph, x: Id, batch: u64, from: u64, n: u64) -> Id needs { Card } {
+    if g.card { return part_there(mut g, x, batch, from, n) }
     let (rows, d) = (g.rows(x), g.cols(x))
     let t = rows / batch
     let out = Vec.with_capacity<f32>(batch * n * d)
@@ -415,13 +499,18 @@ pub fn Graph.part(mut g: Graph, x: Id, batch: u64, from: u64, n: u64) -> Id {
     push(mut g, batch * n, d, .Part { x: x.at, batch, from }, out)
 }
 
-pub fn Graph.shaped(mut g: Graph, x: Id, rows: u64, cols: u64) -> Id {
+pub fn Graph.shaped(mut g: Graph, x: Id, rows: u64, cols: u64) -> Id needs { Card } {
+    if g.card {
+        let y = shaped(.T(at(g, x)), [rows.to_i64(), cols.to_i64()])
+        return keep(mut g, rows, cols, .Shape { x: x.at }, y, [])
+    }
     let out = g.vals[x.at.to_u64()].clone()
     assert out.len() == rows * cols
     push(mut g, rows, cols, .Shape { x: x.at }, out)
 }
 
-pub fn Graph.pick(mut g: Graph, a: Id, b: Id, move second: Vec<bool>) -> Id {
+pub fn Graph.pick(mut g: Graph, a: Id, b: Id, move second: Vec<bool>) -> Id needs { Card } {
+    if g.card { return pick_there(mut g, a, b, second) }
     let (rows, d) = (g.rows(a), g.cols(a))
     let out = g.vals[a.at.to_u64()].clone()
     let other: [f32] = g.vals[b.at.to_u64()]
@@ -429,14 +518,24 @@ pub fn Graph.pick(mut g: Graph, a: Id, b: Id, move second: Vec<bool>) -> Id {
     push(mut g, rows, d, .Pick { a: a.at, b: b.at, second }, out)
 }
 
-pub fn Graph.repeat(mut g: Graph, x: Id, n: u64) -> Id {
+pub fn Graph.repeat(mut g: Graph, x: Id, n: u64) -> Id needs { Card } {
+    if g.card {
+        let (r, c) = (g.rows(x), g.cols(x))
+        let y = repeated(at(g, x), r, n, c)
+        return keep(mut g, r * n, c, .Repeat { x: x.at, n }, y, [])
+    }
     let (rows, d) = (g.rows(x), g.cols(x))
     let out = Vec.with_capacity<f32>(rows * n * d)
     for i in 0..rows { for _ in 0..n { append(mut out, g.vals[x.at.to_u64()].view_of()[i * d..(i + 1) * d]) } }
     push(mut g, rows * n, d, .Repeat { x: x.at, n }, out)
 }
 
-pub fn Graph.pool(mut g: Graph, x: Id, n: u64) -> Id {
+pub fn Graph.pool(mut g: Graph, x: Id, n: u64) -> Id needs { Card } {
+    if g.card {
+        let (r, c) = (g.rows(x) / n, g.cols(x))
+        let y = pooled(at(g, x), r, n, c)
+        return keep(mut g, r, c, .Pool { x: x.at, n }, y, [])
+    }
     let (rows, d) = (g.rows(x), g.cols(x))
     let out = Vec.filled<f32>(rows / n * d, 0.0)
     let from: [f32] = g.vals[x.at.to_u64()]

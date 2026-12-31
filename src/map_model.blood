@@ -129,7 +129,7 @@ pub fn MapModel.build(move p: bsgen.nn.Params, shape: Shape, move about: std.jso
                enc, tok, dec_pos: pos, cond1, cond2, dec, norm }
 }
 
-priv fn frames(m: MapModel, mut g: bsgen.nn.Graph, batch: u64, mel: Vec<f32>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+priv fn frames(m: MapModel, mut g: bsgen.nn.Graph, batch: u64, mel: Vec<f32>) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let s = m.shape.per_beat / 6
     let start = g.input(mel.len() / MELS, MELS, mel.clone())
     let a = g.conv(m.p, start, m.stem1.w, m.stem1.b, batch, 1, 1)
@@ -149,7 +149,7 @@ priv fn frames(m: MapModel, mut g: bsgen.nn.Graph, batch: u64, mel: Vec<f32>) ->
     x
 }
 
-priv fn heard(m: MapModel, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, more: Vec<f32>, by: Option<bsgen.nn.Lin>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+priv fn heard(m: MapModel, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, more: Vec<f32>, by: Option<bsgen.nn.Lin>) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let .Some(l) = by else { return x }
     let cols = m.p.all[l.w].shape[1]
     let i = g.input(more.len() / cols, cols, more.clone())
@@ -157,7 +157,7 @@ priv fn heard(m: MapModel, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, more: Vec<f32>
     g.add(x, y)
 }
 
-pub fn MapModel.encode(m: MapModel, mut g: bsgen.nn.Graph, a: Audio) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn MapModel.encode(m: MapModel, mut g: bsgen.nn.Graph, a: Audio) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = a.batch
     let x = frames(m, mut g, n, a.mel)
     x = heard(m, mut g, x, a.tempo, m.tempo_in)
@@ -196,7 +196,7 @@ pub fn MapModel.encode(m: MapModel, mut g: bsgen.nn.Graph, a: Audio) -> bsgen.nn
 }
 
 /// The model's sum of all conditions, one row per sequence.
-priv fn asked(m: MapModel, mut g: bsgen.nn.Graph, tokens: Vec<u32>, batch: u64) -> Option<bsgen.nn.Id> needs { std.tasks.Tasks } {
+priv fn asked(m: MapModel, mut g: bsgen.nn.Graph, tokens: Vec<u32>, batch: u64) -> Option<bsgen.nn.Id> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let (.Some(one), .Some(two)) = (m.cond1, m.cond2) else { return .None }
     let t = tokens.len() / batch
     let rows: Vec<u32> = []
@@ -209,7 +209,7 @@ priv fn asked(m: MapModel, mut g: bsgen.nn.Graph, tokens: Vec<u32>, batch: u64) 
 }
 
 /// Scores of what comes after every token, for whole sequences at once.
-pub fn MapModel.decode(m: MapModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, tokens: Vec<u32>, batch: u64) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn MapModel.decode(m: MapModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, tokens: Vec<u32>, batch: u64) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let c = asked(m, mut g, tokens, batch)
     let e = g.embed(m.p, m.tok, tokens.clone())
     let x = g.place(m.p, e, m.dec_pos, batch, 0)
@@ -221,20 +221,27 @@ pub fn MapModel.decode(m: MapModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, tok
 }
 
 /// Rows of tokens being written, all with the same length, for one window of the song.
-pub struct Writer {
+pub linear struct Writer {
     s: bsgen.nn.Stepper
     asked: Vec<f32>
 }
 
+/// Gives back what is on the card.
+pub fn Writer.close(move w: Writer) needs { bsgen.nn.Card } {
+    let Writer { s, .. } = move w
+    bsgen.nn.Stepper.close(move s)
+}
+
 /// Reads the tokens every row starts with; returns the scores after them, a row of `vocab` each.
-pub fn MapModel.start(m: MapModel, far: [f32], rows: Vec<Vec<u32>>) -> (Writer, Vec<f32>) needs { std.tasks.Tasks } {
+pub fn MapModel.start(m: MapModel, far: [f32], rows: Vec<Vec<u32>>) -> (Writer, Vec<f32>) needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = rows.len()
     let d = m.shape.d
     let flat: Vec<u32> = []
     for r in rows { for t in r { flat.push(t) } }
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let more = match asked(m, mut g, flat, n) {
-        .Some(id) => g.value(id).to_vec()
+        .Some(id) => g.value(id)
         .None => Vec.filled(n * d, 0.0)
     }
     let s = bsgen.nn.Stepper.new(m.dec.len(), n, d, d / 64, m.max_tokens, false)
@@ -246,7 +253,7 @@ pub fn MapModel.start(m: MapModel, far: [f32], rows: Vec<Vec<u32>>) -> (Writer, 
 }
 
 /// Adds one token to every row. Without `scored` the scores are left out, which saves time.
-pub fn MapModel.next(m: MapModel, mut w: Writer, tokens: Vec<u32>, scored: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn MapModel.next(m: MapModel, mut w: Writer, tokens: Vec<u32>, scored: bool) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let d = m.shape.d
     let n = tokens.len()
     let x = w.asked.clone()
@@ -257,13 +264,7 @@ pub fn MapModel.next(m: MapModel, mut w: Writer, tokens: Vec<u32>, scored: bool)
         bsgen.nn.add(mut x[r * d..(r + 1) * d], table.data.view_of()[t * d..(t + 1) * d])
         bsgen.nn.add(mut x[r * d..(r + 1) * d], pos.data.view_of()[w.s.len * d..(w.s.len + 1) * d])
     }
-    w.s.step(m.p, m.dec, mut x)
-    if !scored { return [] }
-    let y = Vec.filled<f32>(n * d, 0.0)
-    bsgen.nn.layer_norm(x, m.p.all[m.norm.w].data, m.p.all[m.norm.b].data, mut y)
-    let out = Vec.filled<f32>(n * m.vocab, 0.0)
-    bsgen.nn.times_matrix(n, y, m.p, m.tok, mut out)
-    out
+    w.s.say(m.p, m.dec, x, bsgen.nn.Head { norm: m.norm, w: m.tok }, scored)
 }
 
 /// Takes the last token of every row back.
@@ -271,7 +272,7 @@ pub fn Writer.back(mut w: Writer) { w.s.back(1) }
 pub fn Writer.len(w: Writer) -> u64 { w.s.len }
 
 /// Opens a model stored as a safetensors file with its description next to it.
-pub fn load(path: str) -> MapModel needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> MapModel needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     let shape = shape_from(about)
     let whole = bsgen.nn.split_attention(p)

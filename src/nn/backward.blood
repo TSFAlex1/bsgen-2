@@ -2,7 +2,11 @@
 namespace bsgen.nn
 
 /// Adds the gradient of everything `x` was made from, given that of `x`. Gradients of learned numbers add up until `take_grads`.
-pub fn Graph.backward(mut g: Graph, p: Params, x: Id, move seed: Vec<f32>) needs { std.tasks.Tasks } {
+pub fn Graph.backward(mut g: Graph, p: Params, x: Id, move seed: Vec<f32>) needs { std.tasks.Tasks, Card } {
+    if g.card {
+        backward_there(mut g, p, x, seed)
+        return
+    }
     while g.param_grads.len() < p.all.len() { g.param_grads.push([]) }
     g.grads = [[] for _ in 0..g.vals.len()]
     assert seed.len() == g.vals[x.at.to_u64()].len()
@@ -19,7 +23,7 @@ pub fn Graph.backward(mut g: Graph, p: Params, x: Id, move seed: Vec<f32>) needs
 }
 
 /// The gradients of all learned numbers since the last call; empty where nothing used them.
-pub fn Graph.take_grads(mut g: Graph) -> Vec<Vec<f32>> { std.mem.take(mut g.param_grads) }
+pub fn Graph.take_grads(mut g: Graph) -> Grads { Grads { here: std.mem.take(mut g.param_grads), there: std.mem.take(mut g.param_there) } }
 
 /// Adds `more` to a gradient that may still be empty.
 priv fn gather(mut to: Vec<f32>, more: [f32]) {

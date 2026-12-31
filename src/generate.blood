@@ -19,9 +19,19 @@ const HITS_MAX: f64 = 2.5
 const HITS_UP: f64 = 0.45
 /// Drafts of every window, with the critic or the playtester.
 const DRAFTS: u64 = 2
+/// The same on a graphics card, where several at once take hardly longer than one: with the critic, and with the bot playing them.
+const DRAFTS_JUDGED: u64 = 6
+const DRAFTS_PLAYED: u64 = 4
 
 /// How many versions of each part of a map are written.
-pub fn drafts_of(o: bsgen.Order) -> u64 { o.candidates ?? (if o.critic > 0.0 || o.playtest > 0.0 { DRAFTS } else { 1 }) }
+pub fn drafts_of(o: bsgen.Order, card: bool) -> u64 {
+    if o.candidates is .Some(n) { return n }
+    if o.critic <= 0.0 && o.playtest <= 0.0 { return 1 }
+    if !card { DRAFTS } else if o.critic > 0.0 { DRAFTS_JUDGED } else { DRAFTS_PLAYED }
+}
+
+/// Maps per difficulty.
+pub fn tries_of(o: bsgen.Order, card: bool) -> u64 { std.num.max(o.star_tries ?? (if card { 3 } else { 1 }), 1) }
 const AUTO_FAST_STARS: f64 = 7.0
 
 /// Something about the request or the song that a map can't be made with.
@@ -246,7 +256,7 @@ pub fn heard(bytes: [u8]) -> bsgen.audio.Sound needs { std.sys.Fs, std.sys.Env, 
 const FIT: u64 = 5
 
 /// The tempo of a song, which is remembered by what the song sounds like.
-pub fn tempo_of(mut crew: bsgen.Crew, mel: bsgen.song.Mel) -> bsgen.timing.Tempo needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { bsgen.NoModel, bsgen.Stopped } {
+pub fn tempo_of(mut crew: bsgen.Crew, mel: bsgen.song.Mel) -> bsgen.timing.Tempo needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.NoModel, bsgen.Stopped } {
     let bytes: Vec<u8> = Vec.with_capacity<u8>(mel.data.len() * 2)
     for x in mel.data {
         let n = (bsgen.num.round_i(x.to_f64() * 64.0) + 32768).to_u64()
@@ -320,7 +330,7 @@ struct Heard {
 priv fn f3(x: f64) -> str { bsgen.num.fixed(x, 3) }
 
 priv fn hear_song(o: bsgen.Order, path: str, mut crew: bsgen.Crew) -> Heard
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.NoModel, bsgen.Stopped } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.NoModel, bsgen.Stopped } {
     let start = sound_start(bsgen.audio.decode(path)?)
     let lead = if start < LEAD_S { bsgen.num.round_to(LEAD_S - start, 3) } else { 0.0 }
     if lead > 0.0 {
@@ -370,7 +380,7 @@ priv fn hear_song(o: bsgen.Order, path: str, mut crew: bsgen.Crew) -> Heard
     Heard { mel, tempo, offset, bpm, seconds: sound.seconds(), ogg, lead, tail, about: bsgen.artwork.song_info(path), hits: [] }
 }
 
-priv fn hear_map(path: str, difficulty: str) -> Heard needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.beatmap.BadMap } {
+priv fn hear_map(path: str, difficulty: str) -> Heard needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.beatmap.BadMap } {
     let l = bsgen.beatmap.load(path)?
     let info = l.info()?
     let d = l.difficulty(info, "Standard", difficulty)?
@@ -439,7 +449,7 @@ priv fn aim_for(o: bsgen.Order, crew: bsgen.Crew, mel: bsgen.song.Mel, stars: f6
 }
 
 /// Writes the rhythms for maps of these stars: what is asked for, and the stars the map should have.
-priv fn write_rhythms(o: bsgen.Order, crew: bsgen.Crew, w: Work, jobs: [(f64, f64)]) -> Vec<Option<Vec<i64>>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+priv fn write_rhythms(o: bsgen.Order, crew: bsgen.Crew, w: Work, jobs: [(f64, f64)]) -> Vec<Option<Vec<i64>>> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let out: Vec<Option<Vec<i64>>> = []
     let .Some(r) = crew.rhythms else { return [.None for _ in 0..jobs.len()] }
     let style = main_style(o)
@@ -468,7 +478,7 @@ priv fn write_rhythms(o: bsgen.Order, crew: bsgen.Crew, w: Work, jobs: [(f64, f6
 enum Trouble { Stopped, Other(str) }
 
 /// Writes one map.
-priv fn write_level(o: bsgen.Order, crew: bsgen.Crew, w: Work, t: Task, tempo: bsgen.TempoMap, offset: f64) -> Made needs { std.tasks.Tasks, bsgen.Watch, std.sys.Fs } fails { Trouble } {
+priv fn write_level(o: bsgen.Order, crew: bsgen.Crew, w: Work, t: Task, tempo: bsgen.TempoMap, offset: f64) -> Made needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch, std.sys.Fs } fails { Trouble } {
     let .Some(author) = crew.author else { fail Trouble.Other("There is no map model.") }
     let log: Vec<str> = []
     let planned = author.pattern
@@ -637,7 +647,7 @@ pub struct Done {
 
 /// Makes the map that is asked for. `crew` keeps the models for the next one.
 pub fn run(o: bsgen.Order, mut crew: bsgen.Crew) -> Done
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { Failed } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks, bsgen.nn.Card } fails { Failed } {
     try { with_song(o, mut crew)? } catch {
         bsgen.Stopped {} => fail Failed.Stopped
         NoMap { why } => fail Failed.Why(why)
@@ -653,7 +663,7 @@ pub fn run(o: bsgen.Order, mut crew: bsgen.Crew) -> Done
 }
 
 priv fn with_song(o: bsgen.Order, mut crew: bsgen.Crew) -> Done
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks, bsgen.nn.Card }
     fails { bsgen.Stopped, NoMap, bsgen.audio.NoSound, bsgen.youtube.NoVideo, bsgen.beatmap.BadMap, bsgen.NoModel, bsgen.export.NoZip, bsgen.artwork.NoCover, std.sys.IoError } {
     match o.source {
         .Audio(path) => make(o, path, "", mut crew)?
@@ -674,9 +684,9 @@ priv fn random_seed() -> u64 needs { std.sys.Clock } {
 }
 
 priv fn make(o: bsgen.Order, path: str, difficulty: str, mut crew: bsgen.Crew) -> Done
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks, bsgen.nn.Card }
     fails { bsgen.Stopped, NoMap, bsgen.audio.NoSound, bsgen.beatmap.BadMap, bsgen.NoModel, bsgen.export.NoZip, bsgen.artwork.NoCover, std.sys.IoError } {
-    let drafts = drafts_of(o)
+    let drafts = drafts_of(o, bsgen.nn.Card.on())
     let seed = o.seed ?? random_seed()
     bsgen.Watch.say("seed $seed")
     let scene = o.environment.clone()
@@ -812,7 +822,7 @@ priv fn open_level(move levels: Vec<bsgen.export.Level>, pack: bsgen.export.Pack
 }
 
 /// The lights of one difficulty, when they aren't the ones all share.
-priv fn finish(o: bsgen.Order, crew: bsgen.Crew, mut m: Made, s: bsgen.song.Song, scene: str, seed: u64, several: bool) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+priv fn finish(o: bsgen.Order, crew: bsgen.Crew, mut m: Made, s: bsgen.song.Song, scene: str, seed: u64, several: bool) needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     if o.lights == "none" { return }
     let say = if several { "${m.difficulty}: " } else { "" }
     let notes = m.parts.notes.clone()
@@ -850,9 +860,9 @@ priv fn simple(notes: [bsgen.Note], s: bsgen.song.Song, seed: u64) -> Vec<bsgen.
 enum Outcome { Made(Made), Trouble(Trouble) }
 
 /// Writes every difficulty, some of them more than once, and keeps the best of each.
-priv fn write_all(o: bsgen.Order, crew: bsgen.Crew, w: Work, lv: Levels, planned: bool, tempo: bsgen.TempoMap, offset: f64) -> Vec<Made> needs { std.tasks.Tasks, bsgen.Watch, std.sys.Fs } fails { bsgen.Stopped, NoMap } {
+priv fn write_all(o: bsgen.Order, crew: bsgen.Crew, w: Work, lv: Levels, planned: bool, tempo: bsgen.TempoMap, offset: f64) -> Vec<Made> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch, std.sys.Fs } fails { bsgen.Stopped, NoMap } {
     let n = lv.stars.len()
-    let k = if crew.rater is .Some(_) { std.num.max(o.star_tries ?? 1, 1) } else { 1 }
+    let k = if crew.rater is .Some(_) { tries_of(o, bsgen.nn.Card.on()) } else { 1 }
     let made: Vec<Vec<Made>> = [[] for _ in 0..n]
     let more = Vec.filled(n, 0.0f64)
     let asks = [first_asks(s, k, planned) for s in lv.stars]

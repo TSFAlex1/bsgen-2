@@ -81,7 +81,7 @@ pub fn valid(c: u64, v: u64) -> bool {
 }
 
 /// Scores of every value, a row of `CHANNELS * (N_VALUES + 1)` for every tick, before those that make no sense are ruled out.
-pub fn Lighter.score(m: Lighter, mut g: bsgen.nn.Graph, s: Scene) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn Lighter.score(m: Lighter, mut g: bsgen.nn.Graph, s: Scene) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = s.batch
     let t = s.notes.len() / n
     let heard = g.input(s.audio.len() / MELS, MELS, s.audio.clone())
@@ -110,7 +110,7 @@ pub fn Lighter.score(m: Lighter, mut g: bsgen.nn.Graph, s: Scene) -> bsgen.nn.Id
     g.lin(m.p, last, m.out)
 }
 
-pub fn load(path: str) -> Lighter needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> Lighter needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     let whole = bsgen.nn.split_attention(p)
     whole.prepare()

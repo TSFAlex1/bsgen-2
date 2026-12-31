@@ -46,7 +46,7 @@ pub fn load(path: str) -> Option<Fakes> needs { std.sys.Fs } {
 /// The map model and what plans its patterns, ready to write.
 pub struct Writer { pub author: bsgen.sample.Author, pub planner: Option<bsgen.pattern.Planner> }
 
-pub fn writer(path: str) -> Writer needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+pub fn writer(path: str) -> Writer needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
     let author = bsgen.sample.load(path) catch { _ => fail bsgen.train.unread("map model at $path") }
     let planner: Option<bsgen.pattern.Planner> = .None
     if author.pattern {
@@ -73,7 +73,7 @@ fn wish_for(d: bsgen.maps.Diff, times: Vec<i64>, move pattern: Option<bsgen.patt
 }
 
 /// Drafts for a stretch from anywhere in the song.
-pub fn write(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: i64, draws: u64) -> Option<Fakes> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn write(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: i64, draws: u64) -> Option<Fakes> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let ticks = bsgen.train.hit_ticks(file.levels[0].notes, d.offset)
     let rng = std.rand.seeded(std.hash.crc32(std.bytes.of_str("${d.id}${d.name}")).to_u64())
     let s = bsgen.train.along(file, d.offset)
@@ -120,7 +120,7 @@ pub fn choose(rows: [bsgen.maps.Diff], songs: u64, seed: u64) -> Vec<bsgen.maps.
 }
 
 /// Writes drafts for `songs` songs into the folder of the split, for the critic. Songs that are there already stay.
-pub fn gather(data: str, split: str, songs: u64, map: Option<str>) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+pub fn gather(data: str, split: str, songs: u64, map: Option<str>) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
     let to = "$data/fakes/$split"
     std.sys.Fs.make_dir_all(to)?
     let todo = [d for d in move choose(bsgen.maps.split(data, split), songs, 0) if !bsgen.hub.is_file("$to/${d.id}_${d.name}.json")]
@@ -145,7 +145,7 @@ pub fn gather(data: str, split: str, songs: u64, map: Option<str>) needs { std.s
 }
 
 /// Writes the drafts of one difficulty; what went wrong, if anything did.
-fn one(data: str, to: str, w: Writer, d: bsgen.maps.Diff) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks, bsgen.Watch } {
+fn one(data: str, to: str, w: Writer, d: bsgen.maps.Diff) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } {
     let .Some(file) = bsgen.train.song_of(data, d) else { return .None }
     try { if write(w, file, d, WINDOWS, DRAWS)? is .Some(f) { bsgen.paths.write("$to/${d.id}_${d.name}.json", f.json())? } } catch {
         bsgen.Stopped {} => return .None
@@ -177,7 +177,7 @@ fn places(ev: [bsgen.tokens.Event], n_beats: i64, mut rng: std.rand.Rng, n: u64)
 pub struct Phrase { pub b: i64, pub bad: Vec<f64>, pub drafts: Vec<Vec<bsgen.tokens.Event>> }
 
 /// Both the person and the model go on from the same notes on the same hits, 32 beats each: what differs is only what each of them did.
-pub fn phrases(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: u64, draws: u64, seed: u64, move table: Option<bsgen.playtest.Table>) -> Vec<Phrase> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn phrases(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: u64, draws: u64, seed: u64, move table: Option<bsgen.playtest.Table>) -> Vec<Phrase> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let ev = bsgen.train.human_events(file.levels[0], d.offset)
     let s = bsgen.train.along(file, d.offset)
     let rng = std.rand.seeded(std.hash.crc32(std.bytes.of_str("${d.id}${d.name}$seed")).to_u64())

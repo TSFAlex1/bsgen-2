@@ -1,0 +1,367 @@
+/// PyTorch without Python: its library is loaded when a card is wanted, and does what `bsgen.nn.Card` asks for.
+///
+/// `start.bat` puts it on the computer. Everything here goes through the C interface that PyTorch keeps the same between its versions.
+namespace bsgen.torch
+
+/// Finding things in a library.
+pub shareable extern service Loader {
+    @target(os: "linux", os: "macos") fn dlopen(path: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    @target(os: "linux", os: "macos") fn dlsym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os: "windows") fn load(@ptr path: [u16], none: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    @target(os: "windows") fn find(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+}
+
+/// The functions of PyTorch, called by where they are.
+shareable extern service There {
+    @indirect fn wrap(at: u64, @ptr data: [f32], dim: i64, @ptr sizes: [i64], @ptr strides: [i64], from: i64, kind: i32, device: i32, index: i32, mut out: u64) -> i32
+    @indirect fn wrap_whole(at: u64, @ptr data: [i64], dim: i64, @ptr sizes: [i64], @ptr strides: [i64], from: i64, kind: i32, device: i32, index: i32, mut out: u64) -> i32
+    @indirect fn wrap_into(at: u64, @ptr mut data: [f32], dim: i64, @ptr sizes: [i64], @ptr strides: [i64], from: i64, kind: i32, device: i32, index: i32, mut out: u64) -> i32
+    @indirect fn blank(at: u64, dim: i64, @ptr sizes: [i64], @ptr strides: [i64], kind: i32, device: i32, index: i32, mut out: u64) -> i32
+    @indirect fn copy(at: u64, to: u64, from: u64, later: i32) -> i32
+    @indirect fn again(at: u64, t: u64, mut out: u64) -> i32
+    @indirect fn free(at: u64, t: u64) -> i32
+    @indirect fn run(at: u64, @ptr name: [u8], @ptr kind: [u8], @ptr mut stack: [u64]) -> i32
+    @indirect fn why(at: u64) -> Option<std.ffi.CStr>
+    @indirect fn add(at: u64, a: u64, b: u64, k: f64, mut out: u64) -> i32
+    @indirect fn scale(at: u64, a: u64, k: f64, mut out: u64) -> i32
+    @indirect fn list(at: u64, n: u64, mut out: u64) -> i32
+    @indirect fn push(at: u64, to: u64, x: u64) -> i32
+    @indirect fn word(at: u64, @ptr text: [u8], n: u64, mut out: u64) -> i32
+}
+
+/// What `entry` can do.
+const WRAP: u32 = 0
+const WRAP_WHOLE: u32 = 1
+const WRAP_INTO: u32 = 2
+const BLANK: u32 = 3
+const COPY: u32 = 4
+const AGAIN: u32 = 5
+const FREE: u32 = 6
+const RUN: u32 = 7
+const LIST: u32 = 8
+const PUSH: u32 = 9
+const WORD: u32 = 10
+const ADD: u32 = 11
+const SCALE: u32 = 12
+const WHY: u32 = 13
+
+/// Calls the function of PyTorch at `at`.
+///
+/// Several maps are made at once, and only what goes through C may be used by all of them. `main` has to name this function for it to be there.
+@c_fn("bsgen_torch")
+pub fn entry(what: u32, at: u64, a: u64, b: u64, factor: f64, data: [f32], whole: [i64], mut into: [f32], shape: [i64], strides: [i64], text: [u8], more: [u8], mut out: [u64]) -> i32 {
+    let n = shape.len().to_i64()
+    provide { std.Unsafe, There } {
+        match what {
+            WRAP => There.wrap(at, data, n, shape, strides, 0, FLOAT, 0, 0, mut out[0])
+            WRAP_WHOLE => There.wrap_whole(at, whole, n, shape, strides, 0, WHOLE, 0, 0, mut out[0])
+            WRAP_INTO => There.wrap_into(at, mut into, n, shape, strides, 0, FLOAT, 0, 0, mut out[0])
+            BLANK => There.blank(at, n, shape, strides, a.to_i32(), b.to_i32(), 0, mut out[0])
+            COPY => There.copy(at, a, b, 0)
+            AGAIN => There.again(at, a, mut out[0])
+            FREE => There.free(at, a)
+            RUN => There.run(at, text, more, mut out)
+            LIST => There.list(at, a, mut out[0])
+            ADD => There.add(at, a, b, factor, mut out[0])
+            SCALE => There.scale(at, a, factor, mut out[0])
+            WHY => {
+                if There.why(at) is .Some(s) {
+                    let all = std.bytes.of_str(s.to_str() catch { _ => "" })
+                    for i in 0..std.num.min(all.len(), out.len()) { out[i] = all[i].to_u64() }
+                }
+                0
+            }
+            PUSH => There.push(at, a, b)
+            _ => There.word(at, text, text.len(), mut out[0])
+        }
+    }
+}
+
+pub shareable extern service Entry {
+    fn go(what: u32, at: u64, a: u64, b: u64, factor: f64, data: [f32], whole: [i64], mut into: [f32], shape: [i64], strides: [i64], text: [u8], more: [u8], mut out: [u64]) -> i32 = "bsgen_torch"
+}
+
+/// The same for everything but `main`.
+fn call(what: u32, at: u64, mut out: [u64], a: u64, b: u64, data: [f32], whole: [i64], shape: [i64], strides: [i64], text: [u8], more: [u8]) -> bool needs { Entry } {
+    let into: [f32; 1] = [0.0]
+    Entry.go(what, at, a, b, 0.0, data, whole, mut into, shape, strides, text, more, mut out) == 0
+}
+
+/// What came of looking for PyTorch and a card.
+pub struct Engine {
+    /// What is used, or why there is nothing to use.
+    pub said: str = ""
+    pub works: Works = Works {}
+}
+
+/// Where PyTorch's functions are, and where its work is done.
+@derive(Copy)
+pub struct Works {
+    pub on: bool = false
+    half: bool = false
+    device: i32 = 0
+    wrap: u64 = 0
+    blank: u64 = 0
+    copy: u64 = 0
+    again: u64 = 0
+    free: u64 = 0
+    run: u64 = 0
+    list: u64 = 0
+    push: u64 = 0
+    word: u64 = 0
+    add: u64 = 0
+    scale: u64 = 0
+    /// Only newer versions have this; the others write what went wrong themselves.
+    why: u64 = 0
+}
+
+const FLOAT: i32 = 6
+const WHOLE: i32 = 4
+const RTLD_NOW_GLOBAL: i32 = 0x102
+/// Next to the library itself, and where Windows keeps its own.
+const LOAD_FROM_THERE: u32 = 0x1100
+
+fn load(path: str) -> u64 needs { Loader, std.mem.Arena } {
+    if std.os.target() is .Windows { return Loader.load(std.sys.utf8_to_utf16_nul(path.replace("/", "\\")), 0, LOAD_FROM_THERE) }
+    let p = std.ffi.CStr.from_str(path) catch { _ => return 0 }
+    Loader.dlopen(p, RTLD_NOW_GLOBAL)
+}
+
+fn find(lib: u64, name: str) -> u64 needs { Loader, std.mem.Arena } {
+    let n = std.ffi.CStr.from_str(name) catch { _ => return 0 }
+    if std.os.target() is .Windows { Loader.find(lib, n) } else { Loader.dlsym(lib, n) }
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The folder PyTorch's library is in: the one the start script put next to the app, or that of the Python version of the app.
+/// `BSGEN_TORCH` names another one; "none" means that the start script found nothing that works.
+pub fn folder(trial: bool) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let windows = std.os.windows()
+    let file = if windows { if trial { "torch_cpu.dll" } else { "torch_cuda.dll" } } else { if trial { "libtorch_cpu.so" } else { "libtorch_cuda.so" } }
+    if std.sys.Env.var_non_empty("BSGEN_TORCH") is .Some(p) { return if is_there("$p/$file") { .Some(p) } else { .None } }
+    let root = bsgen.paths.root()
+    // Windows only looks for the other parts of a library next to it if it is told the whole path
+    if root == "." && std.sys.Env.var_non_empty("BSGEN2_HERE") is .Some(p) { root = p }
+    let some: Vec<str> = ["$root/torch/lib"]
+    if windows { some.push("$root/.venv/Lib/site-packages/torch/lib") } else {
+        for e in bsgen.paths.files("$root/.venv/lib") { some.push("${e.path}/site-packages/torch/lib") }
+    }
+    for p in some { if is_there("$p/$file") { return .Some(p.clone()) } }
+    .None
+}
+
+/// Which PyTorch that is, as its own files say.
+pub fn version() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(p) = folder(false) else { return .None }
+    let text = std.text.from_utf8_lossy((std.sys.Fs.read("$p/../version.py") catch { _ => return .None }).view_of())
+    for line in std.text.split(text, "\n") { if line.starts_with("__version__") && line.split("'").len() > 1 { return .Some(line.split("'")[1].clone()) } }
+    .None
+}
+
+/// Whether the graphics card does the work, as this program found out when it started.
+pub fn known() -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty("BSGEN2_CARD") is .Some(x) && x == "1" }
+
+/// The same without loading anything, for the app, which has the work done by others.
+pub fn likely() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } { !(folder(false) is .None) && !(card() is .None) }
+
+/// The NVIDIA card in this computer.
+pub struct Found { pub name: str, pub free: u64, pub total: u64, pub cap: f64, pub driver: str }
+
+/// What NVIDIA's own tool, which comes with the driver, says about the first card.
+pub fn card() -> Option<Found> needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("nvidia-smi")
+    std.sys.arg(mut c, "--query-gpu=name,memory.free,memory.total,compute_cap,driver_version")
+    std.sys.arg(mut c, "--format=csv,noheader,nounits")
+    std.sys.timeout(mut c, 10_000_000_000)
+    let r = std.sys.run_bytes(c, 65536) catch { _ => return .None }
+    if !(r.status is .Code { code: 0 }) { return .None }
+    read_card(std.text.from_utf8_lossy(r.stdout.view_of()))
+}
+
+fn megabytes(s: str) -> u64 { (std.num.parse_f64(s) ?? 0.0).to_u64() * 1_048_576 }
+
+fn read_card(said: str) -> Option<Found> {
+    let line = std.text.split(said, "\n")[0].clone()
+    let p: Vec<str> = [x.trim() for x in std.text.split(line, ",")]
+    if p.len() != 5 { return .None }
+    .Some(Found { name: p[0].clone(), free: megabytes(p[1]), total: megabytes(p[2]), cap: std.num.parse_f64(p[3]) ?? 0.0, driver: p[4].clone() })
+}
+
+/// Gets PyTorch ready. `want` is `auto` or `cuda` for the card, `cpu` for none, or `test` for PyTorch on the processor.
+pub fn open(want: str) -> Engine needs { bsgen.torch.Entry, Loader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if want == "cpu" { return Engine { said: "Turned off." } }
+    let trial = want == "test"
+    let found: Option<Found> = if trial { .None } else { card() }
+    if found is .None && !trial { return Engine { said: "No NVIDIA graphics card was found." } }
+    let .Some(at) = folder(trial) else { return Engine { said: "PyTorch for graphics cards isn't installed." } }
+    let whole = provide { std.mem.Arena } { ready(at, trial) }
+    if !whole.works.on { return whole }
+    let e = whole.works
+    e.device = if trial { 0 } else { 1 }
+    e.half = if std.sys.Env.var_non_empty("BSGEN_HALF") is .Some(x) { x == "1" } else if found is .Some(c) { c.cap >= 8.0 } else { false }
+    // the first use says whether driver, card and library get along
+    if !e.tried() {
+        let why = e.reason()
+        if why.len() > 0 { std.sys.Stdio.write_out("$why\n") ?? () }
+        return Engine { said: "PyTorch couldn't use the graphics card. Updating the NVIDIA driver usually fixes this." }
+    }
+    Engine { said: if found is .Some(c) { c.name.clone() } else { "PyTorch on the processor" }, works: e }
+}
+
+fn ready(at: str, trial: bool) -> Engine needs { Loader, std.sys.Fs, std.mem.Arena } {
+    let main = load(if std.os.windows() { "$at/torch_cpu.dll" } else { "$at/libtorch_cpu.so" })
+    if main == 0 { return Engine { said: "PyTorch couldn't be loaded." } }
+    let second = if trial { main } else { load(if std.os.windows() { "$at/torch_cuda.dll" } else { "$at/libtorch_cuda.so" }) }
+    if second == 0 { return Engine { said: "PyTorch's part for graphics cards couldn't be loaded." } }
+    if std.os.windows() && !trial {
+        // NVIDIA's parts look for each other by name while they work, and only find what is loaded already
+        for f in bsgen.paths.files(at) { if f.name.ends_with(".dll") && f.name != "torch_python.dll" && f.name != "shm.dll" { let _ = load(f.path) } }
+    }
+    let e = Works {
+        on: true
+        wrap: find(main, "aoti_torch_create_tensor_from_blob")
+        blank: find(main, "aoti_torch_empty_strided")
+        copy: find(main, "aoti_torch_copy_")
+        again: find(main, "aoti_torch_new_tensor_handle")
+        free: find(main, "aoti_torch_delete_tensor_object")
+        run: find(main, "aoti_torch_call_dispatcher")
+        list: find(main, "torch_new_list_reserve_size")
+        push: find(main, "torch_list_push_back")
+        word: find(main, "torch_new_string_handle")
+        add: find(second, if trial { "aoti_torch_cpu_add_Tensor" } else { "aoti_torch_cuda_add_Tensor" })
+        scale: find(second, if trial { "aoti_torch_cpu_mul_Scalar" } else { "aoti_torch_cuda_mul_Scalar" })
+        why: find(main, "torch_exception_get_what_without_backtrace")
+    }
+    for f in [e.wrap, e.blank, e.copy, e.again, e.free, e.run, e.list, e.push, e.word, e.add, e.scale] { if f == 0 { return Engine { said: "This version of PyTorch is too old." } } }
+    Engine { works: e }
+}
+
+/// How far apart neighbours are in every dimension.
+fn strides(shape: [i64]) -> Vec<i64> {
+    let out = Vec.filled<i64>(shape.len(), 1)
+    let i = shape.len()
+    let n: i64 = 1
+    while i > 0 {
+        i -= 1
+        out[i] = n
+        n *= shape[i]
+    }
+    out
+}
+
+fn Works.fresh(e: Works, shape: [i64], kind: i32 = 6) -> u64 needs { bsgen.torch.Entry } {
+    let t: [u64; 1] = [0]
+    if call(BLANK, e.blank, mut t, kind.to_u64(), e.device.to_u64(), [], [], shape, strides(shape), [], []) { t[0] } else { 0 }
+}
+
+fn Works.give_back(e: Works, t: u64) needs { bsgen.torch.Entry } {
+    let none: [u64; 1] = [0]
+    let _ = call(FREE, e.free, mut none, t, 0, [], [], [], [], [], [])
+}
+
+/// Copies what `here` stands for, numbers of this program, to a new place on the card.
+fn Works.bring(e: Works, here: u64, shape: [i64], kind: i32) -> u64 needs { bsgen.torch.Entry } {
+    let none: [u64; 1] = [0]
+    let t = e.fresh(shape, kind)
+    let fine = t != 0 && call(COPY, e.copy, mut none, t, here, [], [], [], [], [], [])
+    e.give_back(here)
+    if fine { t } else { 0 }
+}
+
+fn held<T>(_x: T) {}
+
+/// Doubles a number there. Cards that are too old for this PyTorch are only noticed when they have something to do.
+fn Works.tried(e: Works) -> bool needs { Entry } {
+    let (from, back): ([f32; 1], [f32; 1]) = ([21.0], [0.0])
+    let (a, b, c, d): ([u64; 1], [u64; 1], [u64; 1], [u64; 1]) = ([0], [0], [0], [0])
+    if !call(WRAP, e.wrap, mut a, 0, 0, from, [], [1], [1], [], []) { return false }
+    b[0] = e.bring(a[0], [1], FLOAT)
+    if b[0] == 0 || Entry.go(ADD, e.add, b[0], b[0], 1.0, [], [], mut back, [], [], [], [], mut c) != 0 { return false }
+    if Entry.go(WRAP_INTO, e.wrap, 0, 0, 0.0, [], [], mut back, [1], [1], [], [], mut d) != 0 { return false }
+    let fine = call(COPY, e.copy, mut a, d[0], c[0], [], [], [], [], [], [])
+    for t in [b[0], c[0], d[0]] { e.give_back(t) }
+    held(from)
+    fine && back[0] == 42.0
+}
+
+/// What PyTorch says went wrong.
+fn Works.reason(e: Works) -> str needs { Entry } {
+    if e.why == 0 { return "" }
+    let out = Vec.filled<u64>(600, 0)
+    if !call(WHY, e.why, mut out, 0, 0, [], [], [], [], [], []) { return "" }
+    std.text.from_utf8_lossy([x.to_u8() for x in out if x != 0].view_of()).trim().clone()
+}
+
+/// Ends the program, because nothing that is half done can go on.
+fn Works.over(e: Works, what: str) needs { Entry, std.sys.Stdio, std.sys.Process } {
+    let why = e.reason()
+    std.sys.Stdio.write_out("The graphics card stopped ($what). $why\n") ?? ()
+    std.sys.Process.exit(1)
+}
+
+fn Works.worked(e: Works, name: str, what: u32, at: u64, a: u64, b: u64, k: f64) -> u64 needs { Entry, std.sys.Stdio, std.sys.Process } {
+    let out: [u64; 1] = [0]
+    let none: [f32; 1] = [0.0]
+    if Entry.go(what, at, a, b, k, [], [], mut none, [], [], [], [], mut out) != 0 { e.over(name) }
+    out[0]
+}
+
+pub layer Torch(e: Works): bsgen.nn.Card needs { Entry, std.sys.Stdio, std.sys.Process } {
+    fn on() -> bool { e.on }
+    fn half() -> bool { e.half }
+    fn up(data: [f32], shape: [i64]) -> u64 {
+        defer held(data)
+        let here: [u64; 1] = [0]
+        let t = if call(WRAP, e.wrap, mut here, 0, 0, data, [], shape, strides(shape), [], []) { e.bring(here[0], shape, FLOAT) } else { 0 }
+        if t == 0 { e.over("memory") }
+        t
+    }
+    fn up_whole(data: [i64]) -> u64 {
+        defer held(data)
+        let here: [u64; 1] = [0]
+        let shape: [i64; 1] = [data.len().to_i64()]
+        let t = if call(WRAP_WHOLE, e.wrap, mut here, 0, 0, [], data, shape, [1], [], []) { e.bring(here[0], shape, WHOLE) } else { 0 }
+        if t == 0 { e.over("memory") }
+        t
+    }
+    fn down(t: u64, shape: [i64], mut to: [f32]) -> () {
+        let here: [u64; 1] = [0]
+        let fine = Entry.go(WRAP_INTO, e.wrap, 0, 0, 0.0, [], [], mut to, shape, strides(shape), [], [], mut here) == 0
+        let none: [u64; 1] = [0]
+        if !fine || !call(COPY, e.copy, mut none, here[0], t, [], [], [], [], [], []) { e.over("memory") }
+        e.give_back(here[0])
+        held(to)
+    }
+    fn run(name: str, kind: str, mut stack: [u64]) -> () {
+        if !call(RUN, e.run, mut stack, 0, 0, [], [], [], [], std.bytes.of_str("aten::$name\0"), std.bytes.of_str("$kind\0")) { e.over(name) }
+    }
+    fn add(a: u64, b: u64, k: f64) -> u64 { e.worked("add", ADD, e.add, a, b, k) }
+    fn scale(a: u64, k: f64) -> u64 { e.worked("mul", SCALE, e.scale, a, 0, k) }
+    fn again(t: u64) -> u64 {
+        if t == 0 { return 0 }
+        let out: [u64; 1] = [0]
+        if !call(AGAIN, e.again, mut out, t, 0, [], [], [], [], [], []) { e.over("again") }
+        out[0]
+    }
+    fn free(t: u64) -> () { e.give_back(t) }
+    fn list(xs: [u64]) -> u64 {
+        let out: [u64; 1] = [0]
+        if !call(LIST, e.list, mut out, xs.len(), 0, [], [], [], [], [], []) { e.over("list") }
+        let none: [u64; 1] = [0]
+        for x in xs { let _ = call(PUSH, e.push, mut none, out[0], x, [], [], [], [], [], []) }
+        out[0]
+    }
+    fn word(w: str) -> u64 {
+        let out: [u64; 1] = [0]
+        if !call(WORD, e.word, mut out, 0, 0, [], [], [], [], std.bytes.of_str(w), []) { e.over("word") }
+        out[0]
+    }
+}
+
+test "what NVIDIA's tool says" {
+    let .Some(c) = read_card("NVIDIA GeForce RTX 4070 Laptop GPU, 7012, 8188, 8.9, 572.16\n") else { return assert false }
+    assert c.name == "NVIDIA GeForce RTX 4070 Laptop GPU" && c.total == 8188 * 1_048_576 && c.cap == 8.9 && c.driver == "572.16"
+    assert read_card("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.") is .None
+    assert strides([2, 3, 4]) == [12, 4, 1]
+}

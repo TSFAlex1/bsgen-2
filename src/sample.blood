@@ -168,7 +168,7 @@ pub fn author_of(move model: bsgen.map_model.MapModel) -> Author {
     Author { controls: model.vocab >= bsgen.tokens.CONTROLS_END, pattern: model.shape.pattern, model, plan, chains, amounts, swings, edges, mappers, dot_boost, dot_low }
 }
 
-pub fn load(path: str) -> Author needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { author_of(bsgen.map_model.load(path)?) }
+pub fn load(path: str) -> Author needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { author_of(bsgen.map_model.load(path)?) }
 
 /// Dots are made likelier as other blocks are, by the temperature and the stars.
 priv fn dot_bias(a: Author, temp: f64, stars: Option<f64>) -> f64 {
@@ -589,7 +589,7 @@ priv fn thin_out(move got: Vec<bsgen.tokens.Event>, bomb_cap: f64, cell_cap: f64
 
 /// Writes a map for the song. `begin`, a map and a beat, writes the one window at that beat as a continuation of it.
 pub fn generate(a: Author, s: bsgen.song.Song, n_beats: i64, w: Wish, name: str, begin: Option<(Vec<bsgen.tokens.Event>, i64)>, judges: Judges, mut rng: std.rand.Rng) -> Written
-    needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped, NoMapper } {
+    needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped, NoMapper } {
     let q = ask(a, w)?
     let ev: Vec<bsgen.tokens.Event> = []
     let blocked: Vec<f64> = []
@@ -660,8 +660,9 @@ pub fn generate(a: Author, s: bsgen.song.Song, n_beats: i64, w: Wish, name: str,
         if q.chains is .Some(rate) { t.chain_boost = amount_push(count_kind(ev, bsgen.tokens.CHAIN), n_notes, rate) }
 
         let g = bsgen.nn.Graph.new(false)
+        defer bsgen.nn.Graph.close(move g)
         let heard = a.model.encode(mut g, hear(a.model.shape, s, over, ev, again, w.times, w.pattern, b))
-        let far = g.value(heard).to_vec()
+        let far = g.value(heard)
         let desk = Desk { far, t0, new0, sec: if w.strict { .Some(bsgen.song.beat_len(s.beats) / TICKS.to_f64()) } else { .None }, setup, leaning, taste: t }
 
         let limit = (if first is .None { MAX_INTRO } else { MAX_GAP }) * TICKS
@@ -787,7 +788,7 @@ priv fn opening(prev: [bsgen.tokens.Event], t0: i64, c: bsgen.tokens.Cond) -> Ve
 }
 
 /// Draws `n` drafts of a window. With `hide`, the model does not see the walls and bombs before it.
-priv fn draws(a: Author, q: Asked, d: Desk, ev: [bsgen.tokens.Event], n: u64, hide: bool, objects: i64, mut rng: std.rand.Rng) -> Vec<Draft> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+priv fn draws(a: Author, q: Asked, d: Desk, ev: [bsgen.tokens.Event], n: u64, hide: bool, objects: i64, mut rng: std.rand.Rng) -> Vec<Draft> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let prev: Vec<bsgen.tokens.Event> = [e for e in ev if e.tick >= d.t0 && e.tick < d.new0 && !(hide && (e.kind == bsgen.tokens.WALL || e.kind == bsgen.tokens.BOMB))]
     let asked: Vec<Vec<u32>> = []
     for c in q.conds { asked.push(opening(prev, d.t0, c)) }

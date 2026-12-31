@@ -74,6 +74,9 @@ pub fn run(args: [str], on: |std.json.Value| -> (), go: || -> bool) -> End needs
     let how = child.wait() catch { _ => std.sys.Exit.Unknown }
     if end is .Some(e) { return e.clone() }
     if how is .Signal { number } && number == 9 { return .Failed("The computer ran out of memory. Lower “Drafts per phrase”, “Maps per difficulty” or “Maps at the same time” and try again.") }
+    if said.view_of().any({ x => x.contains("out of memory") }) { return .Failed("The graphics card ran out of memory. Lower “Drafts per phrase”, “Maps per difficulty” or “Maps at the same time”, or close other programs that use it, and try again.") }
+    // PyTorch says it first, and then where in its insides that was
+    for x in said { if x.split("Exception in aoti_torch: ").len() > 1 { return .Failed(bsgen.words.first("The graphics card stopped: ${x.split("Exception in aoti_torch: ")[1]}", 500)) } }
     let last = if said.len() > 0 { said[said.len() - 1].clone() } else { "it ended without saying why" }
     .Failed(bsgen.words.first("Something went wrong inside: $last", 500))
 }
@@ -95,7 +98,7 @@ struct Bad { why: str }
 fn bad(why: str) -> Bad { Bad { why: why.clone() } }
 
 /// The work itself, in the second copy of the program.
-pub fn work(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } {
+pub fn work(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } {
     let what = if args.len() > 0 { args[0].clone() } else { "" }
     try {
         let out = match what {
@@ -114,7 +117,7 @@ pub fn work(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen
 fn read(path: str) -> std.json.Value needs { std.sys.Fs } fails { Bad } { bsgen.paths.read(path) ?? fail bad("The order for this map can't be read.") }
 
 /// Makes a map. The file holds what was asked for on the page and where the song is.
-fn make(file: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Bad } {
+fn make(file: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Bad } {
     let v = read(file)?
     let o = order_of(v)?
     let began = bsgen.paths.now()
@@ -156,7 +159,7 @@ pub fn order_of(v: std.json.Value) -> bsgen.Order needs { std.sys.Fs, std.sys.En
 fn told(o: bsgen.js.Obj) needs { std.sys.Stdio } { line("{\"set\":${o.done()}}") }
 
 /// A first look at a song: tags, tempo, loudness, energy and the stars it suits, so the settings start informed.
-fn listen(path: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Bad } {
+fn listen(path: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Bad } {
     let about = bsgen.artwork.song_info(path)
     let first = bsgen.js.Obj.new()
     first.text("title", about.title)
@@ -216,7 +219,7 @@ fn level(zip: str) -> bsgen.beatmap.Level needs { std.sys.Fs } fails { Bad } {
 fn unread(why: bsgen.NoModel) -> Bad { Bad { why: why.text() } }
 
 /// The bot plays a difficulty.
-fn play(zip: str, difficulty: str, to: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Bad } {
+fn play(zip: str, difficulty: str, to: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Bad } {
     let l = level(zip)?
     let crew = bsgen.Crew.new()
     try { crew.want_player()? } catch {
@@ -237,14 +240,14 @@ fn play(zip: str, difficulty: str, to: str) -> str needs { std.sys.Host, std.tas
     }
 }
 
-fn write_replay(l: bsgen.beatmap.Level, difficulty: str, m: Vec<f32>, to: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { bsgen.beatmap.BadMap, std.sys.IoError } {
+fn write_replay(l: bsgen.beatmap.Level, difficulty: str, m: Vec<f32>, to: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.beatmap.BadMap, std.sys.IoError } {
     let (bytes, result) = bsgen.botplay.replay(l, difficulty, m, std.sys.Clock.wall().ns / 1_000_000_000)?
     std.sys.Fs.write_atomic(to, bytes)?
     bsgen.js.quoted(result.text())
 }
 
 /// Writes a replay from an older version of the app again, from the same movements: those showed every hit late.
-fn renew(replay: str, zip: str, difficulty: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Bad } {
+fn renew(replay: str, zip: str, difficulty: str) -> str needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, bsgen.nn.Card } fails { Bad } {
     try {
         let r = bsgen.bsor.read(std.sys.Fs.read(replay)?)?
         write_replay(level(zip)?, difficulty, bsgen.botplay.movement(r), replay)?
@@ -256,7 +259,7 @@ fn renew(replay: str, zip: str, difficulty: str) -> str needs { std.sys.Fs, std.
     }
 }
 
-fn report(zip: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Bad } {
+fn report(zip: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Bad } {
     bsgen.report.full(zip) catch {
         std.sys.IoError { .. } => fail bad("the file can't be read")
         bsgen.beatmap.BadMap { why } => fail Bad { why }
@@ -265,6 +268,6 @@ fn report(zip: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsg
     }
 }
 
-fn stats(replay: str, zip: str, difficulty: str) -> str needs { std.sys.Host, bsgen.Web, std.tasks.Tasks } fails { Bad } {
+fn stats(replay: str, zip: str, difficulty: str) -> str needs { std.sys.Host, bsgen.Web, std.tasks.Tasks, bsgen.nn.Card } fails { Bad } {
     bsgen.worth.report(replay, zip, difficulty) catch { bsgen.worth.Unread { why } => fail Bad { why } }
 }

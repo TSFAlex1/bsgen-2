@@ -1,0 +1,735 @@
+/// Running models on a graphics card. `Card` is whatever does the work there; `bsgen.torch.Engine` is PyTorch, and with `Here` there is none and
+/// the loops in this folder do everything on the processor.
+///
+/// What is on the card is known by a number, 0 being nothing. Whoever gets a new number frees it.
+namespace bsgen.nn
+
+pub shareable service Card {
+    fn on() -> bool
+    /// Whether products are made with 16 bits, as the models were trained, which takes half the time and room.
+    fn half() -> bool
+    fn up(data: [f32], shape: [i64]) -> u64
+    fn up_whole(data: [i64]) -> u64
+    fn down(t: u64, shape: [i64], mut to: [f32]) -> ()
+    /// Runs an operation of PyTorch; what is on the stack is used up and the results take its place.
+    fn run(name: str, kind: str, mut stack: [u64]) -> ()
+    /// `a + k * b`, and `a * k`. PyTorch takes no plain numbers in `run`.
+    fn add(a: u64, b: u64, k: f64) -> u64
+    fn scale(a: u64, k: f64) -> u64
+    /// One more number for the same thing.
+    fn again(t: u64) -> u64
+    fn free(t: u64) -> ()
+    fn list(xs: [u64]) -> u64
+    fn word(w: str) -> u64
+}
+
+/// No card: `on` says so, and nobody asks for the rest.
+pub layer Here: Card {
+    fn on() -> bool { false }
+    fn half() -> bool { false }
+    fn up(data: [f32], shape: [i64]) -> u64 { 0 }
+    fn up_whole(data: [i64]) -> u64 { 0 }
+    fn down(t: u64, shape: [i64], mut to: [f32]) -> () {}
+    fn run(name: str, kind: str, mut stack: [u64]) -> () {}
+    fn add(a: u64, b: u64, k: f64) -> u64 { 0 }
+    fn scale(a: u64, k: f64) -> u64 { 0 }
+    fn again(t: u64) -> u64 { 0 }
+    fn free(t: u64) -> () {}
+    fn list(xs: [u64]) -> u64 { 0 }
+    fn word(w: str) -> u64 { 0 }
+}
+
+/// What an operation is given.
+pub enum Put {
+    /// Something on the card that is still needed afterwards.
+    T(u64)
+    /// Something on the card that isn't.
+    Give(u64)
+    I(i64)
+    F(f64)
+    B(bool)
+    L(Vec<i64>)
+    Many(Vec<u64>)
+    Word(str)
+    No
+}
+
+const FLOAT: i64 = 6
+const HALF: i64 = 15
+const YES: i64 = 11
+const ROOM: u64 = 16
+
+priv fn run_into(name: str, kind: str, args: [Put], mut stack: [u64]) needs { Card } {
+    for i in 0..args.len() {
+        stack[i] = match args[i] {
+            .T(t) => Card.again(t)
+            .Give(t) => t
+            .I(x) => x.cast_unsigned()
+            .F(x) => x.to_bits()
+            .B(x) => if x { 1 } else { 0 }
+            .L(xs) => Card.list([x.cast_unsigned() for x in xs])
+            .Many(xs) => Card.list([Card.again(x) for x in xs])
+            .Word(w) => Card.word(w)
+            .No => 0
+        }
+    }
+    Card.run(name, kind, mut stack)
+}
+
+/// The first result of an operation.
+pub fn op(name: str, kind: str, args: [Put]) -> u64 needs { Card } {
+    let stack: [u64; 16] = [0; 16]
+    run_into(name, kind, args, mut stack)
+    stack[0]
+}
+
+pub fn free(t: u64) needs { Card } { if t != 0 { Card.free(t) } }
+pub fn free_all(mut ts: Vec<u64>) needs { Card } {
+    for t in ts { free(t) }
+    ts.clear()
+}
+
+/// In 32 bits.
+pub fn full(t: u64) -> u64 needs { Card } { op("to", "dtype", [.T(t), .I(FLOAT), .B(false), .B(false), .No]) }
+/// In the bits products are made with.
+pub fn calc(t: u64) -> u64 needs { Card } { op("to", "dtype", [.T(t), .I(if Card.half() { HALF } else { FLOAT }), .B(false), .B(false), .No]) }
+priv fn full_of(t: u64) -> u64 needs { Card } { op("to", "dtype", [.Give(t), .I(FLOAT), .B(false), .B(false), .No]) }
+priv fn calc_of(t: u64) -> u64 needs { Card } { op("to", "dtype", [.Give(t), .I(if Card.half() { HALF } else { FLOAT }), .B(false), .B(false), .No]) }
+
+pub fn shaped(move x: Put, move shape: Vec<i64>) -> u64 needs { Card } { op("reshape", "", [x, .L(shape)]) }
+pub fn swapped(move x: Put, a: i64, b: i64) -> u64 needs { Card } { op("transpose", "int", [x, .I(a), .I(b)]) }
+/// What is behind `x`, and whether it is used up.
+priv fn behind(x: Put) -> (u64, bool) { match x { .T(t) => (t, false), .Give(t) => (t, true), _ => (0, false) } }
+
+priv fn added(a: Put, b: Put, k: f64) -> u64 needs { Card } {
+    let ((x, one), (y, two)) = (behind(a), behind(b))
+    let out = Card.add(x, y, k)
+    if one { free(x) }
+    if two { free(y) }
+    out
+}
+
+pub fn plus(move a: Put, move b: Put) -> u64 needs { Card } { added(a, b, 1.0) }
+pub fn minus(move a: Put, move b: Put) -> u64 needs { Card } { added(a, b, -1.0) }
+pub fn times(move a: Put, move b: Put) -> u64 needs { Card } { op("mul", "Tensor", [a, b]) }
+pub fn by(move a: Put, k: f64) -> u64 needs { Card } {
+    let (x, one) = behind(a)
+    let out = Card.scale(x, k)
+    if one { free(x) }
+    out
+}
+pub fn product(move a: Put, move b: Put) -> u64 needs { Card } { op("matmul", "", [a, b]) }
+pub fn cut(move x: Put, dim: i64, from: u64, n: u64) -> u64 needs { Card } { op("narrow", "", [x, .I(dim), .I(from.to_i64()), .I(n.to_i64())]) }
+/// The sum over everything that isn't in `shape` any more.
+pub fn summed(move x: Put, move shape: Vec<i64>) -> u64 needs { Card } { op("sum_to_size", "", [x, .L(shape)]) }
+/// A single number.
+priv fn lone(k: f64) -> u64 needs { Card } { Card.up([k.to_f32()], []) }
+
+priv fn w(x: u64) -> i64 { x.to_i64() }
+
+/// Yes where a number isn't 0.
+priv fn yes(data: [f32], shape: [i64]) -> u64 needs { Card } { op("to", "dtype", [.Give(Card.up(data, shape)), .I(YES), .B(false), .B(false), .No]) }
+
+/// The turns of `rope_turns` as complex numbers, a row for every step.
+priv fn turns_there(cs: [f32], sn: [f32], shape: Vec<i64>) -> u64 needs { Card } {
+    let both = Vec.with_capacity<f32>(cs.len() * 2)
+    for i in 0..cs.len() {
+        both.push(cs[i])
+        both.push(sn[i])
+    }
+    let s = shape.clone()
+    s.push(2)
+    op("view_as_complex", "", [.Give(Card.up(both, s))])
+}
+
+/// Turns the pairs in the last dimension of `x`.
+priv fn turned_there(x: u64, move turns: Put, shape: Vec<i64>) -> u64 needs { Card } {
+    let pairs = shape.clone()
+    let last = pairs.pop() ?? 2
+    pairs.push(last / 2)
+    pairs.push(2)
+    let z = op("view_as_complex", "", [.Give(shaped(.Give(full(x)), pairs))])
+    shaped(.Give(op("view_as_real", "", [.Give(times(.Give(z), turns))])), shape.clone())
+}
+
+// the learned numbers
+
+/// Brings the model to the card, or up to date there.
+pub fn Params.send(mut p: Params) needs { Card } {
+    if !Card.on() { return }
+    p.leave()
+    for t in p.all {
+        let x = Card.up(t.data, [w(n) for n in t.shape])
+        let y = calc(x)
+        p.there.push(x)
+        p.work.push(y)
+        p.flip.push(if t.shape.len() == 2 { op("t", "", [.T(y)]) } else { 0 })
+    }
+}
+
+/// After the numbers on the card changed: the ones products are made with follow.
+pub fn Params.follow(p: Params) needs { Card } {
+    if !Card.half() { return }
+    for i in 0..p.there.len() { free(op("copy_", "", [.T(p.work[i]), .T(p.there[i]), .B(false)])) }
+}
+
+/// Brings what was learned on the card back into this program's own memory.
+pub fn Params.fetch(mut p: Params) needs { Card } {
+    for i in 0..p.there.len() { Card.down(p.there[i], [w(n) for n in p.all[i].shape], mut p.all[i].data) }
+}
+
+/// Takes the model off the card.
+pub fn Params.leave(mut p: Params) needs { Card } {
+    free_all(mut p.flip)
+    free_all(mut p.work)
+    free_all(mut p.there)
+}
+
+// learning on the card
+
+/// How far the numbers of a model should move, for those that move alike.
+struct Alike { rate: f64, decay: f64, steps: f64, which: Vec<u64> }
+
+/// What `Adam` keeps for every learned number on the card.
+pub struct Moments { pub first: Vec<u64> = [], pub second: Vec<u64> = [] }
+
+/// One step of AdamW with everything on the card. `rate` and `decay` are given for every tensor, a rate below 0 leaves it alone, `steps` counts this
+/// one, and `first` and `second` are what was remembered before, as far as it isn't there yet.
+pub fn Params.learn(p: Params, mut m: Moments, move g: Grads, rate: [f64], decay: [f64], steps: [f64], first: Vec<Vec<f32>>, second: Vec<Vec<f32>>) needs { Card } {
+    let n = p.there.len()
+    while g.there.len() < n { g.there.push(0) }
+    let sum: u64 = 0
+    for x in g.there {
+        if x == 0 { continue }
+        let s = op("sum", "", [.Give(times(.T(x), .T(x))), .No])
+        sum = if sum == 0 { s } else { plus(.Give(sum), .Give(s)) }
+    }
+    let long: [f32; 1] = [0.0]
+    if sum != 0 { Card.down(sum, [], mut long) }
+    free(sum)
+    let short = std.num.min(1.0 / (long[0].to_f64().sqrt() + 1e-6), 1.0)
+    while m.first.len() < n {
+        m.first.push(0)
+        m.second.push(0)
+    }
+    let groups: Vec<Alike> = []
+    for i in 0..n {
+        if g.there[i] == 0 || rate[i] < 0.0 { continue }
+        if m.first[i] == 0 {
+            let shape = [w(k) for k in p.all[i].shape]
+            let known = i < first.len() && first[i].len() > 0
+            let none: Vec<f32> = if known { [] } else { Vec.filled(p.all[i].data.len(), 0.0) }
+            m.first[i] = Card.up(if known { first[i].view_of() } else { none.view_of() }, shape)
+            m.second[i] = Card.up(if known { second[i].view_of() } else { none.view_of() }, shape)
+        }
+        let at: Option<u64> = .None
+        for k in 0..groups.len() { if groups[k].rate == rate[i] && groups[k].decay == decay[i] && groups[k].steps == steps[i] { at = .Some(k) } }
+        match at {
+            .Some(k) => groups[k].which.push(i)
+            .None => groups.push(Alike { rate: rate[i], decay: decay[i], steps: steps[i], which: [i] })
+        }
+    }
+    for x in groups {
+        let count = Card.up([x.steps.to_f32()], [])
+        let _ = op("_foreach_mul_", "Tensor", [.Many([g.there[i] for i in x.which]), .Give(lone(short))])
+        let _ = op("_fused_adamw_", "", [.Many([p.there[i] for i in x.which]), .Many([g.there[i] for i in x.which]), .Many([m.first[i] for i in x.which]),
+            .Many([m.second[i] for i in x.which]), .Many([]), .Many([count for _ in x.which]), .F(x.rate), .F(0.9), .F(0.98), .F(x.decay), .F(0.00000001), .B(false), .B(false), .No, .No])
+        free(count)
+    }
+    free_all(mut g.there)
+    p.follow()
+}
+
+/// Copies of these on the card.
+pub fn copied(ts: Vec<u64>) -> Vec<u64> needs { Card } { [op("clone", "", [.T(t), .No]) for t in ts] }
+
+/// Moves `ts` a part of the way to `to`.
+pub fn nearer(ts: Vec<u64>, to: Vec<u64>, part: f64) needs { Card } {
+    if ts.len() == 0 { return }
+    let k = lone(part)
+    let _ = op("_foreach_lerp_", "List", [.Many(ts.clone()), .Many(to.clone()), .Many([k for _ in ts])])
+    free(k)
+}
+
+/// Brings tensors like those of the model into this program's own memory; what isn't there stays as it is.
+pub fn Params.fetch_like(p: Params, ts: Vec<u64>, mut to: Vec<Vec<f32>>) needs { Card } {
+    for i in 0..ts.len() {
+        if ts[i] == 0 { continue }
+        if to[i].len() == 0 { to[i] = Vec.filled(p.all[i].data.len(), 0.0) }
+        Card.down(ts[i], [w(k) for k in p.all[i].shape], mut to[i])
+    }
+}
+
+/// All that was learned, in this program's own memory.
+pub fn Params.learned(p: Params, move g: Grads) -> Vec<Vec<f32>> needs { Card } {
+    while g.here.len() < p.all.len() { g.here.push([]) }
+    p.fetch_like(g.there, mut g.here)
+    free_all(mut g.there)
+    g.here
+}
+
+// going forward
+
+priv fn at(g: Graph, x: Id) -> u64 { g.there[x.at.to_u64()] }
+
+priv fn keep(mut g: Graph, rows: u64, cols: u64, move op: Op, t: u64, move more: Vec<u64>) -> Id {
+    g.nodes.push(Node { rows, cols, op })
+    g.vals.push([])
+    g.there.push(t)
+    g.more.push(more)
+    Id { at: (g.vals.len() - 1).to_u32() }
+}
+
+priv fn linear_there(mut g: Graph, p: Params, x: Id, wi: u64, b: Option<u64>) -> Id needs { Card } {
+    let y = match b {
+        .Some(bi) => plus(.Give(op("mm", "", [.Give(calc(at(g, x))), .T(p.flip[wi])])), .T(p.work[bi]))
+        .None => op("mm", "", [.Give(calc(at(g, x))), .T(p.flip[wi])])
+    }
+    let rows = g.rows(x)
+    keep(mut g, rows, p.all[wi].shape[0], .Linear { x: x.at, w: wi, b }, y, [])
+}
+
+/// A table with a row for every choice; a lone row counts as a table of one.
+priv fn table_of(p: Params, wi: u64, d: u64) -> u64 needs { Card } { shaped(.T(p.there[wi]), [-1, w(d)]) }
+
+priv fn embed_there(mut g: Graph, p: Params, x: Id, wi: u64, move rows: Vec<u32>) -> Id needs { Card } {
+    let (n, d) = (g.rows(x), g.cols(x))
+    let size = p.all[wi].data.len() / d
+    // rows that aren't in the table get one of zeros behind it
+    let which = Card.up_whole([std.num.min(r.to_u64(), size).to_i64() for r in rows])
+    let table = table_of(p, wi, d)
+    if rows.view_of().any({ r => r.to_u64() >= size }) {
+        let short = table
+        let zero = op("new_zeros", "", [.T(short), .L([1, w(d)]), .No, .No, .No, .No])
+        table = op("cat", "", [.Many([short, zero]), .I(0)])
+        free(short)
+        free(zero)
+    }
+    let y = plus(.T(at(g, x)), .Give(op("index_select", "", [.Give(table), .I(0), .T(which)])))
+    keep(mut g, n, d, .Embed { x: x.at, w: wi, rows: [] }, y, [which])
+}
+
+priv fn spread_there(mut g: Graph, a: Id, b: Id) -> Id needs { Card } {
+    let (rows, d, n) = (g.rows(a), g.cols(a), g.rows(b))
+    let t = rows / n
+    let y = plus(.Give(shaped(.T(at(g, a)), [w(n), w(t), w(d)])), .Give(shaped(.T(at(g, b)), [w(n), 1, w(d)])))
+    keep(mut g, rows, d, .Spread { a: a.at, b: b.at, t }, shaped(.Give(y), [w(rows), w(d)]), [])
+}
+
+priv fn dropout_there(mut g: Graph, x: Id) -> Id needs { Card } {
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    let k = 1.0 - g.drop.to_f64()
+    let mask = by(.Give(op("bernoulli", "p", [.T(at(g, x)), .F(k), .No])), 1.0 / k)
+    let y = times(.T(at(g, x)), .T(mask))
+    keep(mut g, rows, cols, .Mask { x: x.at, by: [] }, y, [mask])
+}
+
+/// Every row with a mean of 0 and a spread of 1.
+priv fn evened(x: u64, d: u64) -> u64 needs { Card } { op("layer_norm", "", [.Give(full(x)), .L([w(d)]), .No, .No, .F(NORM_EPS.to_f64()), .B(true)]) }
+
+priv fn normed(p: Params, x: u64, wi: u64, bi: u64) -> u64 needs { Card } {
+    plus(.Give(times(.Give(evened(x, p.all[wi].data.len())), .T(p.there[wi]))), .T(p.there[bi]))
+}
+
+/// Sequences with the channels before the steps, as convolutions want them.
+priv fn channels_first(x: u64, batch: u64, c: u64) -> u64 needs { Card } { swapped(.Give(shaped(.Give(calc(x)), [w(batch), -1, w(c)])), 1, 2) }
+priv fn rows_again(x: u64, c: u64) -> u64 needs { Card } { shaped(.Give(swapped(.Give(x), 1, 2)), [-1, w(c)]) }
+
+priv fn conv_there(p: Params, x: u64, wi: u64, b: u64, batch: u64, c: u64, stride: u64, pad: u64, dilation: u64, groups: u64) -> u64 needs { Card } {
+    let y = op("conv1d", "", [.Give(channels_first(x, batch, c)), .T(p.work[wi]), .No, .L([w(stride)]), .L([w(pad)]), .L([w(dilation)]), .I(w(groups))])
+    plus(.Give(rows_again(y, p.all[wi].shape[0])), .T(p.work[b]))
+}
+
+/// The heads of every sequence as tables of their own.
+priv fn heads_there(move x: Put, batch: u64, heads: u64, dh: u64) -> u64 needs { Card } { swapped(.Give(shaped(x, [w(batch), -1, w(heads), w(dh)])), 1, 2) }
+
+/// How much every step looks at every other one, in 32 bits.
+priv fn shares_there(q: u64, k: u64, dh: u64, t: u64, s: u64, causal: bool, hidden: u64) -> u64 needs { Card } {
+    let score = by(.Give(full_of(product(.T(q), .Give(swapped(.T(k), 2, 3))))), 1.0 / dh.to_f64().sqrt())
+    let mask = Card.again(hidden)
+    if causal {
+        let later = Vec.filled<f32>(t * s, 0.0)
+        for r in 0..t { for i in s - t + r + 1..s { later[r * s + i] = 1.0 } }
+        let m = yes(later, [1, 1, w(t), w(s)])
+        mask = if mask == 0 { m } else { op("logical_or", "", [.Give(mask), .Give(m)]) }
+    }
+    if mask == 0 { return op("softmax", "int", [.Give(score), .I(-1), .No]) }
+    let some = op("masked_fill", "Tensor", [.Give(score), .T(mask), .Give(lone(std.f64.NEG_INFINITY))])
+    op("masked_fill", "Tensor", [.Give(op("softmax", "int", [.Give(some), .I(-1), .No])), .Give(mask), .Give(lone(0.0))])
+}
+
+priv fn attend_there(mut g: Graph, q: Id, k: Id, v: Id, batch: u64, heads: u64, causal: bool, hidden: Option<Vec<bool>>) -> Id needs { Card } {
+    let d = g.cols(q)
+    let (rows, dh) = (g.rows(q), d / heads)
+    let (t, s) = (rows / batch, g.rows(k) / batch)
+    let qs = heads_there(.Give(calc(at(g, q))), batch, heads, dh)
+    let ks = heads_there(.Give(calc(at(g, k))), batch, heads, dh)
+    let vs = heads_there(.Give(calc(at(g, v))), batch, heads, dh)
+    let mask: u64 = if hidden is .Some(h) { yes([if x { 1.0 } else { 0.0 } for x in h], [w(batch), 1, 1, w(s)]) } else { 0 }
+    let y = if mask == 0 && (!causal || t == s) {
+        op("scaled_dot_product_attention", "", [.Give(qs), .Give(ks), .Give(vs), .No, .F(0.0), .B(causal), .No, .B(false)])
+    } else {
+        let a = calc_of(shares_there(qs, ks, dh, t, s, causal, mask))
+        free(qs)
+        free(ks)
+        product(.Give(a), .Give(vs))
+    }
+    // whether steps to come are hidden is told by a second thing that is kept
+    let more: Vec<u64> = [mask]
+    if causal { more.push(0) }
+    keep(mut g, rows, d, .Attend { q: q.at, k: k.at, v: v.at, batch, heads, share: [] }, rows_again(y, d), more)
+}
+
+priv fn rope_there(mut g: Graph, x: Id, batch: u64, heads: u64, start: u64) -> Id needs { Card } {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let (t, dh) = (rows / batch, d / heads)
+    let (cs, sn) = rope_turns(t, dh, start)
+    let turns = turns_there(cs, sn, [w(t), 1, w(dh / 2)])
+    let y = shaped(.Give(turned_there(at(g, x), .T(turns), [w(batch), w(t), w(heads), w(dh)])), [w(rows), w(d)])
+    keep(mut g, rows, d, .Rope { x: x.at, batch, heads, start }, y, [turns])
+}
+
+priv fn join_there(mut g: Graph, parts: Vec<Id>, batch: u64) -> Id needs { Card } {
+    let d = g.cols(parts[0])
+    let rows: u64 = 0
+    for x in parts { rows += g.rows(x) }
+    let all = [shaped(.T(at(g, x)), [w(batch), -1, w(d)]) for x in parts]
+    let y = shaped(.Give(op("cat", "", [.Many(all.clone()), .I(1)])), [w(rows), w(d)])
+    free_all(mut all)
+    keep(mut g, rows, d, .Join { parts: [x.at for x in parts], batch }, y, [])
+}
+
+priv fn part_there(mut g: Graph, x: Id, batch: u64, from: u64, n: u64) -> Id needs { Card } {
+    let d = g.cols(x)
+    let y = shaped(.Give(cut(.Give(shaped(.T(at(g, x)), [w(batch), -1, w(d)])), 1, from, n)), [w(batch * n), w(d)])
+    keep(mut g, batch * n, d, .Part { x: x.at, batch, from }, y, [])
+}
+
+priv fn pick_there(mut g: Graph, a: Id, b: Id, second: [bool]) -> Id needs { Card } {
+    let (rows, d) = (g.rows(a), g.cols(a))
+    let m = yes([if x { 1.0 } else { 0.0 } for x in second], [w(rows), 1])
+    let y = op("where", "self", [.T(m), .T(at(g, b)), .T(at(g, a))])
+    keep(mut g, rows, d, .Pick { a: a.at, b: b.at, second: [] }, y, [m])
+}
+
+priv fn repeated(x: u64, rows: u64, n: u64, d: u64) -> u64 needs { Card } {
+    shaped(.Give(op("expand", "", [.Give(shaped(.T(x), [w(rows), 1, w(d)])), .L([w(rows), w(n), w(d)]), .B(false)])), [w(rows * n), w(d)])
+}
+
+priv fn pooled(x: u64, rows: u64, n: u64, d: u64) -> u64 needs { Card } {
+    shaped(.Give(summed(.Give(shaped(.T(x), [w(rows), w(n), w(d)])), [w(rows), 1, w(d)])), [w(rows), w(d)])
+}
+
+// going backward
+
+/// Adds up what was learned twice.
+pub fn Grads.join(mut a: Grads, move b: Grads) needs { Card } {
+    while a.here.len() < b.here.len() { a.here.push([]) }
+    for i in 0..b.here.len() { if b.here[i].len() > 0 { gather(mut a.here[i], b.here[i]) } }
+    while a.there.len() < b.there.len() { a.there.push(0) }
+    for i in 0..b.there.len() { if b.there[i] != 0 { gather_there(mut a.there, i, b.there[i]) } }
+}
+
+priv fn backward_there(mut g: Graph, p: Params, x: Id, seed: [f32]) needs { Card } {
+    while g.param_there.len() < p.all.len() { g.param_there.push(0) }
+    let grads = Vec.filled<u64>(g.vals.len(), 0)
+    grads[x.at.to_u64()] = Card.up(seed, [w(g.rows(x)), w(g.cols(x))])
+    free_all(mut g.grads_there)
+    let i = x.at.to_u64() + 1
+    while i > 0 {
+        i -= 1
+        if grads[i] == 0 { continue }
+        let node: view Node = g.nodes[i]
+        if node.op is .Input { continue }
+        let dy = grads[i]
+        grads[i] = 0
+        back_there(node.op, node.rows, node.cols, dy, g.nodes, g.there, g.more[i], p, g.frozen, g.drop, mut grads, mut g.param_there)
+        free(dy)
+    }
+    g.grads_there = grads
+}
+
+/// Adds to a gradient, which may be shared with others and so is never changed in place.
+priv fn gather_there(mut to: Vec<u64>, i: u64, more: u64) needs { Card } { to[i] = if to[i] == 0 { more } else { plus(.Give(to[i]), .Give(more)) } }
+
+/// The same for learned numbers, which are always added up in 32 bits.
+priv fn learn_there(mut to: Vec<u64>, i: u64, more: u64) needs { Card } { gather_there(mut to, i, full_of(more)) }
+
+/// `dy` at its place in zeros of a larger shape.
+priv fn placed_there(dy: u64, move shape: Vec<i64>, dim: i64, from: u64, n: u64) -> u64 needs { Card } {
+    let z = op("new_zeros", "", [.T(dy), .L(shape), .No, .No, .No, .No])
+    let part = cut(.T(z), dim, from, n)
+    free(op("copy_", "", [.Give(part), .T(dy), .B(false)]))
+    z
+}
+
+priv fn back_there(op_: Op, rows: u64, cols: u64, dy: u64, nodes: Vec<Node>, vals: Vec<u64>, more: Vec<u64>, p: Params, frozen: bool, drop: f32,
+                   mut grads: Vec<u64>, mut pg: Vec<u64>) needs { Card } {
+    let whole: Vec<i64> = [w(rows), w(cols)]
+    match op_ {
+        .Input => {}
+        .Linear { x, w: wi, b } => {
+            let xi = x.to_u64()
+            let d = calc(dy)
+            gather_there(mut grads, xi, op("mm", "", [.T(d), .T(p.work[wi])]))
+            if !frozen {
+                learn_there(mut pg, wi, op("mm", "", [.Give(op("t", "", [.T(d)])), .Give(calc(vals[xi]))]))
+                if b is .Some(bi) { learn_there(mut pg, bi, summed(.Give(full(dy)), [w(cols)])) }
+            }
+            free(d)
+        }
+        .Embed { x, w: wi, .. } => {
+            gather_there(mut grads, x.to_u64(), Card.again(dy))
+            if frozen { return }
+            let size = p.all[wi].data.len() / cols
+            let e = op("embedding_dense_backward", "", [.Give(full(dy)), .T(more[0]), .I(w(size + 1)), .I(-1), .B(false)])
+            learn_there(mut pg, wi, shaped(.Give(cut(.Give(e), 0, 0, size)), [w(n) for n in p.all[wi].shape]))
+        }
+        .Add { a, b } => {
+            gather_there(mut grads, a.to_u64(), Card.again(dy))
+            gather_there(mut grads, b.to_u64(), Card.again(dy))
+        }
+        .Spread { a, b, t } => {
+            gather_there(mut grads, a.to_u64(), Card.again(dy))
+            gather_there(mut grads, b.to_u64(), pooled(dy, rows / t, t, cols))
+        }
+        .Scale { x, by: k } => gather_there(mut grads, x.to_u64(), by(.T(dy), k.to_f64()))
+        .Columns { x, .. } => gather_there(mut grads, x.to_u64(), times(.T(dy), .T(more[0])))
+        .Mask { x, .. } => gather_there(mut grads, x.to_u64(), times(.T(dy), .T(more[0])))
+        .Gelu { x } => {
+            let xi = x.to_u64()
+            let from = vals[xi]
+            gather_there(mut grads, xi, op("gelu_backward", "", [.Give(op("type_as", "", [.T(dy), .T(from)])), .T(from), .Word("none")]))
+        }
+        .Norm { x, w: wi, b } => {
+            let xi = x.to_u64()
+            let one: Vec<i64> = [w(rows), 1]
+            let k = 1.0 / cols.to_f64()
+            let v = full(vals[xi])
+            let d = full(dy)
+            let z = evened(v, cols)
+            if !frozen {
+                learn_there(mut pg, wi, summed(.Give(times(.T(d), .T(z))), [w(cols)]))
+                learn_there(mut pg, b, summed(.T(d), [w(cols)]))
+            }
+            let e = minus(.T(v), .Give(by(.Give(summed(.T(v), one.clone())), k)))
+            let wide = by(.Give(summed(.Give(times(.T(e), .T(e))), one.clone())), k)
+            let steep = op("rsqrt", "", [.Give(plus(.Give(wide), .Give(lone(NORM_EPS.to_f64()))))])
+            let gw = times(.Give(d), .T(p.there[wi]))
+            let mean = by(.Give(summed(.T(gw), one.clone())), k)
+            let along = by(.Give(summed(.Give(times(.T(gw), .T(z))), one)), k)
+            let out = minus(.Give(minus(.Give(gw), .Give(mean))), .Give(times(.Give(z), .Give(along))))
+            gather_there(mut grads, xi, times(.Give(out), .Give(steep)))
+            free(e)
+            free(v)
+        }
+        .Conv { x, w: wi, b, batch, stride, pad } => conv_back_there(dy, vals[x.to_u64()], nodes[x.to_u64()].cols, x.to_u64(), wi, b, batch, cols, stride, pad, 1, 1, p, mut grads, mut pg)
+        .Depthwise { x, w: wi, b, batch, pad, dilation } => conv_back_there(dy, vals[x.to_u64()], cols, x.to_u64(), wi, b, batch, cols, 1, pad, dilation, cols, p, mut grads, mut pg)
+        .Attend { q, k, v, batch, heads, .. } => {
+            let dh = cols / heads
+            let (qi, ki, vi) = (q.to_u64(), k.to_u64(), v.to_u64())
+            let (t, s) = (rows / batch, nodes[ki].rows / batch)
+            let qs = heads_there(.Give(calc(vals[qi])), batch, heads, dh)
+            let ks = heads_there(.Give(calc(vals[ki])), batch, heads, dh)
+            let vs = heads_there(.Give(calc(vals[vi])), batch, heads, dh)
+            let d = heads_there(.Give(calc(dy)), batch, heads, dh)
+            let a = shares_there(qs, ks, dh, t, s, more.len() > 1, more[0])
+            let ds = full_of(product(.T(d), .Give(swapped(.Give(vs), 2, 3))))
+            let mean = summed(.Give(times(.T(ds), .T(a))), [w(batch), w(heads), w(t), 1])
+            let score = calc_of(by(.Give(times(.T(a), .Give(minus(.Give(ds), .Give(mean))))), 1.0 / dh.to_f64().sqrt()))
+            gather_there(mut grads, qi, rows_again(product(.T(score), .Give(ks)), cols))
+            gather_there(mut grads, ki, rows_again(product(.Give(swapped(.Give(score), 2, 3)), .Give(qs)), cols))
+            gather_there(mut grads, vi, rows_again(product(.Give(swapped(.Give(calc_of(a)), 2, 3)), .Give(d)), cols))
+        }
+        .Rope { x, batch, heads, .. } => {
+            let back = op("conj_physical", "", [.T(more[0])])
+            gather_there(mut grads, x.to_u64(), shaped(.Give(turned_there(dy, .Give(back), [w(batch), w(rows / batch), w(heads), w(cols / heads)])), whole))
+        }
+        .Cut { x, from } => gather_there(mut grads, x.to_u64(), placed_there(dy, [w(rows), w(nodes[x.to_u64()].cols)], 1, from, cols))
+        .Join { parts, batch } => {
+            let all = shaped(.T(dy), [w(batch), -1, w(cols)])
+            let from: u64 = 0
+            for x in parts {
+                let n = nodes[x.to_u64()].rows / batch
+                gather_there(mut grads, x.to_u64(), shaped(.Give(cut(.T(all), 1, from, n)), [w(batch * n), w(cols)]))
+                from += n
+            }
+            free(all)
+        }
+        .Part { x, batch, from } => {
+            let n = nodes[x.to_u64()].rows
+            let d = shaped(.T(dy), [w(batch), -1, w(cols)])
+            let z = placed_there(d, [w(batch), w(n / batch), w(cols)], 1, from, rows / batch)
+            free(d)
+            gather_there(mut grads, x.to_u64(), shaped(.Give(z), [w(n), w(cols)]))
+        }
+        .Shape { x } => gather_there(mut grads, x.to_u64(), shaped(.T(dy), [w(nodes[x.to_u64()].rows), w(nodes[x.to_u64()].cols)]))
+        .Pick { a, b, .. } => {
+            let other = op("logical_not", "", [.T(more[0])])
+            gather_there(mut grads, a.to_u64(), times(.T(dy), .Give(other)))
+            gather_there(mut grads, b.to_u64(), times(.T(dy), .T(more[0])))
+        }
+        .Repeat { x, n } => gather_there(mut grads, x.to_u64(), pooled(dy, rows / n, n, cols))
+        .Pool { x, n } => gather_there(mut grads, x.to_u64(), repeated(dy, rows, n, cols))
+    }
+}
+
+priv fn conv_back_there(dy: u64, x: u64, c: u64, xi: u64, wi: u64, b: u64, batch: u64, cols: u64, stride: u64, pad: u64, dilation: u64, groups: u64, p: Params,
+                        mut grads: Vec<u64>, mut pg: Vec<u64>) needs { Card } {
+    let stack: [u64; 16] = [0; 16]
+    run_into("convolution_backward", "", [.Give(channels_first(dy, batch, cols)), .Give(channels_first(x, batch, c)), .T(p.work[wi]), .No, .L([w(stride)]), .L([w(pad)]),
+        .L([w(dilation)]), .B(false), .L([0]), .I(w(groups)), .L([1, 1, 0])], mut stack)
+    gather_there(mut grads, xi, rows_again(stack[0], c))
+    learn_there(mut pg, wi, stack[1])
+    free(stack[2])
+    learn_there(mut pg, b, summed(.Give(full(dy)), [w(cols)]))
+}
+
+// one token after the other
+
+/// What a `Stepper` has on the card.
+pub struct Desk {
+    /// Per layer: rows x heads x steps x values of a head.
+    keys: Vec<u64> = []
+    values: Vec<u64> = []
+    /// Per memory and layer: 1 x heads x steps x values of a head.
+    far_keys: Vec<Vec<u64>> = []
+    far_values: Vec<Vec<u64>> = []
+    /// Per layer the same for all memories at once, when they are alike.
+    all_keys: Vec<u64> = []
+    all_values: Vec<u64> = []
+    /// Rows from and to, and steps, of every memory.
+    spans: Vec<(u64, u64, u64)> = []
+}
+
+priv fn leave_desk(mut k: Desk) needs { Card } {
+    free_all(mut k.keys)
+    free_all(mut k.values)
+    for i in 0..k.far_keys.len() {
+        free_all(mut k.far_keys[i])
+        free_all(mut k.far_values[i])
+    }
+    free_all(mut k.all_keys)
+    free_all(mut k.all_values)
+}
+
+priv fn lin_there(p: Params, x: u64, l: Lin) -> u64 needs { Card } { plus(.Give(op("mm", "", [.Give(calc_of(x)), .T(p.flip[l.w])])), .T(p.work[l.b])) }
+
+priv fn look_at_there(mut s: Stepper, p: Params, blocks: Vec<Block>, far: [f32], from: u64, to: u64) needs { Card } {
+    let (d, heads, steps) = (s.d, s.heads, far.len() / s.d)
+    let dh = d / heads
+    let mem = Card.up(far, [w(steps), w(d)])
+    let turns: u64 = 0
+    if s.rope {
+        let (cs, sn) = rope_turns(steps, dh, 0)
+        turns = turns_there(cs, sn, [w(steps), w(dh / 2)])
+    }
+    let keys: Vec<u64> = []
+    let values: Vec<u64> = []
+    for b in blocks {
+        let .Some(c) = b.cross else { continue }
+        let kv = lin_there(p, Card.again(mem), c.kv)
+        let k = heads_there(.Give(cut(.T(kv), 1, 0, d)), 1, heads, dh)
+        if turns != 0 {
+            let z = turned_there(k, .T(turns), [1, w(heads), w(steps), w(dh)])
+            free(k)
+            k = calc_of(z)
+        }
+        keys.push(k)
+        values.push(heads_there(.Give(cut(.Give(kv), 1, d, d)), 1, heads, dh))
+    }
+    free(mem)
+    free(turns)
+    s.desk.far_keys.push(keys)
+    s.desk.far_values.push(values)
+    s.desk.spans.push((from, to, steps))
+}
+
+/// Lays memories of the same length next to each other, so that one look serves all rows.
+priv fn Desk.gather(mut k: Desk) needs { Card } {
+    let (n, steps) = (k.spans[0].1 - k.spans[0].0, k.spans[0].2)
+    if k.all_keys.len() > 0 || !k.spans.view_of().all({ x => x.1 - x.0 == n && x.2 == steps }) { return }
+    for l in 0..k.far_keys[0].len() {
+        k.all_keys.push(op("cat", "", [.Many([x[l] for x in k.far_keys]), .I(0)]))
+        k.all_values.push(op("cat", "", [.Many([x[l] for x in k.far_values]), .I(0)]))
+    }
+}
+
+priv fn look(q: u64, move k: Put, move v: Put) -> u64 needs { Card } { op("scaled_dot_product_attention", "", [.Give(q), k, v, .No, .F(0.0), .B(false), .No, .B(false)]) }
+
+/// Every row's look at its memory; `q` is rows x values.
+priv fn look_out_there(k: Desk, l: u64, q: u64, heads: u64, dh: u64) -> u64 needs { Card } {
+    let d = heads * dh
+    if k.all_keys.len() > 0 { return rows_again(look(heads_there(.Give(q), k.spans.len(), heads, dh), .T(k.all_keys[l]), .T(k.all_values[l])), d) }
+    let out: Vec<u64> = []
+    for i in 0..k.spans.len() {
+        let (from, to, _) = k.spans[i]
+        out.push(rows_again(look(heads_there(.Give(cut(.T(q), 0, from, to - from)), 1, heads, dh), .T(k.far_keys[i][l]), .T(k.far_values[i][l])), d))
+    }
+    free(q)
+    let y = op("cat", "", [.Many(out.clone()), .I(0)])
+    free_all(mut out)
+    y
+}
+
+/// One new token per row; what is left on the card is what the last layer makes of it.
+priv fn step_there(mut s: Stepper, p: Params, blocks: Vec<Block>, input: [f32]) -> u64 needs { Card } {
+    let (rows, d, heads) = (s.rows, s.d, s.heads)
+    let dh = d / heads
+    assert s.ring || s.len < s.room
+    let slot = s.len % s.room
+    let filled = std.num.min(s.len + 1, s.room)
+    let x = Card.up(input, [w(rows), w(d)])
+    if s.desk.keys.len() == 0 {
+        for _ in blocks {
+            let one = calc(x)
+            s.desk.keys.push(op("new_zeros", "", [.T(one), .L([w(rows), w(heads), w(s.room), w(dh)]), .No, .No, .No, .No]))
+            s.desk.values.push(op("new_zeros", "", [.Give(one), .L([w(rows), w(heads), w(s.room), w(dh)]), .No, .No, .No, .No]))
+        }
+    }
+    if s.desk.spans.len() > 0 { s.desk.gather() }
+    let turns: u64 = 0
+    if s.rope {
+        let cs: Vec<f32> = []
+        let sn: Vec<f32> = []
+        for r in 0..rows {
+            let (c, n) = rope_turn(if s.at.len() > 0 { s.at[r] } else { s.len.to_f64() }, dh)
+            cs.append_move(c)
+            sn.append_move(n)
+        }
+        turns = turns_there(cs, sn, [w(rows), 1, w(dh / 2)])
+    }
+    let each: Vec<i64> = [w(rows), w(heads), w(dh)]
+    for l in 0..blocks.len() {
+        let b: view Block = blocks[l]
+        let qkv = lin_there(p, normed(p, x, b.norm.w, b.norm.b), b.qkv)
+        let q = shaped(.Give(cut(.T(qkv), 1, 0, d)), each.clone())
+        let k = shaped(.Give(cut(.T(qkv), 1, d, d)), each.clone())
+        if turns != 0 {
+            let (q2, k2) = (turned_there(q, .T(turns), each.clone()), turned_there(k, .T(turns), each.clone()))
+            free(q)
+            free(k)
+            q = calc_of(q2)
+            k = calc_of(k2)
+        }
+        for (to, from) in [(s.desk.keys[l], k), (s.desk.values[l], shaped(.Give(cut(.Give(qkv), 1, 2 * d, d)), each.clone()))] {
+            free(op("copy_", "", [.Give(op("select", "int", [.T(to), .I(2), .I(w(slot))])), .Give(from), .B(false)]))
+        }
+        let seen = look(op("unsqueeze", "", [.Give(q), .I(2)]), .Give(cut(.T(s.desk.keys[l]), 2, 0, filled)), .Give(cut(.T(s.desk.values[l]), 2, 0, filled)))
+        x = plus(.Give(x), .Give(lin_there(p, shaped(.Give(seen), [w(rows), w(d)]), b.out)))
+        if b.cross is .Some(c) {
+            let q3 = lin_there(p, normed(p, x, c.norm.w, c.norm.b), c.q)
+            if turns != 0 {
+                let z = turned_there(q3, .T(turns), each.clone())
+                free(q3)
+                q3 = calc_of(shaped(.Give(z), [w(rows), w(d)]))
+            }
+            x = plus(.Give(x), .Give(lin_there(p, look_out_there(s.desk, l, q3, heads, dh), c.out)))
+        }
+        let up = lin_there(p, normed(p, x, b.norm_ff.w, b.norm_ff.b), b.up)
+        x = plus(.Give(x), .Give(lin_there(p, op("gelu", "", [.Give(up), .Word("none")]), b.down)))
+    }
+    free(turns)
+    s.len += 1
+    x
+}

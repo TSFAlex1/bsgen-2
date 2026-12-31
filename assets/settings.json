@@ -258,7 +258,7 @@
      "step": 1,
      "default": null,
      "auto": true,
-     "help": "Ways to map each 32 beats that get written before one is kept. Auto writes 2. More take longer.",
+     "help": "Ways to map each 32 beats that get written before one is kept. Auto writes 4 on a graphics card and 2 without one. More take longer and use more memory.",
      "unit": ""
     },
     {
@@ -838,6 +838,27 @@
      "placeholder": "Random"
     },
     {
+     "key": "device",
+     "label": "Run on",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "cuda",
+       "label": "Graphics card"
+      },
+      {
+       "value": "cpu",
+       "label": "Processor"
+      }
+     ],
+     "default": "auto",
+     "help": "Auto uses the graphics card when there is one."
+    },
+    {
      "key": "parallel",
      "label": "Maps at the same time",
      "type": "range",
@@ -846,7 +867,7 @@
      "step": 1,
      "default": null,
      "auto": true,
-     "help": "How many are written side by side. Lower it if the computer runs out of memory.",
+     "help": "How many are written side by side. Lower it if the computer or the graphics card runs out of memory.",
      "unit": ""
     }
    ]

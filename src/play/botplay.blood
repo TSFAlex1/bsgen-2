@@ -16,7 +16,7 @@ pub struct Course {
 }
 
 /// `hands` knows how people turn their hands, for a model that wants to be told.
-pub fn course(l: bsgen.beatmap.Level, difficulty: str, hands: Option<view bsgen.labeler.Labeler>) -> Course needs { std.tasks.Tasks } fails { bsgen.beatmap.BadMap } {
+pub fn course(l: bsgen.beatmap.Level, difficulty: str, hands: Option<view bsgen.labeler.Labeler>) -> Course needs { std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.beatmap.BadMap } {
     let info = l.info()?
     let d = l.difficulty(info, "Standard", difficulty)?
     let plan: Option<Vec<u8>> = .None
@@ -79,7 +79,7 @@ fn moved(m: [f32], a: u64, hand: u64, way: [f64; 3], w: Vec<f64>) -> Try {
 }
 
 /// Takes the first of the tries that puts note `k` right and changes nothing else.
-fn take(f: bsgen.judge.Field, mut m: Vec<f32>, k: u64, a: u64, tries: Vec<Try>) -> bool needs { std.tasks.Tasks } {
+fn take(f: bsgen.judge.Field, mut m: Vec<f32>, k: u64, a: u64, tries: Vec<Try>) -> bool needs { std.tasks.Tasks, bsgen.nn.Card } {
     let (lo, hi) = (a - MARGIN, a + PIECE + MARGIN)
     let want = outcomes(f, m, lo, hi)
     for x in mut want { if x.0 == k { x.1 = 1 } }
@@ -114,7 +114,7 @@ fn from_note(m: [f32], f: u64, hand: u64, part: f64, n: bsgen.judge.Block, z: f6
 }
 
 /// Cuts notes that were missed by a little.
-pub fn touch_up(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks } {
+pub fn touch_up(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     let saved: u64 = 0
     for t in f.hits(m) {
         if t.sort() != 0 { continue }
@@ -151,7 +151,7 @@ pub fn touch_up(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.
 fn beyond(x: f64, room: f64) -> f64 { std.num.max(x.abs() - room, 0.0) * if x < 0.0 { -1.0 } else { 1.0 } }
 
 /// Keeps a saber away from the notes of the other hand.
-pub fn clear_crossings(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks } {
+pub fn clear_crossings(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks, bsgen.nn.Card } {
     let saved: u64 = 0
     for t in f.hits(m) {
         let n = f.notes[t.note]
@@ -384,7 +384,7 @@ pub fn aim_cuts(m: Vec<f32>, f: bsgen.judge.Field) -> Vec<f32> {
 }
 
 /// Plays a difficulty with the model: the poses from the start of the song on.
-pub fn motion(model: bsgen.player_model.Player, c: Course, name: str, mut luck: bsgen.Luck) -> Vec<f32> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn motion(model: bsgen.player_model.Player, c: Course, name: str, mut luck: bsgen.Luck) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let (raw, t0) = bsgen.player.play(model, c.things, c.njs, bsgen.player.Style { name: name.clone() }, .None, mut luck)?
     let m = from_song_start(raw, t0)
     let f = bsgen.judge.field(c.things, c.njs)
@@ -445,7 +445,7 @@ pub fn scene(l: bsgen.beatmap.Level) -> str {
 }
 
 /// A replay file of a movement that starts with the song. `now` is in seconds since 1970.
-pub fn replay(l: bsgen.beatmap.Level, difficulty: str, m: Vec<f32>, now: i64) -> (Vec<u8>, Result) needs { std.tasks.Tasks } fails { bsgen.beatmap.BadMap } {
+pub fn replay(l: bsgen.beatmap.Level, difficulty: str, m: Vec<f32>, now: i64) -> (Vec<u8>, Result) needs { std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.beatmap.BadMap } {
     let c = course(l, difficulty, .None)?
     let f = bsgen.judge.field(c.things, c.njs)
     let events = f.events(m, HEIGHT, f.hits(m))

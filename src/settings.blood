@@ -181,6 +181,7 @@ pub fn order(file: std.json.Value, given: std.json.Value, levels: [view std.json
     o.format3 = s.text("format") == "v3"
     o.replay = s.on("replay")
     o.parallel = s.count("parallel")
+    o.device = s.text("device")
     o.turn = s.num("turn")
     o.hold = s.num("hold")
     o.ranked_spread = s.on("ranked_spread")

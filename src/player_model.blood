@@ -89,7 +89,7 @@ pub fn Player.plans(m: Player) -> bool { if m.about.get_view("config") is .Some(
 pub fn Player.spread(m: Player) -> [f32] { m.p.all[m.dstd].data }
 
 /// Which way to move the noisy movement `x` at time `t` (0 is noise, 1 is a movement), one `t` per moment.
-pub fn Player.flow(m: Player, mut g: bsgen.nn.Graph, v: View, x: bsgen.nn.Id, t: Vec<f32>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn Player.flow(m: Player, mut g: bsgen.nn.Graph, v: View, x: bsgen.nn.Id, t: Vec<f32>) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = v.batch
     let frames: Vec<f32> = []
     for i in 0..P + F { waves(mut frames, ((i.to_f64() - P.to_f64()) / HZ).to_f32(), 0.5, 200.0) }
@@ -155,9 +155,10 @@ pub fn Player.flow(m: Player, mut g: bsgen.nn.Graph, v: View, x: bsgen.nn.Id, t:
 }
 
 /// Movements made from noise in `steps` steps, `F` frames of `DIM` numbers for every moment.
-pub fn Player.sample(m: Player, v: View, noise: Vec<f32>, steps: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn Player.sample(m: Player, v: View, noise: Vec<f32>, steps: u64) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let x = noise.clone()
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let n = v.batch
     for i in 0..steps {
         g.clear()
@@ -178,7 +179,7 @@ pub fn Player.placed(m: Player, v: View, mut x: Vec<f32>) {
     }
 }
 
-pub fn load(path: str) -> Player needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> Player needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     let whole = bsgen.nn.split_attention(p)
     whole.prepare()

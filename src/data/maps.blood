@@ -130,7 +130,7 @@ pub struct Eyes { pub hands: bsgen.labeler.Labeler, pub rater: bsgen.rating.Rate
 /// How often people make each move.
 pub fn moves() -> Option<bsgen.playtest.Table> needs { std.sys.Fs, std.sys.Env } { bsgen.playtest.load("${bsgen.hub.root()}/assets/moves.npz") }
 
-pub fn eyes() -> Eyes needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoModel, bsgen.Stopped } {
+pub fn eyes() -> Eyes needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoModel, bsgen.Stopped } {
     let c = bsgen.Crew.new()
     c.want_hands()?
     c.want_ratings()?
@@ -148,7 +148,7 @@ pub fn eyes() -> Eyes needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } 
 fn bad(why: str) -> Unfit { .Bad(why.clone()) }
 
 /// Everything about one map from its zip.
-pub fn read_song(zip: [u8], row: bsgen.catalog.Row, e: Eyes, stars: Option<(f64, f64)>) -> (Song, bsgen.songfile.SongFile) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Unfit } {
+pub fn read_song(zip: [u8], row: bsgen.catalog.Row, e: Eyes, stars: Option<(f64, f64)>) -> (Song, bsgen.songfile.SongFile) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card } fails { Unfit } {
     let l = bsgen.beatmap.open(zip) catch { bsgen.beatmap.BadMap { why } => fail bad(why) }
     let info = l.info() catch { bsgen.beatmap.BadMap { why } => fail bad(why) }
     if info.song_offset.abs() > 1e-3 { fail bad("song offset") }
@@ -360,7 +360,7 @@ fn next(mut w: Work, maps: u64, stars: Option<(f64, f64)>) -> Option<bsgen.catal
 }
 
 /// Downloads until there are `maps` that pass the filters.
-pub fn gather(data: str, maps: u64, test_songs: u64, workers: u64, f: bsgen.filters.Filters) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.NoModel, bsgen.Stopped, std.sys.IoError, bsgen.parquet.BadTable, bsgen.npz.BadArray } {
+pub fn gather(data: str, maps: u64, test_songs: u64, workers: u64, f: bsgen.filters.Filters) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.NoModel, bsgen.Stopped, std.sys.IoError, bsgen.parquet.BadTable, bsgen.npz.BadArray } {
     let stars: Option<(f64, f64)> = if f.moved("stars") { .Some(f.span("stars")) } else { .None }
     std.sys.Fs.make_dir_all("$data/songs")?
     want(data, f)?

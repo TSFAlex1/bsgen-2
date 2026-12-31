@@ -71,7 +71,7 @@ fn apart(l: bsgen.songfile.Level, part: u64, width: u64, want: std.json.Value, n
 
 test "a human map is read" {
     let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let v = bsgen.paths.read("tests/golden/human.json") ?? return assert false
         let row = bsgen.catalog.Row { id: "abc", hash: "AA", song: "Human é", author: "A", mapper: "Ann", uploaded: "2022-01-02 03:04:05", duration: 45.0, ranked: false, split: "train", quality: 0.9 }
         let e = bsgen.maps.Eyes { hands: bsgen.labeler.load("tests/golden/labeler.safetensors")?, rater: bsgen.rating.load("tests/golden/rating.npz")?, moves: bsgen.maps.moves() }

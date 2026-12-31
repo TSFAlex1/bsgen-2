@@ -8,7 +8,7 @@ struct Case {
     njs: f64
 }
 
-priv fn case_() -> Case needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.json.Bad, std.Malformed, bsgen.nn.BadModel, bsgen.beatmap.BadMap } {
+priv fn case_() -> Case needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card } fails { std.sys.IoError, std.json.Bad, std.Malformed, bsgen.nn.BadModel, bsgen.beatmap.BadMap } {
     let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/play.json")?)?
     let hands = bsgen.labeler.load("tests/golden/labeler.safetensors")?
     let c = bsgen.botplay.course(bsgen.beatmap.load("tests/golden/play.zip")?, "Expert", .Some(hands))?
@@ -16,7 +16,7 @@ priv fn case_() -> Case needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.Io
 }
 
 test "what the player sees, and how its tries are weighed" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let c = case_()?
         let course = Course.new(c.things)
         for x in bsgen.js.list(c.all, "seen") {
@@ -73,7 +73,7 @@ test "what the player sees, and how its tries are weighed" {
 }
 
 test "which way a movement comes nearer to a note" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let c = case_()?
         let f = bsgen.judge.field(c.things, c.njs)
         let .Some(g) = c.all.get_view("guide") else { return assert false }
@@ -95,7 +95,7 @@ test "which way a movement comes nearer to a note" {
 }
 
 test "the model plays a map as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let c = case_()?
         let model = bsgen.player_model.load("tests/golden/player_play.safetensors")?
         for (name, tries, until) in [("one", 1u64, 14.0f64), ("four", 4u64, 6.0f64)] {

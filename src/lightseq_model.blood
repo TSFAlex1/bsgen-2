@@ -120,7 +120,7 @@ pub fn LightSeq.build(move p: bsgen.nn.Params, about: std.json.Value) -> LightSe
     LightSeq { p, words, d, heads, tags, whole: bsgen.js.flag(c, "whole"), stem1, stem2, beat_in, sec, kind1, kind2, no_busy, no_fade, no_audio, phase, made, liked, enc, enc_norm, tok, slot, note_at, dec, norm, out }
 }
 
-pub fn load(path: str) -> LightSeq needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> LightSeq needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     p.prepare()
     LightSeq.build(p, about)?
@@ -138,15 +138,16 @@ pub struct Kind {
 }
 
 /// What the model makes of the song: a row for every beat. `notes` has a row of 24 steps for every beat, with 1 for red and 2 for blue.
-pub fn LightSeq.hear(m: LightSeq, frames: [f32], notes: [u8], sec: [f32], k: Kind, deaf: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn LightSeq.hear(m: LightSeq, frames: [f32], notes: [u8], sec: [f32], k: Kind, deaf: bool) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let t = sec.len()
     let x = g.input(t * PER_BEAT, N_IN, frames.to_vec())
     x = g.conv(m.p, x, m.stem1.w, m.stem1.b, 1, 1, 1)
     x = g.gelu(x)
     x = g.conv(m.p, x, m.stem2.w, m.stem2.b, 1, 1, 1)
     x = g.gelu(x)
-    let y = g.value(x).to_vec()
+    let y = g.value(x)
     let wide = y.len() / t
     let both: Vec<f32> = Vec.with_capacity<f32>(t * (wide + 2 * TPB))
     for b in 0..t {
@@ -165,7 +166,7 @@ pub fn LightSeq.hear(m: LightSeq, frames: [f32], notes: [u8], sec: [f32], k: Kin
     kind = g.lin(m.p, kind, m.kind1)
     kind = g.gelu(kind)
     kind = g.lin(m.p, kind, m.kind2)
-    let more = g.value(kind).to_vec()
+    let more = g.value(kind)
     if k.busy is .None { bsgen.nn.add(mut more, m.p.all[m.no_busy].data) }
     if k.fade is .None { bsgen.nn.add(mut more, m.p.all[m.no_fade].data) }
     if deaf { bsgen.nn.add(mut more, m.p.all[m.no_audio].data) }
@@ -177,7 +178,7 @@ pub fn LightSeq.hear(m: LightSeq, frames: [f32], notes: [u8], sec: [f32], k: Kin
     let look = bsgen.nn.Look { batch: 1, heads: m.heads, rope: true }
     for b in m.enc { h = g.block(m.p, b, h, .None, look) }
     h = g.norm(m.p, h, m.enc_norm.w, m.enc_norm.b)
-    g.value(h).to_vec()
+    g.value(h)
 }
 
 /// Where a row is in its show: the word before, and the kind, beat, step and note of the next one.
@@ -191,15 +192,21 @@ pub struct Place {
 }
 
 /// Writes several shows at once, a word at a time.
-pub struct Writer {
+pub linear struct Writer {
     s: bsgen.nn.Stepper
     /// What each row hears, by its place in `heard`.
     of: Vec<u64>
     heard: Vec<Vec<f32>>
 }
 
+/// Gives back what is on the card.
+pub fn Writer.close(move w: Writer) needs { bsgen.nn.Card } {
+    let Writer { s, .. } = move w
+    bsgen.nn.Stepper.close(move s)
+}
+
 /// `each` rows for every song in `heard`.
-pub fn LightSeq.write(m: LightSeq, move heard: Vec<Vec<f32>>, each: u64, keep: u64) -> Writer needs { std.tasks.Tasks } {
+pub fn LightSeq.write(m: LightSeq, move heard: Vec<Vec<f32>>, each: u64, keep: u64) -> Writer needs { std.tasks.Tasks, bsgen.nn.Card } {
     let s = bsgen.nn.Stepper.new(m.dec.len(), each * heard.len(), m.d, m.heads, keep, true)
     s.ring = true
     let of: Vec<u64> = []
@@ -211,7 +218,7 @@ pub fn LightSeq.write(m: LightSeq, move heard: Vec<Vec<f32>>, each: u64, keep: u
 }
 
 /// The scores of every word at these places, a row for each.
-pub fn LightSeq.next(m: LightSeq, mut w: Writer, at: [Place]) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn LightSeq.next(m: LightSeq, mut w: Writer, at: [Place]) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let d = m.d
     let x: Vec<f32> = Vec.with_capacity<f32>(at.len() * d)
     let tok = m.p.all[m.tok].data.view_of()
@@ -225,12 +232,5 @@ pub fn LightSeq.next(m: LightSeq, mut w: Writer, at: [Place]) -> Vec<f32> needs 
         let s = a.kind * TPB + a.tick
         for i in 0..d { x.push(tok[a.prev * d + i] + slot[s * d + i] + note[a.note * d + i] + heard[b * d + i]) }
     }
-    w.s.step(m.p, m.dec, mut x)
-    let normed = Vec.filled<f32>(x.len(), 0.0)
-    bsgen.nn.layer_norm(x, m.p.all[m.norm.w].data, m.p.all[m.norm.b].data, mut normed)
-    let n = m.words.start()
-    let out = Vec.filled<f32>(at.len() * n, 0.0)
-    bsgen.nn.times_matrix(at.len(), normed, m.p, m.out.w, mut out)
-    bsgen.nn.add_row(mut out, m.p.all[m.out.b].data)
-    out
+    w.s.say(m.p, m.dec, x, bsgen.nn.Head { norm: m.norm, w: m.out.w, b: .Some(m.out.b) }, true)
 }

@@ -27,7 +27,7 @@ fn kind_of(about: std.json.Value) -> Option<str> {
 }
 
 /// Opens it the way the app would, so that a broken or foreign file is refused now and not in the middle of a map.
-fn try_out(kind: str, path: str) -> bool needs { std.sys.Fs } {
+fn try_out(kind: str, path: str) -> bool needs { bsgen.nn.Card, std.sys.Fs } {
     try {
         match kind {
             "map" => { let _ = bsgen.map_model.load(path)? }
@@ -118,7 +118,7 @@ pub fn saved(kind: Option<str>) -> Vec<Card> needs { std.sys.Fs, std.sys.Env } {
 fn new_id() -> str needs { std.sys.Clock } { std.enc.hex_str(std.crypto.sha1(std.bytes.of_str("model ${std.sys.Clock.wall().ns}")))[..10].clone() }
 
 /// Writes a new saved model completely or not at all.
-fn put(move c: Card, about: str, tensors: [u8], trial: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+fn put(move c: Card, about: str, tensors: [u8], trial: bool) -> str needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     c.id = new_id()
     c.saved = bsgen.paths.now()
     let tmp = "${folder()}/.${c.id}"
@@ -138,7 +138,7 @@ fn check_of(kind: str) -> str needs { std.sys.Fs, std.sys.Env } { if bsgen.hub.c
 fn side(path: str) -> str { "${path[..path.len() - 12]}.json" }
 
 /// Keeps a copy of the model trained here, so that later training can't replace it.
-pub fn save(kind: str, name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+pub fn save(kind: str, name: str) -> str needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     let p = bsgen.hub.trained(kind)
     if kind_name(kind) is .None || !bsgen.hub.is_file(p) { fail no("There is no trained model to save yet.") }
     let about: str = std.sys.Fs.read_text(side(p)) catch { _ => fail no("The trained model can't be read.") }
@@ -146,7 +146,7 @@ pub fn save(kind: str, name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sy
 }
 
 /// Before new training starts: a model that proved itself, or that is in use by choice, is saved unless it already is.
-pub fn keep(kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+pub fn keep(kind: str) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     let p = bsgen.hub.trained(kind)
     if !bsgen.hub.is_file(p) || !(bsgen.hub.verdict(kind) == "better" || bsgen.hub.choice(kind) == "trained") { return }
     let now = bsgen.hub.stamp(p)?
@@ -156,7 +156,7 @@ pub fn keep(kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { 
 }
 
 /// Makes a finished model the one trained here.
-pub fn promote(kind: str, path: str, facts: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+pub fn promote(kind: str, path: str, facts: str) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     keep(kind)?
     let p = bsgen.hub.trained(kind)
     std.sys.Fs.make_dir_all("${bsgen.paths.runs()}/$kind")?
@@ -239,7 +239,7 @@ pub fn export_set(want: [(str, str)], name: str) -> (str, Vec<u8>) needs { std.s
 fn take(z: zip.Archive, name: str) -> Vec<u8> fails { bsgen.shelf.No } { z.bytes(name, TAKE) catch { _ => fail no("This model file is damaged.") } }
 
 /// Adds one model of an open .bsmodel zip.
-fn unpack(z: zip.Archive, at: str, stem: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+fn unpack(z: zip.Archive, at: str, stem: str) -> str needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     let .Some(c) = bsgen.js.parse_bytes(take(z, "${at}card.json")?) else { fail no("This model file is damaged.") }
     let .Some(about) = bsgen.js.parse_bytes(take(z, "${at}model.json")?) else { fail no("This model file is damaged.") }
     if bsgen.js.int_or(c, "format", 0) > FORMAT { fail no("This model was saved by a newer version of the app. Update first.") }
@@ -259,7 +259,7 @@ pub enum Brought {
 }
 
 /// Adds the model or the set of models in a .bsmodel file.
-pub fn bring_in(data: [u8], name: str) -> Brought needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+pub fn bring_in(data: [u8], name: str) -> Brought needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
     let z = zip.Archive.from_bytes_with(data, TAKE) catch { _ => fail no("This isn't a model this app knows. It opens .bsmodel files.") }
     if z.find("set.json") is .None {
         if z.find("card.json") is .None || z.find("model.json") is .None || z.find("model.safetensors") is .None { fail no("This isn't a model this app knows. It opens .bsmodel files.") }

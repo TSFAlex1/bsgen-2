@@ -168,7 +168,7 @@ pub fn window_of(move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, a: bsge
 }
 
 /// The surprise at one window's tokens, how often a rule would be broken, and with `by` what follows from both for the model.
-pub fn learn_window(m: bsgen.map_model.MapModel, mut g: bsgen.nn.Graph, w: Window, rules: f64, by: Option<f64>) -> (f64, f64) needs { std.tasks.Tasks } {
+pub fn learn_window(m: bsgen.map_model.MapModel, mut g: bsgen.nn.Graph, w: Window, rules: f64, by: Option<f64>) -> (f64, f64) needs { std.tasks.Tasks, bsgen.nn.Card } {
     g.clear()
     let far = m.encode(mut g, w.audio)
     let y = m.decode(mut g, far, w.tokens.view_of()[..w.tokens.len() - 1].to_vec(), 1)

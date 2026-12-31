@@ -13,7 +13,7 @@ struct Stop { status: u16, why: str }
 fn stop(status: u16, why: str) -> Stop { Stop { status, why: why.clone() } }
 
 /// Answers one question from a page.
-pub fn answer(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+pub fn answer(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } {
     let (open, updated, updating) = m.with({ mut r => (r.open, !(r.updated is .None), r.updating) })
     // other websites open in the same browser must not be able to drive the app
     if !open && !["127.0.0.1", "localhost", "[::1]"].any({ h => h == bare(a.host) }) { return bsgen.wire.Reply.no(403, "Unknown host.") }
@@ -29,7 +29,7 @@ pub fn answer(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wi
 /// A host without its port.
 pub fn bare(host: str) -> str { bsgen.words.swap(":\\d+$", host, "") }
 
-fn api(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+fn api(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } {
     let p: Vec<str> = a.parts.view_of()[1..].to_vec()
     if p.len() == 0 { return bsgen.wire.Reply.no(404, "Not Found") }
     try {
@@ -230,10 +230,12 @@ fn make(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> str needs { st
     std.sys.Fs.make_dir_all(folder)?
     std.sys.Fs.write("$folder/$new.json", std.bytes.of_str(whole))?
     if request.get_view("settings") is .Some(s) && bsgen.js.text(s, "title") is .Some(t) && t.len() > 0 { title = t }
+    let card = bsgen.torch.known() && order.device != "cpu"
+    if order.device == "cuda" && !card { fail stop(400, "No graphics card that PyTorch can use was found. Set “Run on” to Auto or Processor, or see the System page.") }
     let now = bsgen.paths.now()
     let job = bsgen.room.Job {
         id: new, file: "$folder/$new.json", title, request: request.encode(), names: order.names.clone(), stars: order.stars.clone(), levels: order.names.len(), made: now
-        pace: bsgen.pace.Map.new(order.names.len(), order.star_tries ?? 1, bsgen.generate.drafts_of(order), order.replay)
+        pace: bsgen.pace.Map.new(order.names.len(), bsgen.generate.tries_of(order, card), bsgen.generate.drafts_of(order, card), order.replay, card)
     }
     let view = job.json(.Some(0), now)
     let training = m.with({ mut r => {
@@ -241,7 +243,7 @@ fn make(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> str needs { st
         if !busy { r.add_job(job.clone()) }
         busy
     } })
-    if training { fail stop(409, "Training is using the processor. Stop it or wait for it to finish.") }
+    if training { fail stop(409, "Training is using the computer. Stop it or wait for it to finish.") }
     view
 }
 
@@ -625,7 +627,7 @@ fn model_list(more: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Env } {
 
 fn choices() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/models.json" }
 
-fn models(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+fn models(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
     let (mapping, training) = m.with({ mut r => (r.mapping(), bsgen.training.running(r)) })
     if is(a, p, "GET", "models") { return .Some(bsgen.wire.Reply.json(model_list([]))) }
     if is(a, p, "POST", "models") {
@@ -717,13 +719,21 @@ fn free() -> Option<f64> needs { std.sys.Process, std.sys.Env } {
 /// Whether a program is on this computer.
 pub fn has_program(name: str) -> bool needs { std.sys.Fs, std.sys.Env } { !(std.sys.which(name, .BinaryOnly) is .None) }
 
-fn device() -> bsgen.js.Obj needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+fn device() -> bsgen.js.Obj needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card } {
     let o = bsgen.js.Obj.new()
     o.count("cpu", std.tasks.Tasks.width())
     o.flag("ffmpeg", has_program("ffmpeg"))
     o.flag("curl", has_program("curl"))
     o.flag("youtube", has_program("yt-dlp"))
     o.maybe_num("disk_free", free())
+    o.flag("cuda", bsgen.torch.known())
+    if bsgen.torch.card() is .Some(c) {
+        o.text("name", c.name)
+        o.count("free", c.free)
+        o.count("total", c.total)
+        o.text("driver", c.driver)
+    }
+    if bsgen.torch.version() is .Some(v) { o.text("torch", v) }
     o
 }
 
@@ -744,7 +754,7 @@ fn mappers() -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web } {
     bsgen.js.array([x.encode() for x in bsgen.js.list(v, "mappers") if (x.as_str() ?? "").len() > 0 && (x.as_str() ?? "") != "various mappers"])
 }
 
-fn rest(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+fn rest(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
     if is(a, p, "GET", "meta") {
         let file = bsgen.settings.file()
         let o = bsgen.js.Obj.new()
@@ -753,7 +763,7 @@ fn rest(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Opti
         o.raw("njs", bsgen.js.numbers([bsgen.export.typical_njs(i.to_f64() / 2.0) for i in 0..33u64]))
         o.raw("device", device().done())
         let pace = bsgen.js.Obj.new()
-        for (k, played) in [("map", false), ("map_played", true)] { if bsgen.pace.usual_map(played) is .Some(x) { pace.raw(k, bsgen.js.numbers(x)) } else { pace.null(k) } }
+        for (k, played, card) in [("map", false, true), ("map_played", true, true), ("map_cpu", false, false), ("map_played_cpu", true, false)] { if bsgen.pace.usual_map(played, card) is .Some(x) { pace.raw(k, bsgen.js.numbers(x)) } else { pace.null(k) } }
         o.raw("pace", pace.done())
         return .Some(bsgen.wire.Reply.json(o.done()))
     }
@@ -840,12 +850,12 @@ fn update(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> str needs { 
     }
 }
 
-fn options_json() -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+fn options_json() -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.nn.Card } {
     let now = bsgen.options.get()
     "{\"options\":${now.json()},\"defaults\":${bsgen.options.Options {}.json()},\"cpu\":${std.tasks.Tasks.width()},\"here\":${now.game_folder.len() > 0 && bsgen.wire.folder_there(now.game_folder)}}"
 }
 
-fn app_options(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+fn app_options(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
     if is(a, p, "GET", "options") { return .Some(bsgen.wire.Reply.json(options_json())) }
     if is(a, p, "GET", "options/game") { return .Some(bsgen.wire.Reply.json(bsgen.js.strings(bsgen.options.find_game()))) }
     if a.method != "POST" { return .None }

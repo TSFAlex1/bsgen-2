@@ -46,7 +46,7 @@ priv fn off(name: str, a: [bsgen.Light], b: [bsgen.Light]) -> u64 {
 }
 
 test "the light model hears and writes as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let c = case_()?
         let m = bsgen.lightseq.load("tests/golden/lightseq.safetensors")?
         let (frames, sec) = bsgen.lightseq.song_rows(c.song, c.n_beats)
@@ -82,7 +82,7 @@ test "the light model hears and writes as in the original" {
 }
 
 test "shows are judged as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let c = case_()?
         let m = bsgen.lightseq.load("tests/golden/lightseq.safetensors")?
         let steps = bsgen.lightseq.note_steps(c.notes, c.song.offset, c.n_beats)
@@ -126,7 +126,7 @@ test "shows are judged as in the original" {
 }
 
 test "whole light shows are as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let c = case_()?
         let end = c.n_beats.to_f64()
         let m = bsgen.lightseq.load("tests/golden/lightseq.safetensors")?

@@ -118,21 +118,21 @@ pub fn RhythmModel.build(move p: bsgen.nn.Params, move about: std.json.Value) ->
 }
 
 /// Two layers with a bend between them.
-priv fn two(p: bsgen.nn.Params, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, a: bsgen.nn.Lin, b: bsgen.nn.Lin) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+priv fn two(p: bsgen.nn.Params, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, a: bsgen.nn.Lin, b: bsgen.nn.Lin) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let h = g.lin(p, x, a)
     let act = g.gelu(h)
     g.lin(p, act, b)
 }
 
 /// The known numbers through a small net, a learned row where there is none.
-priv fn known(m: RhythmModel, mut g: bsgen.nn.Graph, x: Vec<f32>, by: f32, a: bsgen.nn.Lin, b: bsgen.nn.Lin, none: u64) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+priv fn known(m: RhythmModel, mut g: bsgen.nn.Graph, x: Vec<f32>, by: f32, a: bsgen.nn.Lin, b: bsgen.nn.Lin, none: u64) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let i = g.input(x.len(), 1, [if v != v { 0.0 } else { v * by } for v in x])
     let y = two(m.p, mut g, i, a, b)
     let other = g.embed(m.p, none, [0 for _ in x])
     g.pick(y, other, [v != v for v in x])
 }
 
-priv fn listen(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish, from: u64, n: u64, one: bsgen.nn.Lin, second: bsgen.nn.Lin, to: bsgen.nn.Lin) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+priv fn listen(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish, from: u64, n: u64, one: bsgen.nn.Lin, second: bsgen.nn.Lin, to: bsgen.nn.Lin) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let wide = N_IN + m.detail
     let rows = w.frames.len() / wide
     let data = Vec.with_capacity<f32>(rows * n)
@@ -147,7 +147,7 @@ priv fn listen(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish, from: u64, n: u64
     g.lin(m.p, beats, to)
 }
 
-pub fn RhythmModel.encode(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn RhythmModel.encode(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = w.batch
     let y = listen(m, mut g, w, 0, N_IN, m.stem1, m.stem2, m.beat_in)
     if m.detail1 is .Some(one) && m.detail2 is .Some(second) && m.detail_in is .Some(to) {
@@ -185,7 +185,7 @@ pub fn RhythmModel.encode(m: RhythmModel, mut g: bsgen.nn.Graph, w: Wish) -> bsg
 }
 
 /// Scores of the pattern of every beat, given the patterns before (`prev`, starting with the start sign).
-pub fn RhythmModel.decode(m: RhythmModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, prev: Vec<u32>, batch: u64, pad: Option<Vec<bool>>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn RhythmModel.decode(m: RhythmModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, prev: Vec<u32>, batch: u64, pad: Option<Vec<bool>>) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let x = g.embed_add(m.p, far, m.tok, prev.clone())
     let look = bsgen.nn.Look { batch, heads: m.heads, rope: true, causal: true, hidden: pad.clone(), far_hidden: pad.clone() }
     for b in m.dec { x = g.block(m.p, b, x, .Some(far), look) }
@@ -194,14 +194,20 @@ pub fn RhythmModel.decode(m: RhythmModel, mut g: bsgen.nn.Graph, far: bsgen.nn.I
 }
 
 /// Writes rhythms beat by beat. Rows `from` to `to` follow the memory `far`, which has a row per beat.
-pub struct Writer {
+pub linear struct Writer {
     s: bsgen.nn.Stepper
     /// Per row, the memory it follows and that memory's numbers.
     of: Vec<u64>
     far: Vec<Vec<f32>>
 }
 
-pub fn RhythmModel.start(m: RhythmModel, move memories: Vec<Vec<f32>>, each: u64) -> Writer needs { std.tasks.Tasks } {
+/// Gives back what is on the card.
+pub fn Writer.close(move w: Writer) needs { bsgen.nn.Card } {
+    let Writer { s, .. } = move w
+    bsgen.nn.Stepper.close(move s)
+}
+
+pub fn RhythmModel.start(m: RhythmModel, move memories: Vec<Vec<f32>>, each: u64) -> Writer needs { std.tasks.Tasks, bsgen.nn.Card } {
     let rows = memories.len() * each
     let s = bsgen.nn.Stepper.new(m.dec.len(), rows, m.d, m.heads, memories[0].len() / m.d, true)
     for i in 0..memories.len() { s.look_at(m.p, m.dec, memories[i], i * each, (i + 1) * each) }
@@ -209,7 +215,7 @@ pub fn RhythmModel.start(m: RhythmModel, move memories: Vec<Vec<f32>>, each: u64
 }
 
 /// The scores of the next beat's pattern for every row, after `prev`.
-pub fn RhythmModel.next(m: RhythmModel, mut w: Writer, prev: Vec<u32>) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn RhythmModel.next(m: RhythmModel, mut w: Writer, prev: Vec<u32>) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let d = m.d
     let n = prev.len()
     let t = w.s.len
@@ -221,16 +227,10 @@ pub fn RhythmModel.next(m: RhythmModel, mut w: Writer, prev: Vec<u32>) -> Vec<f3
         bsgen.nn.append(mut x, far[t * d..(t + 1) * d])
         bsgen.nn.add(mut x[r * d..(r + 1) * d], table.data.view_of()[k * d..(k + 1) * d])
     }
-    w.s.step(m.p, m.dec, mut x)
-    let y = Vec.filled<f32>(n * d, 0.0)
-    bsgen.nn.layer_norm(x, m.p.all[m.norm.w].data, m.p.all[m.norm.b].data, mut y)
-    let out = Vec.filled<f32>(n * (m.vocab - 1), 0.0)
-    bsgen.nn.times_matrix(n, y, m.p, m.out.w, mut out)
-    bsgen.nn.add_row(mut out, m.p.all[m.out.b].data)
-    out
+    w.s.say(m.p, m.dec, x, bsgen.nn.Head { norm: m.norm, w: m.out.w, b: .Some(m.out.b) }, true)
 }
 
-pub fn load(path: str) -> RhythmModel needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> RhythmModel needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     p.prepare()
     RhythmModel.build(p, about)?

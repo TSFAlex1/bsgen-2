@@ -43,7 +43,7 @@ pub fn norms_of(got: [(f64, bsgen.analysis.Measured)]) -> str {
 }
 
 /// Measures up to `limit` difficulties for the app's "against human maps" view.
-pub fn norms(data: str, limit: u64) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError } {
+pub fn norms(data: str, limit: u64) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { std.sys.IoError } {
     let rows = bsgen.maps.split(data, "train")
     let rng = std.rand.seeded(0)
     let some: Vec<bsgen.maps.Diff> = [rows[i].clone() for i in bsgen.train.first_of(bsgen.train.mixed_up(rows.len(), mut rng), limit)]
@@ -70,7 +70,7 @@ fn moves_of(data: str, d: bsgen.maps.Diff) -> (Vec<u64>, Vec<u64>) needs { std.s
 
 /// Counts which hand moves people map, so that the playtest can tell an odd one. A move is where and how a hand cuts next, given where and how it
 /// cut last and how long ago. Left hands are mirrored onto the right.
-pub fn moves(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError, bsgen.npz.BadArray } {
+pub fn moves(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { std.sys.IoError, bsgen.npz.BadArray } {
     let rows = bsgen.maps.split(data, "train")
     if rows.len() == 0 {
         bsgen.Watch.say("There are no maps to measure yet.")
@@ -91,7 +91,7 @@ pub fn moves(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fai
 }
 
 /// Which mappers BeatSaver has verified and which maps its curators picked. The list of all maps doesn't say, so both are looked up here.
-pub fn vouched(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, bsgen.parquet.BadTable, std.sys.IoError, bsgen.npz.BadArray } {
+pub fn vouched(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, bsgen.parquet.BadTable, std.sys.IoError, bsgen.npz.BadArray } {
     let ids = bsgen.num.unique([m.uploader for m in bsgen.catalog.table(bsgen.catalog.snapshot(data)?)?])
     let people: Vec<f64> = []
     let i: u64 = 0

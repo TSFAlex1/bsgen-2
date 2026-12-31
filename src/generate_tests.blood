@@ -66,7 +66,7 @@ test "the plan of the patterns" {
 
 test "a whole map is made" {
     let env = std.sys.EnvMap.from([("BSGEN_MODELS", "tests/golden/base"), ("BSGEN2_ROOT", "."), ("BSGEN2_HOME", "/tmp/bsgen2_test_home"), ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("TMPDIR", "/tmp")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, Loud, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, Loud, std.tasks.PoolTasks, bsgen.nn.Here } {
         let out = bsgen.generate.scratch()?
         defer { std.sys.Fs.remove_tree(out) ?? () }
         let crew = bsgen.Crew.new()

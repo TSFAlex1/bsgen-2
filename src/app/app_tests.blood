@@ -33,7 +33,7 @@ fn read(r: bsgen.wire.Reply) -> Got needs { std.sys.Fs } {
     Got { status: r.status, text: std.text.from_utf8_lossy(bytes.view_of()), reply: r.clone() }
 }
 
-fn send(m: std.sync.Mutex<bsgen.room.Room>, method: str, target: str, body: str, change: |mut bsgen.wire.Ask| -> ()) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+fn send(m: std.sync.Mutex<bsgen.room.Room>, method: str, target: str, body: str, change: |mut bsgen.wire.Ask| -> ()) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } {
     let a = bsgen.wire.Ask.new(method, target)
     a.host = "127.0.0.1:7860"
     a.kind = "application/json"
@@ -42,12 +42,12 @@ fn send(m: std.sync.Mutex<bsgen.room.Room>, method: str, target: str, body: str,
     read(bsgen.routes.answer(m, a))
 }
 
-fn get(m: std.sync.Mutex<bsgen.room.Room>, target: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } { send(m, "GET", target, "", { mut a => { a.here = true } }) }
+fn get(m: std.sync.Mutex<bsgen.room.Room>, target: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } { send(m, "GET", target, "", { mut a => { a.here = true } }) }
 
-fn post(m: std.sync.Mutex<bsgen.room.Room>, target: str, body: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } { send(m, "POST", target, body, { mut a => { a.here = true } }) }
+fn post(m: std.sync.Mutex<bsgen.room.Room>, target: str, body: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } { send(m, "POST", target, body, { mut a => { a.here = true } }) }
 
 /// Sends a file the way a form does.
-fn upload(m: std.sync.Mutex<bsgen.room.Room>, target: str, field: str, name: str, data: [u8]) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+fn upload(m: std.sync.Mutex<bsgen.room.Room>, target: str, field: str, name: str, data: [u8]) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web } {
     let body = std.bytes.of_str("--XYZ\r\nContent-Disposition: form-data; name=\"$field\"${if name.len() > 0 { "; filename=\"$name\"" } else { "" }}\r\nContent-Type: application/octet-stream\r\n\r\n")
     body.append_copy(data.to_vec())
     body.append_copy(std.bytes.of_str("\r\n--XYZ--\r\n"))
@@ -81,7 +81,7 @@ fn names(folder: str) -> str needs { std.sys.Fs } {
 }
 
 test "pages, settings and models are served" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("pages")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -110,7 +110,7 @@ test "pages, settings and models are served" {
 }
 
 test "other sites and other computers can't drive the app" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("others")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -136,7 +136,7 @@ test "other sites and other computers can't drive the app" {
 }
 
 test "bad files are explained" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("bad")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -155,7 +155,7 @@ test "bad files are explained" {
 }
 
 test "the settings of the app are kept, checked and reset" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("options")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -176,10 +176,10 @@ test "the settings of the app are kept, checked and reset" {
     }
 }
 
-fn set(json: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bsgen.shelf.No, std.sys.IoError } { bsgen.options.put(bsgen.js.parse(json) ?? std.json.Value.from_i64(0))? }
+fn set(json: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.shelf.No, std.sys.IoError } { bsgen.options.put(bsgen.js.parse(json) ?? std.json.Value.from_i64(0))? }
 
 test "maps go into the game without writing over anything" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("game")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -227,7 +227,7 @@ test "maps go into the game without writing over anything" {
 }
 
 test "old songs are cleared and nothing else" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("songs")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -259,7 +259,7 @@ fn git(folder: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoErr
 }
 
 test "an update moves forward and never throws anything away" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("update")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         let (there, here) = ("$home/there", "$home/here")
@@ -340,7 +340,7 @@ fn asked(home: str) -> u64 needs { std.sys.Fs } {
 }
 
 test "a map comes from BeatSaver by its key" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("key")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } { provide { Shop } {
@@ -364,7 +364,7 @@ test "a map comes from BeatSaver by its key" {
 }
 
 test "maps are added and deleted with what belongs to them" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("shelf")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -395,7 +395,7 @@ test "maps are added and deleted with what belongs to them" {
 }
 
 test "the YouTube login stays on the disk" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("login")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } {
@@ -423,7 +423,7 @@ fn watch(m: std.sync.Mutex<bsgen.room.Room>, target: str, host: str) -> Got need
 }
 
 test "the preview gets its maps from this computer" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let home = place("relay")
         defer { std.sys.Fs.remove_tree(home) ?? () }
         provide { std.sys.Env.Fixed(env(home)?) } { provide { Shop } {

@@ -29,7 +29,7 @@ fn levels(s: str) -> str {
     } for x in s.split(",")])
 }
 
-pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant } {
+pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant } {
     let f = bsgen.flags.read(args, ["levels", "out", "set", "title", "artist", "seed", "cover", "credit", "cookies", "cookies-from-browser"], []) catch { bsgen.flags.Unclear { why } => fail Cant { why } }
     if f.words.len() != 1 { fail Cant { why: "Give one song: a file, or a YouTube link." } }
     let song = f.words[0].clone()

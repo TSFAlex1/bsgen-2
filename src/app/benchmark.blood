@@ -19,14 +19,14 @@ fn change(x: [f64]) -> str { bsgen.check.spread(x, 95.0).json() }
 
 fn less(a: [f64], b: [f64]) -> Vec<f64> { [a[i] - b[i] for i in 0..a.len()] }
 
-fn critic(path: str) -> bsgen.critic_model.Critic needs { std.sys.Fs } fails { Cant } { bsgen.critic_model.load(path) catch { _ => fail Cant { why: "The critic at $path can't be read." } } }
+fn critic(path: str) -> bsgen.critic_model.Critic needs { bsgen.nn.Card, std.sys.Fs } fails { Cant } { bsgen.critic_model.load(path) catch { _ => fail Cant { why: "The critic at $path can't be read." } } }
 
-fn rhythms(path: str) -> bsgen.rhythm_model.RhythmModel needs { std.sys.Fs } fails { Cant } { bsgen.rhythm_model.load(path) catch { _ => fail Cant { why: "The rhythm model at $path can't be read." } } }
+fn rhythms(path: str) -> bsgen.rhythm_model.RhythmModel needs { bsgen.nn.Card, std.sys.Fs } fails { Cant } { bsgen.rhythm_model.load(path) catch { _ => fail Cant { why: "The rhythm model at $path can't be read." } } }
 
 fn base(kind: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { Cant } { bsgen.hub.fetch("$kind.safetensors") catch { _ => fail cant("The models of bsgen 1.5 couldn't be downloaded.") } }
 
 /// Two critics that each saw only one half of the songs: one picks the best draft, the other says how good the pick is.
-fn critic_part(data: str, f: bsgen.flags.Flags) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { Cant } {
+fn critic_part(data: str, f: bsgen.flags.Flags) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { Cant } {
     let .Some(a) = f.get("a") else { fail cant("--a and --b take the two critics.") }
     let .Some(b) = f.get("b") else { fail cant("--a and --b take the two critics.") }
     let two = [critic(a)?, critic(b)?]
@@ -103,7 +103,7 @@ fn far_from(a: [f64; 11], b: [f64; 11], sd: [f64; 11]) -> f64 {
 
 fn newer(f: bsgen.flags.Flags) -> str fails { Cant } { f.get("new") ?? fail cant("--new takes the rhythm model to compare.") }
 
-fn rhythm_part(data: str, f: bsgen.flags.Flags) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant } {
+fn rhythm_part(data: str, f: bsgen.flags.Flags) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant } {
     let two = [rhythms(base("rhythm")?)?, rhythms(newer(f)?)?]
     let rows = bsgen.maps.split(data, "test")
     let names: Vec<str> = []
@@ -145,7 +145,7 @@ fn some(rows: [bsgen.maps.Diff], fits: bsgen.maps.Diff -> bool, seed: u64, skip:
 }
 
 /// Both rhythm models write whole songs by themselves, the way the app uses them. Unlike `rhythm`, nobody hands them the human's last beats.
-fn write_part(data: str, f: bsgen.flags.Flags, songs: u64, skip: u64) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant, bsgen.flags.Unclear } {
+fn write_part(data: str, f: bsgen.flags.Flags, songs: u64, skip: u64) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant, bsgen.flags.Unclear } {
     let paths = [base("rhythm")?, newer(f)?]
     let two: Vec<bsgen.rhythm.Rhythms> = []
     for p in paths { two.push(bsgen.rhythm.load(p) catch { _ => fail Cant { why: "The rhythm model at $p can't be read." } }) }
@@ -190,7 +190,7 @@ fn human_clip(l: bsgen.beatmap.Level, info: bsgen.beatmap.Info, name: str, start
 }
 
 /// One song, one difficulty, by one of the two set-ups, from the same audio, stars, tempo search and seed.
-fn make_one(audio: str, stars: f64, old: bool, folder: str, seed: u64) -> Vec<(str, f64)> needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant } {
+fn make_one(audio: str, stars: f64, old: bool, folder: str, seed: u64) -> Vec<(str, f64)> needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant } {
     let o = bsgen.Order { source: .Audio(audio.clone()), stars: [.Some(stars)], names: ["ExpertPlus"], out: folder.clone(), lookup: false, seed: .Some(seed), star_tries: .Some(1), candidates: .Some(if old { 1 } else { 4 }) }
     if old { o.playtest = 0.0 }
     let crew = bsgen.Crew.new()
@@ -251,7 +251,7 @@ fn compare(rows: [Told]) -> str {
 fn both(old: [f64], new: [f64]) -> str { "{\"old\":${bsgen.js.number(bsgen.num.round_to(bsgen.num.mean(old), 3))},\"new\":${bsgen.js.number(bsgen.num.round_to(bsgen.num.mean(new), 3))},\"change\":${change(less(new, old))}}" }
 
 /// Needs the songs themselves, so it downloads the chosen test maps again and deletes them afterwards.
-fn maps_part(data: str, f: bsgen.flags.Flags, songs: u64, skip: u64, tmp: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant, bsgen.flags.Unclear } {
+fn maps_part(data: str, f: bsgen.flags.Flags, songs: u64, skip: u64, tmp: str) -> str needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant, bsgen.flags.Unclear } {
     let seconds = f.num("seconds", 60.0)?
     let rows = some(bsgen.maps.split(data, f.get("split") ?? "test"), { d => d.stars >= 4.0 && d.stars <= 11.0 && d.seconds > 80.0 }, 3, skip, songs)
     if rows.len() == 0 { fail cant("There are no songs kept aside yet. Get the maps first: train data") }
@@ -300,7 +300,7 @@ fn maps_part(data: str, f: bsgen.flags.Flags, songs: u64, skip: u64, tmp: str) -
     compare(out)
 }
 
-pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant } {
+pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Cant } {
     let f = bsgen.flags.read(args, ["data", "out", "a", "b", "main", "new", "songs", "skip", "seconds", "tries", "split", "new-map", "new-rhythm", "new-critic"], []) catch { bsgen.flags.Unclear { why } => fail Cant { why } }
     let part = if f.words.len() == 1 { f.words[0].clone() } else { "" }
     if !PARTS.any({ p => p == part }) { fail cant("Which part? One of: critic, rhythm, write, maps") }

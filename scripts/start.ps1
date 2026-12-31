@@ -23,7 +23,7 @@ function Stop-Here($text) {
 function Update-Path {
     $all = @($env:Path -split ';')
     foreach ($who in 'Machine', 'User') { $all += @([Environment]::GetEnvironmentVariable('Path', $who) -split ';') }
-    $all += "$BloodHome\bin", "$env:LOCALAPPDATA\Microsoft\WinGet\Links", "$env:ProgramFiles\LLVM\bin", "$env:ProgramFiles\Git\cmd"
+    $all += "$BloodHome\bin", "$env:LOCALAPPDATA\Microsoft\WinGet\Links", "$env:ProgramFiles\LLVM\bin", "$env:ProgramFiles\Git\cmd", "$env:ProgramFiles\NVIDIA Corporation\NVSMI"
     $env:Path = (@($all | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) } | Select-Object -Unique) -join ';')
 }
 
@@ -188,6 +188,135 @@ function Install-YtDlp {
     Update-Path
 }
 
+# The first NVIDIA card, as the tool that comes with its driver tells. $null if there is none.
+function Get-Card {
+    if (-not (Test-Program 'nvidia-smi.exe')) { return $null }
+    # not cut short in a pipe, which would change how it seems to have ended
+    try { $lines = @(& nvidia-smi.exe '--query-gpu=name,compute_cap,driver_version' '--format=csv,noheader') } catch { return $null }
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -eq 0) { return $null }
+    $p = @("$($lines[0])" -split ',' | ForEach-Object { $_.Trim() })
+    if ($p.Count -ne 3 -or -not ($p[1] -as [version])) { return $null }
+    return @{ Name = $p[0]; Kind = [version]$p[1]; Driver = $p[2] }
+}
+
+# Whether the app can do its work on the card with the PyTorch in this folder. The app says why, if not.
+function Test-Torch($folder) {
+    if (-not (Test-Path -LiteralPath "$folder\torch_cuda.dll")) { return $false }
+    $env:BSGEN_TORCH = $folder
+    # what goes wrong comes as errors, which would end this script, and with a long list of places in PyTorch
+    $ErrorActionPreference = 'Continue'
+    $said = @(& $App device 2>&1 | ForEach-Object { "$_" })
+    $ok = $LASTEXITCODE -eq 0
+    foreach ($line in $said) {
+        if ($line -match 'Exception in aoti_torch: (.+)') { Say "PyTorch: $($Matches[1])" }
+        elseif ($line.Trim() -and $line -notmatch 'unknown symbol|unknown file|RemoteException$|^Exception raised from|^frame #') { Say $line }
+    }
+    return $ok
+}
+
+# Gets PyTorch's libraries from pytorch.org. A download that was interrupted goes on where it stopped.
+function Get-Torch($build) {
+    $folder = Join-Path $Root 'torch'
+    $file = "$folder\$($build.Tag).whl"
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    if (-not (Test-Program 'curl.exe')) { Say "curl is missing, so PyTorch can't be downloaded."; return $false }
+    $have = 0
+    if (Test-Path -LiteralPath $file) { $have = (Get-Item -LiteralPath $file).Length }
+    # the file, and what is in it
+    $free = $null
+    try { $free = ([IO.DriveInfo]$Root.Substring(0, 1)).AvailableFreeSpace } catch { $free = $null }
+    if ($null -ne $free -and $free + $have -lt 8GB) { Say "PyTorch needs 8 GB of free disk space while it's being set up, and there are $([math]::Floor($free / 1GB)) GB. Make some room and start again."; return $false }
+    Say ''
+    Say "Downloading PyTorch, which runs the models on the graphics card ($([math]::Round($build.Size / 1GB, 1)) GB, only once)."
+    Say 'If you close this window, it goes on from there the next time.'
+    if ($have -lt $build.Size) {
+        & curl.exe --location --fail --retry 5 --retry-delay 3 --continue-at - --progress-bar --output $file $build.Url | Out-Host
+        if ($LASTEXITCODE -ne 0) { Say "The download stopped. Check the internet connection and start again; it goes on where it stopped."; return $false }
+    }
+    Say 'Checking the download...'
+    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $build.Sha) {
+        Remove-Item -LiteralPath $file
+        Say 'The download was damaged. Start again to get it once more.'
+        return $false
+    }
+    Say 'Unpacking it...'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if (Test-Path -LiteralPath "$folder\new") { Remove-Item -LiteralPath "$folder\new" -Recurse -Force }
+    New-Item -ItemType Directory -Force "$folder\new" | Out-Null
+    $zip = [IO.Compression.ZipFile]::OpenRead($file)
+    try {
+        foreach ($e in $zip.Entries) {
+            # torch_python.dll is only for Python
+            if ($e.FullName -match '^torch/lib/[^/\\]+\.dll$' -and $e.Name -ne 'torch_python.dll') { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, "$folder\new\$($e.Name)", $true) }
+            if ($e.FullName -eq 'torch/version.py') { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, "$folder\version.py", $true) }
+        }
+    } finally { $zip.Dispose() }
+    if (Test-Path -LiteralPath "$folder\lib") { Remove-Item -LiteralPath "$folder\lib" -Recurse -Force }
+    Move-Item -LiteralPath "$folder\new" -Destination "$folder\lib"
+    Remove-Item -LiteralPath $file
+    return $true
+}
+
+# PyTorch is written in C++ and needs Microsoft's libraries for that, which most computers have.
+function Install-Runtime {
+    $sys = [Environment]::SystemDirectory
+    if (-not (@('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') | Where-Object { -not (Test-Path -LiteralPath "$sys\$_") })) { return }
+    if (-not (Test-Program 'winget.exe')) { Say "PyTorch needs Microsoft's C++ libraries: https://aka.ms/vs/17/release/vc_redist.x64.exe"; return }
+    & winget.exe install --exact --id Microsoft.VCRedist.2015+.x64 --source winget --accept-package-agreements --accept-source-agreements | Out-Host
+}
+
+# With an NVIDIA card, the models run on it. What works is remembered in torch\ready.txt until the driver or the card changes.
+function Install-Torch {
+    if ($env:BSGEN_TORCH) { return }
+    $card = Get-Card
+    if (-not $card) {
+        Say 'No NVIDIA graphics card was found, so the models run on the processor. Maps take many times longer that way.'
+        return
+    }
+    $ready = Join-Path $Root 'torch\ready.txt'
+    $now = "$($card.Name), driver $($card.Driver)"
+    $last = @()
+    if (Test-Path -LiteralPath $ready) { $last = @(Get-Content -LiteralPath $ready -Encoding UTF8) }
+    if ($last.Count -eq 2 -and $last[0] -eq $now) {
+        if ($last[1] -eq 'none') {
+            Say "PyTorch couldn't use the graphics card, so the models run on the processor. Update the NVIDIA driver, or delete the folder torch, and start again to try once more."
+            $env:BSGEN_TORCH = 'none'
+            return
+        }
+        $at = Join-Path $Root $last[1]
+        if (Test-Path -LiteralPath "$at\torch_cuda.dll") { $env:BSGEN_TORCH = $at; return }
+    }
+    Say ''
+    Say "Setting up the graphics card: $now"
+    Install-Runtime
+    # The last ones of PyTorch for CUDA 12, whose files hold everything. Cards before the GTX 16 and RTX series need the second one.
+    $new = @{ Tag = 'cu128'; Size = 2753189216; Sha = '7c78215c3af4f62e63f2b2e360f1722fc719b0853c7ac22666483d9810613a4c'; Url = 'https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-win_amd64.whl' }
+    $older = @{ Tag = 'cu126'; Size = 2602768778; Sha = '97e3bc87ea74367518b740d912a7f5259c25a3c8115bf5916abee1d53ff115a4'; Url = 'https://download-r2.pytorch.org/whl/cu126/torch-2.14.1%2Bcu126-cp312-cp312-win_amd64.whl' }
+    $works = $null
+    # one that is here already, perhaps from the Python version of the app
+    foreach ($p in 'torch\lib', '.venv\Lib\site-packages\torch\lib') { if (-not $works -and (Test-Torch (Join-Path $Root $p))) { $works = $p } }
+    if (-not $works -and [int]($card.Driver -split '\.')[0] -lt 528) {
+        Say "The NVIDIA driver is too old for PyTorch. Get a new one from https://www.nvidia.com/drivers and start again."
+    } elseif (-not $works) {
+        if ($card.Kind -lt [version]'7.5') { $build = $older } else { $build = $new }
+        # the right one may be here and not work
+        $here = ''
+        if (Test-Path -LiteralPath 'torch\version.py') { $here = "$(Get-Content -LiteralPath 'torch\version.py')" }
+        if (-not (Test-Path -LiteralPath 'torch\lib\torch_cuda.dll') -or -not $here.Contains($build.Tag)) {
+            # nothing is remembered, so that the next start tries it again
+            if (-not (Get-Torch $build)) { $env:BSGEN_TORCH = 'none'; Say 'Until then, the models run on the processor.'; return }
+            if (Test-Torch (Join-Path $Root 'torch\lib')) { $works = 'torch\lib' }
+        }
+    }
+    if ($works) { $env:BSGEN_TORCH = Join-Path $Root $works } else {
+        $env:BSGEN_TORCH = 'none'
+        $works = 'none'
+        Say "PyTorch couldn't use the graphics card; what it said is above. Updating the NVIDIA driver usually fixes this. Going on with the processor, which is many times slower."
+    }
+    New-Item -ItemType Directory -Force (Join-Path $Root 'torch') | Out-Null
+    Set-Content -LiteralPath $ready -Value $now, $works -Encoding UTF8
+}
+
 Update-Path
 $old = Test-Old
 if ($old) { Build-App }
@@ -196,6 +325,7 @@ if (-not $env:BSGEN2_RESTARTED) {
     # It isn't needed for anything else, so this is only asked after the app was built
     if ($old) { Install-YtDlp }
 }
+Install-Torch
 $env:BSGEN2_STARTER = '1'
 & $App @Given
 $code = $LASTEXITCODE

@@ -45,7 +45,7 @@ priv fn row(s: bsgen.timing.Section) -> Vec<f64> {
 }
 
 test "tempos are found as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let all = golden()?
         let io = bsgen.golden.open("tools")?
         let trees = bsgen.forest.from(bsgen.npz.load("tests/golden/octave.npz")?, "")?
@@ -84,7 +84,7 @@ test "tempos are found as in the original" {
 }
 
 test "songs are heard as in the original" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let io = bsgen.golden.open("tools")?
         let s = bsgen.audio.decode("tests/golden/song44.wav")?
         assert s.rate == 44100
@@ -107,7 +107,7 @@ test "songs are heard as in the original" {
 }
 
 test "beats are heard as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let s = bsgen.song.made_up()?
         let data: Vec<f32> = []
         for x in s.mel.data {

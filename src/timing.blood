@@ -31,14 +31,14 @@ pub fn BeatNet.build(move p: bsgen.nn.Params) -> BeatNet fails { bsgen.nn.BadMod
     BeatNet { p, stem1, stem2, pos, body, norm, out }
 }
 
-pub fn load(path: str) -> BeatNet needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } {
+pub fn load(path: str) -> BeatNet needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } {
     let whole = bsgen.nn.split_attention(bsgen.nn.load_safetensors(path)?)
     whole.prepare()
     BeatNet.build(whole)?
 }
 
 /// How much every frame of the song sounds like a beat, from 0 to 1.
-pub fn BeatNet.listen(m: BeatNet, s: bsgen.song.Mel) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn BeatNet.listen(m: BeatNet, s: bsgen.song.Mel) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = s.frames()
     let hop = CHUNK / 2
     let starts: Vec<u64> = [0]
@@ -51,6 +51,7 @@ pub fn BeatNet.listen(m: BeatNet, s: bsgen.song.Mel) -> Vec<f32> needs { std.tas
     let look = bsgen.nn.Look { batch: 1, heads: 4 }
     for a in starts {
         let g = bsgen.nn.Graph.new(false)
+        defer bsgen.nn.Graph.close(move g)
         let heard: Vec<f32> = [if i < s.data.len() { s.data[i] / 40.0 + 1.0 } else { -1.0 } for i in a * MELS..(a + CHUNK) * MELS]
         let x = g.input(CHUNK, MELS, heard)
         x = g.conv(m.p, x, m.stem1.w, m.stem1.b, 1, 1, 2)
@@ -413,7 +414,7 @@ struct Windows {
     fits: Vec<Vec<f64>>
 }
 
-priv fn windows(act: [f32], fps: f64) -> Windows needs { std.tasks.Tasks } {
+priv fn windows(act: [f32], fps: f64) -> Windows needs { std.tasks.Tasks, bsgen.nn.Card } {
     let w = (SECTION_SEC * fps).to_u64()
     let h = (SECTION_HOP * fps).to_u64()
     let n = act.len()
@@ -560,7 +561,7 @@ pub fn choose_octave(secs: [Section], want: Option<str>) -> (Vec<Section>, Vec<(
     (out, changed)
 }
 
-pub fn sections(act: [f32], fps: f64, trees: bsgen.forest.Trees) -> Vec<Section> needs { std.tasks.Tasks } {
+pub fn sections(act: [f32], fps: f64, trees: bsgen.forest.Trees) -> Vec<Section> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = act.len()
     let w = windows(act, fps)
     let way = path(w.fits)
@@ -774,11 +775,11 @@ pub struct Clock {
     pub trees: bsgen.forest.Trees
 }
 
-pub fn load_clock(folder: str) -> Clock needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, bsgen.npz.BadArray } {
+pub fn load_clock(folder: str) -> Clock needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, bsgen.npz.BadArray } {
     Clock { net: load("$folder/timing.safetensors")?, trees: bsgen.forest.from(bsgen.npz.load("$folder/octave.npz")?, "")? }
 }
 
-pub fn Clock.detect(c: Clock, mel: bsgen.song.Mel) -> Tempo needs { std.tasks.Tasks } {
+pub fn Clock.detect(c: Clock, mel: bsgen.song.Mel) -> Tempo needs { std.tasks.Tasks, bsgen.nn.Card } {
     let act = c.net.listen(mel)
     let secs = sections(act, mel.fps, c.trees)
     let warp = follow(act, mel, secs)

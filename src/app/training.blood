@@ -787,7 +787,7 @@ fn run_step(m: std.sync.Mutex<bsgen.room.Room>, args: [str], log: str, looks: st
 }
 
 /// Runs what the Train page asks for, for as long as the app is open.
-pub fn work(m: std.sync.Mutex<bsgen.room.Room>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn work(m: std.sync.Mutex<bsgen.room.Room>) needs { bsgen.nn.Card, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     while m.with({ mut r => !r.closing }) {
         if !m.with({ mut r => if r.run is .Some(x) { x.going() || x.ended is .None } else { false } }) {
             std.sys.Clock.sleep(std.time.millis(150))

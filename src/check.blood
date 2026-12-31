@@ -118,7 +118,7 @@ fn gaps_of(x: [i64]) -> Vec<f64> {
 }
 
 /// Lets a rhythm model write a song the way the app does, and marks it.
-pub fn write_rhythm(m: bsgen.rhythm.Rhythms, move file: bsgen.songfile.SongFile, r: bsgen.maps.Diff, tries: u64, seed: u64) -> Option<[f64; 5]> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn write_rhythm(m: bsgen.rhythm.Rhythms, move file: bsgen.songfile.SongFile, r: bsgen.maps.Diff, tries: u64, seed: u64) -> Option<[f64; 5]> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let human = bsgen.train.hit_ticks(file.levels[0].notes, r.offset)
     let s = bsgen.train.along(file, r.offset)
     let n = std.num.max(r.n_beats, 1).to_u64()
@@ -129,7 +129,7 @@ pub fn write_rhythm(m: bsgen.rhythm.Rhythms, move file: bsgen.songfile.SongFile,
 }
 
 /// The marks of every version, each song written twice, since luck in one draft is most of the difference. The first version sets the scale.
-fn rhythm_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { Trouble } {
+fn rhythm_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { Trouble } {
     let models: Vec<bsgen.rhythm.Rhythms> = []
     for v in versions { models.push(bsgen.rhythm.load(v.path) catch { _ => fail unread("rhythm model at ${v.path}") }) }
     let marks: Vec<Vec<[f64; 5]>> = [[] for _ in versions]
@@ -226,7 +226,7 @@ fn against_rules(move file: bsgen.songfile.SongFile, r: bsgen.maps.Diff, f: bsge
 
 /// How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows, travel and repeats.
 /// The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up.
-fn map_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+fn map_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     let found: Vec<Vec<Option<(f64, f64)>>> = []
     for turn in 0..versions.len() {
         let w = bsgen.fakes.writer(versions[turn].path) catch {
@@ -248,7 +248,7 @@ fn map_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: S
     }
 }
 
-fn marks_of(data: str, r: bsgen.maps.Diff, w: bsgen.fakes.Writer) -> Option<(f64, f64)> needs { std.sys.Fs, std.tasks.Tasks, bsgen.Watch } fails { Trouble } {
+fn marks_of(data: str, r: bsgen.maps.Diff, w: bsgen.fakes.Writer) -> Option<(f64, f64)> needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { Trouble } {
     let .Some(file) = bsgen.train.song_of(data, r) else { return .None }
     let made = bsgen.fakes.write(w, file.clone(), r, bsgen.fakes.WINDOWS, bsgen.fakes.DRAWS) catch { _ => fail .Stopped }
     let .Some(f) = made else { return .None }
@@ -272,7 +272,7 @@ fn points_lost(events: [bsgen.judge.Event]) -> f64 {
 }
 
 /// Percent of the points each version loses on half a minute of people's maps, playing with none of the help it gets in the app.
-fn play_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+fn play_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     let models: Vec<bsgen.player_model.Player> = []
     for v in versions { models.push(bsgen.player_model.load(v.path) catch { _ => fail unread("replay model at ${v.path}") }) }
     let hands = bsgen.train.hands_of() catch { _ => fail unread("model that sees how hands turn") }
@@ -306,7 +306,7 @@ fn play_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: 
     Far { what: "Points lost in percent", names: [v.name.clone() for v in versions], far, broken: [] }
 }
 
-pub fn far(kind: str, data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+pub fn far(kind: str, data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     match kind {
         "rhythm" => rhythm_far(data, rows, versions, mut steps)?
         "map" => map_far(data, rows, versions, mut steps)?
@@ -431,7 +431,7 @@ fn original(kind: str) -> bsgen.nn.Params needs { std.sys.Fs, std.sys.Env, bsgen
 /// Training makes a model better at some things and lets it forget others, and weights between the two are often better than either. So a few
 /// mixtures and the trained model write new songs, and the closest one is kept. They have to be new: on songs like the ones it learned from, a
 /// fully trained rhythm model looked 20% closer to people than the original, and on newer songs it was 24% further off.
-fn best_mix(kind: str, data: str, mut steps: Steps) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+fn best_mix(kind: str, data: str, mut steps: Steps) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     let best = bsgen.hub.trained(kind)
     let rows = songs_for(data, TUNED_ON, if kind == "rhythm" { .Some(500) } else { .None }, CHOOSING)
     if rows.len() < FEWEST { return }
@@ -482,7 +482,7 @@ fn says(word: str) -> str {
 fn signed(x: f64) -> str { if x < 0.0 { bsgen.num.fixed(x, 3) } else { "+${bsgen.num.fixed(x, 3)}" } }
 
 /// Checks the models trained here, only those without a result yet if `missing`, or the one saved model with the id `saved`. Gives how many.
-pub fn run(kinds: Vec<str>, songs: u64, data: str, saved: Option<str>, missing: bool) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+pub fn run(kinds: Vec<str>, songs: u64, data: str, saved: Option<str>, missing: bool) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     let card: Option<bsgen.kept.Card> = .None
     let todo = kinds.clone()
     if saved is .Some(id) {
@@ -525,7 +525,7 @@ pub fn run(kinds: Vec<str>, songs: u64, data: str, saved: Option<str>, missing: 
 }
 
 /// The last thing a trainer does, when it trained the model the app would use.
-pub fn after_training(out: str, kind: str, data: str, mix: bool) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+pub fn after_training(out: str, kind: str, data: str, mix: bool) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Trouble } {
     let best = bsgen.hub.trained(kind)
     if out != "${bsgen.paths.runs()}/$kind" || !bsgen.hub.is_file(best) { return }
     if !(bsgen.hub.checked(kind) is .None) {

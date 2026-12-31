@@ -5,8 +5,8 @@ Package {
     src: "src"
     toolchain: "0.0.28"
     entry: "bsgen.main"
-    // to start itself again after an update, and for what only Windows can tell
-    ffi: Ffi { symbols: ["GetCurrentProcess", "GetDiskFreeSpaceExW", "SetPriorityClass"] }
+    // to start itself again after an update, for what only Windows can tell, and for PyTorch
+    ffi: Ffi { symbols: ["@indirect", "GetCurrentProcess", "GetDiskFreeSpaceExW", "GetProcAddress", "LoadLibraryExW", "SetPriorityClass", "bsgen_torch", "dlopen", "dlsym"] }
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "image", source: .Blood }

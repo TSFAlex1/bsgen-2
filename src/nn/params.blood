@@ -26,6 +26,10 @@ pub struct Params {
     pub all: Vec<Tensor>
     /// Weights laid out for products, filled in by `prepare` for models that are only read.
     pub packed: Vec<Option<Packed>>
+    /// On a card: the numbers in 32 bits, the same as products are made with, and those turned over.
+    pub there: Vec<u64> = []
+    work: Vec<u64> = []
+    flip: Vec<u64> = []
 }
 
 pub struct BadModel { pub why: str }
@@ -61,7 +65,11 @@ pub fn Params.count(p: Params) -> u64 {
 }
 
 /// Lays out every matrix once, for a model that will not change any more.
-pub fn Params.prepare(mut p: Params) {
+pub fn Params.prepare(mut p: Params) needs { Card } {
+    if Card.on() {
+        p.send()
+        return
+    }
     for i in 0..p.all.len() {
         let t: Tensor = p.all[i].clone()
         if t.shape.len() == 2 && p.names[i].ends_with("weight") {

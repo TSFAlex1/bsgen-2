@@ -89,7 +89,7 @@ test "the next token is drawn as in the original" {
 }
 
 test "whole maps come out as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let s = song80()?
         let all = golden("sample")?
         let bad: u64 = 0
@@ -140,7 +140,7 @@ test "whole maps come out as in the original" {
 }
 
 test "drafts are judged as in the original" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here, bsgen.Watch.Quiet } {
         let s = song80()?
         let all = golden("sample")?
         let norms = bsgen.norms.load("assets/norms.json")

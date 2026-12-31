@@ -19,7 +19,7 @@ pub struct Labeler {
     out: bsgen.nn.Lin
 }
 
-pub fn Labeler.build(move given: bsgen.nn.Params, layers: u64, heads: u64) -> Labeler fails { bsgen.nn.BadModel } {
+pub fn Labeler.build(move given: bsgen.nn.Params, layers: u64, heads: u64) -> Labeler needs { bsgen.nn.Card } fails { bsgen.nn.BadModel } {
     let p = bsgen.nn.split_attention(given)
     p.prepare()
     let .Some(i) = p.at.get_cloned_str("hand.weight") else { fail bsgen.nn.BadModel { why: "this is no model for how hands turn" } }
@@ -37,7 +37,7 @@ pub fn Labeler.build(move given: bsgen.nn.Params, layers: u64, heads: u64) -> La
 }
 
 /// The model bsgen comes with has six layers of four heads.
-pub fn load(path: str) -> Labeler needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } { Labeler.build(bsgen.nn.load_safetensors(path)?, 6, 4)? }
+pub fn load(path: str) -> Labeler needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } { Labeler.build(bsgen.nn.load_safetensors(path)?, 6, 4)? }
 
 fn gap(x: f64) -> f32 { (1.0 + bsgen.num.clip(x, 0.0, 60.0) * 8.0).ln().to_f32() }
 
@@ -68,13 +68,14 @@ fn rests(notes: [bsgen.Note]) -> Vec<f32> {
 }
 
 /// Scores of joining, forehand and backhand for every note. The notes have to be in `order`.
-fn Labeler.scores(m: Labeler, notes: [bsgen.Note]) -> Vec<f32> needs { std.tasks.Tasks } {
+fn Labeler.scores(m: Labeler, notes: [bsgen.Note]) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = notes.len()
     let cont = rests(notes)
     let out = Vec.filled(n * 3, 0.0f32)
     let best = Vec.filled(n, -1i64)
     let start: u64 = 0
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     while n > 0 {
         let end = std.num.min(start + SPAN, n)
         g.clear()
@@ -105,10 +106,10 @@ fn Labeler.scores(m: Labeler, notes: [bsgen.Note]) -> Vec<f32> needs { std.tasks
 }
 
 /// How the hands are turned at every note, whatever order the notes are in.
-pub fn Labeler.label(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<u8> needs { std.tasks.Tasks } { m.turns(notes, bombs, true) }
+pub fn Labeler.label(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<u8> needs { std.tasks.Tasks, bsgen.nn.Card } { m.turns(notes, bombs, true) }
 
 /// The same, `calm` or not: whether hands are also kept from cutting the same way twice within half a second.
-pub fn Labeler.turns(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb], calm: bool) -> Vec<u8> needs { std.tasks.Tasks } {
+pub fn Labeler.turns(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb], calm: bool) -> Vec<u8> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let at = order(notes)
     let sorted = [notes[i] for i in at]
     let scores = m.scores(sorted)

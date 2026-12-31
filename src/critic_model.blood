@@ -69,7 +69,7 @@ pub fn Critic.build(move p: bsgen.nn.Params, move about: std.json.Value) -> Crit
 }
 
 /// Per note, how human it reads where it stands.
-pub fn Critic.notes(m: Critic, mut g: bsgen.nn.Graph, t: Table) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+pub fn Critic.notes(m: Critic, mut g: bsgen.nn.Graph, t: Table) -> bsgen.nn.Id needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = t.hand.len()
     let ci = g.input(n, N_CONT, t.cont.clone())
     let c1 = g.lin(m.p, ci, m.cont1)
@@ -95,8 +95,9 @@ pub fn Critic.notes(m: Critic, mut g: bsgen.nn.Graph, t: Table) -> bsgen.nn.Id n
 }
 
 /// Per window, the mean over its new notes.
-pub fn Critic.score(m: Critic, t: Table) -> Vec<f64> needs { std.tasks.Tasks } {
+pub fn Critic.score(m: Critic, t: Table) -> Vec<f64> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     let id = m.notes(mut g, t)
     let each = t.hand.len() / t.batch
     let out: Vec<f64> = []
@@ -114,7 +115,7 @@ pub fn Critic.score(m: Critic, t: Table) -> Vec<f64> needs { std.tasks.Tasks } {
     out
 }
 
-pub fn load(path: str) -> Critic needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+pub fn load(path: str) -> Critic needs { bsgen.nn.Card, std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
     let (p, about) = bsgen.nn.open_model(path)?
     let whole = bsgen.nn.split_attention(p)
     whole.prepare()

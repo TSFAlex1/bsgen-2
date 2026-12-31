@@ -77,6 +77,8 @@ pub struct Order {
     pub replay: bool = false
     pub seed: Option<u64> = .None
     pub parallel: Option<u64> = .None
+    /// "auto", "cuda" or "cpu".
+    pub device: str = "auto"
     pub verbose: bool = false
     pub out: str = "out"
     pub credit: str = ""
@@ -112,7 +114,7 @@ pub fn Order.json(o: Order) -> str {
     j.text("lights", if o.lights == "none" { "model" } else { o.lights })
     j.text("environment", o.environment)
     j.text("format", if o.format3 { "v3" } else { "v2" })
-    j.text("device", "cpu")
+    j.text("device", o.device)
     if o.credit.len() > 0 { j.text("credit", o.credit) }
     j.done()
 }

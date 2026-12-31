@@ -7,7 +7,7 @@ priv fn noise(n: u64, seed: u64) -> Vec<f32> {
     out
 }
 
-priv fn check_product(m: u64, k: u64, n: u64) -> f32 needs { std.tasks.Tasks } {
+priv fn check_product(m: u64, k: u64, n: u64) -> f32 needs { std.tasks.Tasks, Card } {
     let a = noise(m * k, 1)
     let b = noise(k * n, 2)
     let c = Vec.filled<f32>(m * n, 7.0)
@@ -24,7 +24,7 @@ priv fn check_product(m: u64, k: u64, n: u64) -> f32 needs { std.tasks.Tasks } {
 }
 
 test "products are right at every edge of the kernel" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, Here } {
         assert check_product(1, 1, 1) < 1e-4
         assert check_product(7, 5, 17) < 1e-4
         assert check_product(13, 401, 33) < 1e-3

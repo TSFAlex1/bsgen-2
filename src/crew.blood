@@ -38,7 +38,7 @@ priv fn Crew.stale(mut c: Crew, part: str, path: str) -> bool needs { std.sys.Fs
 priv fn Crew.forget(mut c: Crew, part: str) { let _ = c.from.remove(part) }
 
 /// The map model, from a file or the one that is chosen.
-pub fn Crew.want_author(mut c: Crew, file: Option<str>) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_author(mut c: Crew, file: Option<str>) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let path = file ?? find("map")?
     if !c.stale("map", path) { return }
     c.author = .None
@@ -46,14 +46,14 @@ pub fn Crew.want_author(mut c: Crew, file: Option<str>) needs { std.sys.Fs, std.
     c.author = .Some(bsgen.sample.load(path) catch { _ => { c.forget("map"); fail unread("map", path) } })
 }
 
-pub fn Crew.want_rhythms(mut c: Crew, file: Option<str>) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_rhythms(mut c: Crew, file: Option<str>) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let path = file ?? find("rhythm")?
     if !c.stale("rhythm", path) { return }
     c.rhythms = .None
     c.rhythms = .Some(bsgen.rhythm.load(path) catch { _ => { c.forget("rhythm"); fail unread("rhythm", path) } })
 }
 
-pub fn Crew.want_player(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_player(mut c: Crew) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let path = find("player")?
     if c.stale("player", path) {
         c.player = .None
@@ -63,7 +63,7 @@ pub fn Crew.want_player(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch
 }
 
 /// What knows how people turn their hands.
-pub fn Crew.want_hands(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_hands(mut c: Crew) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let hands = file("labeler.safetensors")?
     if c.stale("labeler", hands) { c.hands = .Some(bsgen.labeler.load(hands) catch { _ => { c.forget("labeler"); fail unread("swing", hands) } }) }
 }
@@ -74,7 +74,7 @@ pub fn Crew.want_planner(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watc
 }
 
 /// The lighting model, or the earlier one.
-pub fn Crew.want_lights(mut c: Crew, old: bool) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_lights(mut c: Crew, old: bool) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let name = if old { "lights" } else { "lightseq" }
     let _ = file("$name.json")?
     let path = file("$name.safetensors")?
@@ -86,7 +86,7 @@ pub fn Crew.want_lights(mut c: Crew, old: bool) needs { std.sys.Fs, std.sys.Env,
     }
 }
 
-pub fn Crew.want_clock(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+pub fn Crew.want_clock(mut c: Crew) needs { bsgen.nn.Card, std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
     let folder = try { bsgen.hub.timing()? } catch {
         Stopped {} => fail Stopped {}
         NoWeb { why, .. } => fail far("timing.safetensors", why)

@@ -13,7 +13,7 @@ export const GROUPS = [
     {key: 'tight', label: 'Compact', help: 'Less space between things, so more fits on the screen.', type: 'switch', default: false},
     {key: 'still', label: 'No animations', help: 'Also off by itself when your system asks for less motion.', type: 'switch', default: false},
     {key: 'clock', label: 'Clock', help: 'For the times something will be done.', type: 'seg', default: 'auto', options: seg(['auto', 'As the system'], ['24', '24 hours'], ['12', 'am and pm'])},
-    {key: 'card', label: 'This computer in the top bar', help: 'Its processor threads and how much room is left on the disk.', type: 'switch', default: true}]},
+    {key: 'card', label: 'Graphics card in the top bar', help: 'Its name and how full its memory is.', type: 'switch', default: true}]},
   {id: 'done', title: 'When something finishes', items: [
     {key: 'sound', label: 'Play a sound', help: 'When a map, or training, is done. A lower one when it failed.', type: 'seg', default: '', options: seg(['', 'None'], ['chime', 'Chime'], ['saber', 'Two hits'], ['soft', 'Soft'])},
     {key: 'volume', label: 'How loud', help: 'Let go to hear it.', type: 'range', min: 5, max: 100, step: 5, unit: '%', default: 50},
@@ -34,8 +34,8 @@ export const GROUPS = [
     {key: 'credit', on: 'app', label: 'Your name on maps', help: 'Shown as the mapper with “+ bsgen 2 (AI-generated)” after it, so nobody is misled.', type: 'text', placeholder: 'Only bsgen 2', default: ''},
     {key: 'sites', on: 'app', label: 'Look up ranked maps', help: 'Replay statistics ask BeatLeader and ScoreSaber if the map is ranked. Without it there are no pp.', type: 'switch', default: true}]},
   {id: 'machine', title: 'This computer', items: [
-    {key: 'threads', on: 'app', label: 'Processor threads', help: 'How many the app uses at once. Fewer leave more for other programs, and take longer. Used from the next map or training step on.', type: 'range', min: 0, max: 16, step: 1, zero: 'Auto', default: 0},
-    {key: 'polite', on: 'app', label: 'Training gives way', help: 'Other programs get the processor first.', type: 'switch', default: false},
+    {key: 'threads', on: 'app', label: 'Processor threads', help: 'For the work the graphics card doesn’t do, or all of it without one. Fewer leave more for other programs, and take longer. Used from the next map or training step on.', type: 'range', min: 0, max: 16, step: 1, zero: 'Auto', default: 0},
+    {key: 'polite', on: 'app', label: 'Training gives way', help: 'Other programs get the processor first. It doesn’t change how the graphics card is shared.', type: 'switch', default: false},
     {key: 'open_browser', on: 'app', label: 'Open the browser at the start', help: 'When you start the app.', type: 'switch', default: true},
     {key: 'port', on: 'app', label: 'Port', help: 'The number in the app’s address. Used from the next start on. --port still goes first.', type: 'number', min: 1024, max: 65000, default: 7860},
     {key: 'uploads_days', on: 'app', label: 'Delete added songs', help: 'Only the app’s own copies of songs you added, never your files or your maps. Happens when the app starts.', type: 'seg', default: 0, options: seg([0, 'Never'], [7, 'After a week'], [30, 'A month'], [90, '3 months'])}]},

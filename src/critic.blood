@@ -210,7 +210,7 @@ pub struct Judge {
 }
 
 /// How human each window reads.
-pub fn Judge.rate(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks } {
+pub fn Judge.rate(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let out = Vec.filled<f64>(windows.len(), -9.0)
     let sheets: Vec<Sheet> = []
     let at: Vec<u64> = []
@@ -228,7 +228,7 @@ pub fn Judge.rate(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.toke
     out
 }
 
-pub fn Judge.judge(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks } {
+pub fn Judge.judge(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let s = j.rate(prev, windows, t0, new0, end)
     let off = crowding(windows)
     let so_far: Vec<bsgen.tokens.Event> = [e for e in prev if e.tick < new0]

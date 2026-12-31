@@ -11,6 +11,7 @@ priv const HELP: str = "BSGen 2: Beat Saber maps from any song, made on this com
                              makes a map without the app; more with --set key=value,... named like the settings of the page
   bsgen benchmark PART ...   compares with bsgen 1.5 on new maps: critic, rhythm, write, maps
   bsgen train STEP ...       runs a training step: data, replays, rhythm, map, phrases, player, check, fakes, critic, norms, moves, vouched
+  bsgen device               says whether PyTorch and the graphics card work
   bsgen help
 "
 
@@ -32,7 +33,7 @@ priv fn find_root(me: str) -> str needs { std.sys.Fs } {
 /// Where this program itself is.
 priv fn me() -> str needs { std.sys.Process } { std.sys.Process.self_path() ?? "" }
 
-priv fn begin(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, std.sys.ProcSys, bsgen.windows.Kernel } {
+priv fn begin(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, std.sys.ProcSys, bsgen.windows.Kernel } {
     let first = if args.len() > 0 { args[0].clone() } else { "" }
     match first {
         "help" => {
@@ -71,6 +72,10 @@ priv fn begin(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, bsgen.We
                 1
             } }
         }
+        "device" => {
+            std.sys.Stdio.write_out("${if std.sys.Env.var_non_empty("BSGEN2_SAID") is .Some(s) { s } else { "" }}\n") ?? ()
+            if bsgen.nn.Card.on() { 0 } else { 1 }
+        }
         "free" => {
             let n: Option<u64> = if args.len() > 1 { bsgen.windows.free(args[1]) } else { .None }
             if n is .Some(x) { std.sys.Stdio.write_out("$x\n") ?? () }
@@ -96,10 +101,37 @@ priv fn begin(args: [str]) -> u8 needs { std.sys.Host, std.tasks.Tasks, bsgen.We
     }
 }
 
+/// What the work is asked to run on: "auto", "cuda", "cpu", or nothing if there is no work for a card.
+priv fn wanted(args: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let first = if args.len() > 0 { args[0].clone() } else { "" }
+    let heavy = first == "train" || first == "make" || first == "benchmark" || first == "device" || first == "work" && args.len() > 1 && args[1] != "stats"
+    if !heavy { return .None }
+    if std.sys.Env.var_non_empty("BSGEN_DEVICE") is .Some(x) { return .Some(x) }
+    // a map says it with its settings
+    if first == "work" && args[1] == "make" && args.len() > 2 && bsgen.paths.read(args[2]) is .Some(v) && v.get_view("request") is .Some(r) && r.get_view("settings") is .Some(s) { return .Some(bsgen.js.text_or(s, "device", "auto")) }
+    for a in args { for x in a.split(",") { if x == "device=cpu" || x == "device=cuda" { return .Some(x["device=".len()..].clone()) } } }
+    .Some("auto")
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     let given = std.sys.Env.var_non_empty("BSGEN2_ROOT")
     let patch = std.sys.EnvPatch.new().set("BSGEN2_ROOT", given ?? find_root(me())) catch { _ => std.sys.EnvPatch.new() }
+    let here = provide { std.sys.FsSys } { std.sys.cwd() catch { _ => "." } }
+    patch = patch.clone().set("BSGEN2_HERE", here) catch { _ => patch }
+    if false {
+        // what is only called through C has to be named here
+        let (f, u): ([f32; 1], [u64; 1]) = ([0.0], [0])
+        let _ = bsgen.torch.entry(0, 0, 0, 0, 0.0, [], [], mut f, [], [], [], [], mut u)
+    }
+    let (engine, card) = provide { std.sys.Env.Overlay(patch.clone()), bsgen.torch.Loader, bsgen.torch.Entry } {
+        if wanted(args) is .Some(on) {
+            let e = bsgen.torch.open(on)
+            let yes = e.works.on
+            (e, yes)
+        } else { (bsgen.torch.Engine {}, bsgen.torch.likely()) }
+    }
+    for (k, v) in [("BSGEN2_CARD", if card { "1" } else { "0" }), ("BSGEN2_SAID", engine.said.clone())] { patch = patch.clone().set(k, v) catch { _ => patch } }
     // what is set for this program is read once, so that everything that works side by side can ask for it
-    provide { std.sys.Env.Snapshot } { provide { std.sys.Env.Overlay(patch), std.tasks.PoolTasks, bsgen.Web.Curl, std.sys.ProcSys, bsgen.windows.Kernel } { begin(args) } }
+    provide { std.sys.Env.Snapshot } { provide { std.sys.Env.Overlay(patch), std.tasks.PoolTasks, bsgen.torch.Torch(engine.works), bsgen.torch.Entry, bsgen.Web.Curl, std.sys.ProcSys, bsgen.windows.Kernel } { begin(args) } }
 }

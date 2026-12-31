@@ -82,7 +82,7 @@ fn repeat_blocks(mut cells: Vec<u32>, mel: [f32], n_beats: u64, alike: f64) {
 pub const ALIKE: f64 = 0.92
 
 /// A show for these notes, in this scene.
-pub fn Lighter.light(m: Lighter, s: bsgen.song.Song, notes: [bsgen.Note], env: str, alike: f64, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn Lighter.light(m: Lighter, s: bsgen.song.Song, notes: [bsgen.Note], env: str, alike: f64, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     if notes.len() == 0 { return [] }
     let n_beats = std.num.max((bsgen.num.max_f([n.beat for n in notes]) - s.offset).ceil().to_i64() + 4, 1).to_u64()
     let t = WINDOW * TICKS_PER_BEAT
@@ -129,13 +129,14 @@ pub fn Lighter.light(m: Lighter, s: bsgen.song.Song, notes: [bsgen.Note], env: s
 }
 
 /// Fills in what is open in a scene, a random part of it at a time.
-priv fn Lighter.fill(m: Lighter, mut scene: Scene, mut luck: bsgen.Luck) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+priv fn Lighter.fill(m: Lighter, mut scene: Scene, mut luck: bsgen.Luck) needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     let n = scene.cells.len()
     let open = [c == MASK.to_u32() for c in scene.cells]
     let total = bsgen.num.count(open, { x => x })
     for k in 0..STEPS {
         bsgen.Watch.check()?
         let g = bsgen.nn.Graph.new(false)
+        defer bsgen.nn.Graph.close(move g)
         let id = m.score(mut g, scene)
         let scores = g.value(id)
         let pick = Vec.with_capacity<u32>(n)

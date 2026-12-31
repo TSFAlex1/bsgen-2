@@ -17,7 +17,7 @@ pub struct MapPlan {
 }
 
 /// A map model that can be changed.
-pub fn open_author(path: str) -> bsgen.sample.Author needs { std.sys.Fs } fails { CantTrain } {
+pub fn open_author(path: str) -> bsgen.sample.Author needs { bsgen.nn.Card, std.sys.Fs } fails { CantTrain } {
     let a = bsgen.sample.load(path) catch { _ => fail unread("map model at $path") }
     loosen(mut a.model.p)
     a
@@ -30,7 +30,7 @@ fn some_window(data: str, d: bsgen.maps.Diff, a: bsgen.sample.Author, train: boo
 }
 
 /// Windows of these difficulties, made side by side. What can't be read is left out.
-pub fn windows_of(data: str, rows: [bsgen.maps.Diff], places: [u64], a: bsgen.sample.Author, train: bool, mut rng: std.rand.Rng) -> Vec<Window> needs { std.sys.Fs, std.tasks.Tasks } {
+pub fn windows_of(data: str, rows: [bsgen.maps.Diff], places: [u64], a: bsgen.sample.Author, train: bool, mut rng: std.rand.Rng) -> Vec<Window> needs { std.sys.Fs, std.tasks.Tasks, bsgen.nn.Card } {
     let want: Vec<(u64, u64)> = [(i, rng.next()) for i in places]
     let made: Vec<Option<Window>> = std.tasks.par_map(want, { x => some_window(data, rows[x.0], a, train, x.1) })
     let out: Vec<Window> = []
@@ -39,9 +39,10 @@ pub fn windows_of(data: str, rows: [bsgen.maps.Diff], places: [u64], a: bsgen.sa
 }
 
 /// Surprise per token on windows it hasn't seen, and how often in 1,000 tokens the model would break a rule there.
-pub fn test_map(m: bsgen.map_model.MapModel, ws: [Window]) -> (f64, f64) needs { std.tasks.Tasks } {
+pub fn test_map(m: bsgen.map_model.MapModel, ws: [Window]) -> (f64, f64) needs { std.tasks.Tasks, bsgen.nn.Card } {
     let (a, b, n) = (0.0f64, 0.0f64, 0.0f64)
     let g = bsgen.nn.Graph.new(false)
+    defer bsgen.nn.Graph.close(move g)
     for w in ws {
         let (s, c) = learn_window(m, mut g, w, 0.0, .None)
         a += s
@@ -54,7 +55,7 @@ pub fn test_map(m: bsgen.map_model.MapModel, ws: [Window]) -> (f64, f64) needs {
 /// What picks the best step: guessing people's maps well and keeping to the rules.
 fn map_score(held: f64, against: f64) -> f64 { held + against / 1000.0 }
 
-pub fn train_map(o: MapPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
+pub fn train_map(o: MapPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
     let from = if o.init is .Some(p) { p } else { bsgen.hub.start("map")? }
     let a = open_author(from)?
     let rows = bsgen.maps.split(o.data, "train")
@@ -97,6 +98,7 @@ pub fn train_map(o: MapPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, b
     bsgen.pace.tell(clock.left() * 60.0 + after, "work")
     let misses = 0u64
     let g = bsgen.nn.Graph.new(true)
+    defer bsgen.nn.Graph.close(move g)
     g.drop = 0.1
     g.seed(1)
     let run: Vec<f64> = []
@@ -137,7 +139,7 @@ pub fn train_map(o: MapPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, b
             facts.num("before", before)
             facts.maybe_num("shown", shown)
             facts.num("spent", clock.spent())
-            save_state(last, a.model.p, avg, opt, facts.done())?
+            save_state(last, mut a.model.p, mut avg, mut opt, facts.done())?
             seen = bsgen.paths.now()
             if done || bsgen.live.enough(misses) { break }
         }

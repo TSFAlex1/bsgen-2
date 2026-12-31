@@ -1,6 +1,6 @@
 namespace bsgen.train
 
-fn human() -> (bsgen.songfile.SongFile, Vec<bsgen.maps.Diff>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, bsgen.maps.Unfit, bsgen.songfile.BadSong, bsgen.nn.BadModel, bsgen.npz.BadArray } {
+fn human() -> (bsgen.songfile.SongFile, Vec<bsgen.maps.Diff>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.nn.Card } fails { std.sys.IoError, bsgen.maps.Unfit, bsgen.songfile.BadSong, bsgen.nn.BadModel, bsgen.npz.BadArray } {
     let row = bsgen.catalog.Row { id: "abc", hash: "AA", song: "Human é", author: "A", mapper: "Ann", uploaded: "2022-01-02 03:04:05", duration: 45.0, ranked: false, split: "train", quality: 0.9 }
     let e = bsgen.maps.Eyes { hands: bsgen.labeler.load("tests/golden/labeler.safetensors")?, rater: bsgen.rating.load("tests/golden/rating.npz")?, moves: .None }
     let (song, file) = bsgen.maps.read_song(std.sys.Fs.read("tests/golden/human.zip")?, row, e, .None)?
@@ -31,10 +31,11 @@ fn near_to(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by * std.num.max(
 
 test "the rhythm model learns as in PyTorch" {
     let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
         let (file, diffs) = human()?
         let m = with_detail("tests/golden/train_rhythm.safetensors")?
+        m.p.send()
         let w = words_of(m)
         let rng = std.rand.seeded(0)
         let want = bsgen.js.list(v, "rhythm")
@@ -46,8 +47,9 @@ test "the rhythm model learns as in PyTorch" {
             let n = total(b.weight)
             assert n == bsgen.js.num_or(want[i], "n", 0.0)
             let g = bsgen.nn.Graph.new(true)
+            defer bsgen.nn.Graph.close(move g)
             assert near_to(learn_song(m, mut g, b, b.prev, .Some(1.0 / n)), bsgen.js.num_or(want[i], "sum", 0.0), 2e-3)
-            assert unlike_grads(m.p, g.take_grads(), want[i].get_view("grads") ?? return assert false) < 0.02
+            assert unlike_grads(m.p, m.p.learned(g.take_grads()), want[i].get_view("grads") ?? return assert false) < 0.02
             let t = b.prev.len()
             assert near_to(learn_song(m, mut g, b, [b.prev[(k + t - LOST % t) % t] for k in 0..t], .None), bsgen.js.num_or(want[i], "lost", 0.0), 2e-3)
         }
@@ -56,7 +58,7 @@ test "the rhythm model learns as in PyTorch" {
 
 test "the map model learns as in PyTorch" {
     let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
-    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, bsgen.nn.Here } {
         let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
         let (file, diffs) = human()?
         let a = open_author("tests/golden/train_map.safetensors")?
@@ -78,16 +80,17 @@ test "the map model learns as in PyTorch" {
             assert mine == theirs
             let n = total(w.mask)
             let g = bsgen.nn.Graph.new(true)
+            defer bsgen.nn.Graph.close(move g)
             let (sum, against) = learn_window(a.model, mut g, w, 1.0, .Some(1.0 / n))
             assert near_to(sum, bsgen.js.num_or(want[i], "sum", 0.0), 3e-3)
             assert near_to(against, bsgen.js.num_or(want[i], "against", 0.0), 1e-2)
-            assert unlike_grads(a.model.p, g.take_grads(), want[i].get_view("grads") ?? return assert false) < 0.03
+            assert unlike_grads(a.model.p, a.model.p.learned(g.take_grads()), want[i].get_view("grads") ?? return assert false) < 0.03
         }
     }
 }
 
 test "the replay model learns as in PyTorch" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
         let want: view std.json.Value = v.get_view("player") ?? return assert false
         let io = bsgen.golden.open("train_player_io")?
@@ -98,14 +101,15 @@ test "the replay model learns as in PyTorch" {
             hidden: [h > 0.5 for h in bsgen.golden.list(io, "mask")], cond: bsgen.golden.list(io, "cond")
         }
         let g = bsgen.nn.Graph.new(true)
+        defer bsgen.nn.Graph.close(move g)
         let loss = learn_moment(m, mut g, x, Mist { noise: bsgen.golden.list(io, "noise"), t: 0.37 }, .Some(1.0))
         assert near_to(loss, bsgen.js.num_or(want, "loss", 0.0), 1e-3)
-        assert unlike_grads(m.p, g.take_grads(), want.get_view("grads") ?? return assert false) < 0.02
+        assert unlike_grads(m.p, m.p.learned(g.take_grads()), want.get_view("grads") ?? return assert false) < 0.02
     }
 }
 
 test "the critic learns as in PyTorch" {
-    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.nn.Here } {
         let want = bsgen.paths.read("tests/golden/train_critic.json") ?? return assert false
         let io = bsgen.golden.open("critic_io")?
         let m = bsgen.critic_model.load("weights/critic.safetensors")?
@@ -116,8 +120,9 @@ test "the critic learns as in PyTorch" {
         }
         // nothing is left out by chance when only comparing
         let g = bsgen.nn.Graph.new(true)
+        defer bsgen.nn.Graph.close(move g)
         let loss = learn_pairs(m, mut g, t, 1)
         assert near_to(loss, bsgen.js.num_or(want, "loss", 0.0), 1e-3)
-        assert unlike_grads(m.p, g.take_grads(), want.get_view("grads") ?? return assert false) < 0.02
+        assert unlike_grads(m.p, m.p.learned(g.take_grads()), want.get_view("grads") ?? return assert false) < 0.02
     }
 }

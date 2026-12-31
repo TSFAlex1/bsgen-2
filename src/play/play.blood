@@ -160,7 +160,7 @@ fn Play.weigh(p: Play, move m: Vec<f32>, t: f64, past: [f32]) -> Try {
     Try { drops: drop_cost(m, past, p.spans, t), off: off_cuts(m, past, p.course, t), m, out }
 }
 
-fn Play.weigh_all(p: Play, made: [f32], t: f64, past: [f32], mut to: Vec<Try>) needs { std.tasks.Tasks } {
+fn Play.weigh_all(p: Play, made: [f32], t: f64, past: [f32], mut to: Vec<Try>) needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = made.len() / (F * DIM)
     to.append_move(std.tasks.par_map([i for i in 0..n], { i: u64 => p.weigh(made[i * F * DIM..(i + 1) * F * DIM].to_vec(), t, past) }))
 }
@@ -184,7 +184,7 @@ fn best_of(all: Vec<Try>) -> u64 {
 }
 
 /// The next two seconds after `past`, and how many notes are missed in them.
-fn Play.step(mut p: Play, model: bsgen.player_model.Player, t: f64, past: [f32], mut luck: bsgen.Luck) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+fn Play.step(mut p: Play, model: bsgen.player_model.Player, t: f64, past: [f32], mut luck: bsgen.Luck) -> (Vec<f32>, u64) needs { std.tasks.Tasks, bsgen.nn.Card } {
     let v = p.look(model, t, past)
     let draws = noise(mut luck, p.tries)
     let size = F * DIM
@@ -239,7 +239,7 @@ pub struct Style {
 }
 
 /// Plays a whole map: the poses, and the second of the song the first one is at.
-pub fn play(model: bsgen.player_model.Player, o: [Thing], njs: f64, how: Style, start: Option<Vec<f32>>, mut luck: bsgen.Luck) -> (Vec<f32>, f64) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+pub fn play(model: bsgen.player_model.Player, o: [Thing], njs: f64, how: Style, start: Option<Vec<f32>>, mut luck: bsgen.Luck) -> (Vec<f32>, f64) needs { std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { bsgen.Stopped } {
     if o.len() == 0 { return (ready_pose(how.height), 0.0) }
     let t0 = o[0].time - 2.0
     let t_end = 1.0 + bsgen.num.max_f([x.end for x in o])
@@ -404,7 +404,7 @@ fn Blade.back(x: Blade, d: [f64; 3]) -> ([f64; 3], [f64; 3]) {
 }
 
 /// Changes the noise little by little until the movements made from it cut the notes.
-fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: Vec<f32>, t: f64, njs: f64, goals: [Goal]) -> Vec<f32> needs { std.tasks.Tasks } {
+fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: Vec<f32>, t: f64, njs: f64, goals: [Goal]) -> Vec<f32> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let n = v.batch
     let size = F * DIM
     let best: Vec<f32> = []
@@ -412,6 +412,7 @@ fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: 
     let start = Vec.filled(n * goals.len(), 0.0f64)
     let (m1, m2) = (Vec.filled(z.len(), 0.0f64), Vec.filled(z.len(), 0.0f64))
     let g = bsgen.nn.Graph.new(true)
+    defer bsgen.nn.Graph.close(move g)
     g.frozen = true
     for round in 0..GUIDE_ROUNDS + 1 {
         g.clear()
@@ -422,7 +423,7 @@ fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: 
             let part = g.scale(y, 1.0 / STEPS.to_f32())
             x = g.add(x, part)
         }
-        let m = g.value(x).to_vec()
+        let m = g.value(x)
         model.placed(v, mut m)
         if round == 0 { best = m.clone() }
         let slope = Vec.filled(m.len(), 0.0f64)
@@ -444,7 +445,7 @@ fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: 
         if round == GUIDE_ROUNDS || least.view_of().all({ x => x <= 0.0 }) { break }
         let wide = model.spread()
         g.backward(model.p, x, [(slope[i] * wide[i % DIM].to_f64()).to_f32() for i in 0..slope.len()])
-        let grad = g.grad(zi).to_vec()
+        let grad = g.grad(zi)
         for b in 0..n {
             let mean: f64 = 0.0
             for i in b * size..(b + 1) * size { mean += z[i].to_f64() * z[i].to_f64() / size.to_f64() }

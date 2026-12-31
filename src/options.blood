@@ -52,7 +52,7 @@ fn a_yes(v: std.json.Value) -> bool fails { bsgen.shelf.No } { v.as_bool() ?? fa
 fn a_whole(v: std.json.Value) -> i64 fails { bsgen.shelf.No } { v.as_i64() ?? fail no("That value doesn't fit this setting.") }
 
 /// Checks and keeps what is given. When something is wrong, nothing is changed.
-pub fn put(want: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bsgen.shelf.No, std.sys.IoError } {
+pub fn put(want: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.nn.Card } fails { bsgen.shelf.No, std.sys.IoError } {
     let o = get()
     let first = Options {}
     for k in bsgen.js.keys(want) {

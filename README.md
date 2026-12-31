@@ -11,7 +11,8 @@ tests hold this one to what that one gave. [What is different](#what-is-differen
 ## Start it
 
 Needs [Blood](https://github.com/anomalyco/blood) 0.0.28 and `git` to build it, and `ffmpeg` and `curl` to run it. `yt-dlp` is only for YouTube links.
-Everything runs on the processor; graphics cards aren't used.
+With an NVIDIA graphics card (GTX 900 series or newer) the models run on it, through [PyTorch](https://pytorch.org)'s libraries, which the start script gets by itself.
+Without one everything runs on the processor, which takes many times longer.
 
 Linux and macOS:
 
@@ -29,8 +30,13 @@ asks first and uses `winget`:
 | [Visual Studio Build Tools](https://aka.ms/vs/17/release/vs_BuildTools.exe) with "Desktop development with C++" | Windows' own libraries | several GB |
 | [ffmpeg](https://ffmpeg.org/download.html) | reads the songs | about 200 MB |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [Deno](https://deno.com) | only for YouTube links | about 60 MB |
+| [PyTorch](https://pytorch.org) with CUDA | only with an NVIDIA card: runs the models on it. Needs driver 528 or newer | 2.6 GB, and 4.5 GB on the disk |
 
-Blood calls its Windows version experimental. The app's was tested under Wine, not yet on a real Windows PC.
+PyTorch is downloaded without asking, checked and unpacked into the folder `torch` next to the app; Python isn't needed. An interrupted download goes on where it stopped.
+If the Python version of the app is still in the same folder, its PyTorch is used instead. When a card can't be used, the window says why, and it is tried again after a new
+driver or when you delete `torch`. To check it by hand: `build\bsgen.exe device`. To do without: set `BSGEN_TORCH` to `none`. On Linux, `start.sh` installs PyTorch into `.venv`, for which it needs `python3` with `venv`.
+
+Blood calls its Windows version experimental. The app's was tested under Wine, with PyTorch's own Windows files but without a graphics card, which there was none of.
 
 The first start builds the app into `build/` and, for the first map, downloads the released bsgen 1.5 weights. It opens
 <http://127.0.0.1:7860> and only listens on your own computer. `start.sh` and `start.bat` build again whenever the code changed.
@@ -161,7 +167,7 @@ Two other ways of improving the notes were tried and are not on:
 - **A retrained rhythm model.** It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 unseen maps were
   no closer to the human's, and density and note spacing were slightly further off. It isn't included.
 
-The map model has not been retrained here. The Train page can do it, but on a processor that takes long.
+The map model has not been retrained here. The Train page can do it, on a graphics card.
 
 ## Train it further
 
@@ -169,7 +175,7 @@ On the Train page, pick how far to go and press **Train everything**. It gets th
 even with the page closed, as long as the app stays open. The page shows about how long each step takes and how long is left. The first numbers are guesses; after a run they come from your
 computer's own speed. The Studio does the same for maps.
 
-Training runs on the processor, so in the same number of minutes a model learns far less than it would on a graphics card. Every step goes by time or by rounds, so give the map and rhythm models
+Training runs on the graphics card. Without one, a model learns far less in the same number of minutes. Every step goes by time or by rounds, so give the map and rhythm models
 as much time as you can.
 
 ### While it trains
@@ -181,7 +187,7 @@ You can change your mind at any time, without starting over:
 - **Rules**: how many extra goes a model gets, whether the rest of its training is left out once it wins, when to end a step that no longer gets better on
   unseen maps, the most time for all of it, and what happens when a step fails. Set them before you start or change them on the way.
 
-A pause holds as long as the app stays open. It frees the processor, but not the memory. If you close the app, the step ends; the rhythm and map models can go
+A pause holds as long as the app stays open. It frees the processor and the graphics card, but not their memory. If you close the app, the step ends; the rhythm and map models can go
 on from their last save with "Carry on" in the list of steps.
 
 ### Getting past bsgen 1.5.3
@@ -312,7 +318,7 @@ at the end of training; `check` is for training you stopped early. The Models pa
 
 ## What is different from the Python version
 
-- Everything runs on the processor. There is no PyTorch, no CUDA and nothing to install but the programs above.
+- PyTorch is only used for graphics cards, straight from its libraries and without Python. On the processor the app does its own calculations.
 - The same seed gives another map than it did there, because chance is drawn differently. The models, rules and measurements give the same numbers.
 - Trained models are `.safetensors` files. `.pt` files from the Python version can't be used, and neither can its downloaded training set; get the maps again on the Train page.
   `.bsmodel` files, maps, replays and settings in `workspace/` carry over.

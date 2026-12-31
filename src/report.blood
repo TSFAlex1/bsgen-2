@@ -96,7 +96,7 @@ fn level_of(details: std.json.Value, name: str) -> Option<std.json.Value> {
 fn raw(v: std.json.Value, key: str, other: str) -> str { if v.get_view(key) is .Some(x) && bsgen.js.truthy(x) { x.encode() } else { other.clone() } }
 
 /// Everything the map page shows, for one map zip.
-pub fn full(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { std.sys.IoError, bsgen.beatmap.BadMap, bsgen.audio.NoSound, bsgen.Stopped } {
+pub fn full(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { std.sys.IoError, bsgen.beatmap.BadMap, bsgen.audio.NoSound, bsgen.Stopped } {
     let details = details_of(path)
     let l = bsgen.beatmap.load(path)?
     let info = l.info()?

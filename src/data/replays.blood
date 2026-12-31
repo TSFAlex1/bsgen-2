@@ -186,7 +186,7 @@ pub fn hits(things: [bsgen.player.Thing], m: Vec<f32>, t0: f64, height: f64, njs
 }
 
 /// What there is to hit and to avoid in a downloaded map, as the model sees it. `hands` knows how people turn their hands.
-pub fn things_of(l: bsgen.songfile.Level, hands: Option<view bsgen.labeler.Labeler>) -> Vec<bsgen.player.Thing> needs { std.tasks.Tasks } {
+pub fn things_of(l: bsgen.songfile.Level, hands: Option<view bsgen.labeler.Labeler>) -> Vec<bsgen.player.Thing> needs { std.tasks.Tasks, bsgen.nn.Card } {
     let plan: Option<Vec<u8>> = .None
     if hands is .Some(m) { plan = .Some(m.label(l.notes, l.bombs)) }
     bsgen.player.things(bsgen.ranked.Parts { notes: l.notes.clone(), bombs: l.bombs.clone(), walls: l.walls.clone(), arcs: [], chains: l.chains.clone() }, l.time_of(), 0.0, plan)
@@ -378,7 +378,7 @@ fn scores_of(d: bsgen.maps.Diff, f: bsgen.filters.Filters, pace: std.sync.Mutex<
 
 /// Downloads replays of one difficulty until it has as many as are wanted; gives how many were good. `here`: the numbers and accuracies of the
 /// plays of it that are here already, of which so many are `fitting`.
-fn get(data: str, l: Level, f: bsgen.filters.Filters, here: Vec<(i64, f64)>, fitting: u64, pace: std.sync.Mutex<Pace>, book: std.sync.Mutex<u64>) -> u64 needs { std.sys.Fs, bsgen.Web, std.sys.Clock, std.tasks.Tasks } fails { Unreachable } {
+fn get(data: str, l: Level, f: bsgen.filters.Filters, here: Vec<(i64, f64)>, fitting: u64, pace: std.sync.Mutex<Pace>, book: std.sync.Mutex<u64>) -> u64 needs { std.sys.Fs, bsgen.Web, std.sys.Clock, std.tasks.Tasks, bsgen.nn.Card } fails { Unreachable } {
     let most = f.num("per_level").to_u64()
     if fitting >= most { return 0 }
     let room = most - fitting
@@ -440,7 +440,7 @@ struct Work {
 }
 
 /// Downloads until there are enough. Goes on where it stopped.
-pub fn gather(data: str, replays: u64, workers: u64, after: f64) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Unreachable, std.sys.IoError } {
+pub fn gather(data: str, replays: u64, workers: u64, after: f64) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.nn.Card, bsgen.Web, bsgen.Watch } fails { Unreachable, std.sys.IoError } {
     std.sys.Fs.make_dir_all(folder(data))?
     let asked_file = "${folder(data)}/asked.txt"
     let asked: Set<str> = Set.new()
@@ -518,7 +518,7 @@ pub fn gather(data: str, replays: u64, workers: u64, after: f64) -> u64 needs { 
 }
 
 /// Puts the replays of the maps in use together, their movements in the file `to`.
-pub fn pack(data: str, to: str, hands: bsgen.labeler.Labeler) -> bsgen.player.Moments needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError } {
+pub fn pack(data: str, to: str, hands: bsgen.labeler.Labeler) -> bsgen.player.Moments needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.nn.Card, bsgen.Watch } fails { std.sys.IoError } {
     let rows = rows_for(data)
     let files = usable(data, wanted(data), rows)
     let out = bsgen.player.Moments { file: to.clone() }

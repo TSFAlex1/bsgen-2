@@ -2,8 +2,10 @@
 /// guess for the next run is better than for the first.
 namespace bsgen.pace
 
-/// Seconds for one of each, before this computer has done any.
-const USUAL: [(str, f64); 7] = [("maps", 0.6), ("replays", 0.6), ("check_rhythm", 128.0), ("check_map", 160.0), ("check_player", 48.0), ("fakes", 64.0), ("critic", 120.0)]
+/// Seconds for one of each on a laptop's RTX 4060, before this computer has done any.
+const USUAL: [(str, f64); 7] = [("maps", 0.6), ("replays", 0.6), ("check_rhythm", 16.0), ("check_map", 20.0), ("check_player", 6.0), ("fakes", 8.0), ("critic", 15.0)]
+/// Without a graphics card, for all but the downloads.
+const SLOWER: f64 = 8.0
 /// Songs a trainer checks its result on, and as many more, in time, to pick the best mixture with the original.
 pub const CHECKED: f64 = 100.0
 
@@ -30,11 +32,14 @@ pub fn remember(key: str, value: str) needs { std.sys.Fs, std.sys.Env } {
     bsgen.paths.write(book(), o.done()) ?? ()
 }
 
+/// What is remembered on the processor is kept apart.
+fn named(key: str, card: bool) -> str { if card || key == "maps" || key == "replays" { key.clone() } else { "${key}_cpu" } }
+
 /// Seconds for one of these.
 pub fn one(key: str) -> f64 needs { std.sys.Fs, std.sys.Env } {
-    let xs: Vec<f64> = [x.as_f64() ?? 0.0 for x in seen("${key}_cpu")]
+    let xs: Vec<f64> = [x.as_f64() ?? 0.0 for x in seen(named(key, bsgen.torch.known()))]
     if xs.len() > 0 { return bsgen.num.median(xs) }
-    for (k, v) in USUAL { if k == key { return v } }
+    for (k, v) in USUAL { if k == key { return if named(key, bsgen.torch.known()) == key { v } else { v * SLOWER } } }
     1.0
 }
 
@@ -70,15 +75,15 @@ pub fn Count.at(mut c: Count, done: u64) needs { std.sys.Fs, std.sys.Env, std.sy
 
 pub fn Count.done(c: Count, n: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let k = n.to_f64() - c.start
-    if k >= 5.0 && !(std.sys.Env.var_non_empty("BSGEN2_TELL") is .None) { remember("${c.key}_cpu", bsgen.js.number(bsgen.num.round_to((bsgen.paths.now() - c.from) / k, 3))) }
+    if k >= 5.0 && !(std.sys.Env.var_non_empty("BSGEN2_TELL") is .None) { remember(named(c.key, bsgen.torch.known()), bsgen.js.number(bsgen.num.round_to((bsgen.paths.now() - c.from) / k, 3))) }
 }
 
 /// Seconds for the test at the end of training one of the models.
 pub fn checking(kind: str, songs: f64) -> f64 needs { std.sys.Fs, std.sys.Env } { songs * one("check_$kind") }
 
 /// What the last few maps took: seconds before the first note, then for each second of song the placing (by Map.work) and the rest.
-pub fn usual_map(played: bool) -> Option<[f64; 3]> needs { std.sys.Fs, std.sys.Env } {
-    let rows: Vec<Vec<f64>> = [bsgen.js.nums(x) for x in seen(if played { "map_played_cpu" } else { "map_cpu" })]
+pub fn usual_map(played: bool, card: bool) -> Option<[f64; 3]> needs { std.sys.Fs, std.sys.Env } {
+    let rows: Vec<Vec<f64>> = [bsgen.js.nums(x) for x in seen(named(if played { "map_played" } else { "map" }, card))]
     rows.retain({ r => r.len() == 3 })
     if rows.len() == 0 { return .None }
     .Some([bsgen.num.median([r[0] for r in rows]), bsgen.num.median([r[1] for r in rows]), bsgen.num.median([r[2] for r in rows])])
@@ -116,6 +121,7 @@ pub fn estimate(step: str, given: [(str, i64)], to_get: Option<u64>, missing: bo
 /// The time one map takes: up to the first note, placing the notes, and everything after.
 pub struct Map {
     played: bool
+    card: bool
     usual: Option<[f64; 3]>
     work: f64
     /// The song's length.
@@ -130,8 +136,8 @@ pub struct Map {
     est: Option<(f64, f64)> = .None
 }
 
-pub fn Map.new(levels: u64, tries: u64, drafts: u64, played: bool) -> Map needs { std.sys.Fs, std.sys.Env } {
-    Map { played, usual: usual_map(played), work: levels.to_f64() * std.num.max(tries, 1).to_f64().pow(0.7) * std.num.max(drafts, 1).to_f64().pow(0.5) }
+pub fn Map.new(levels: u64, tries: u64, drafts: u64, played: bool, card: bool) -> Map needs { std.sys.Fs, std.sys.Env } {
+    Map { played, card, usual: usual_map(played, card), work: levels.to_f64() * std.num.max(tries, 1).to_f64().pow(0.7) * std.num.max(drafts, 1).to_f64().pow(0.5) }
 }
 
 fn share(xs: [(str, f64)]) -> f64 {
@@ -210,6 +216,6 @@ pub fn Map.left(mut m: Map, began: f64, levels: u64, now: f64) -> Option<f64> {
 
 pub fn Map.finished(m: Map, began: f64, now: f64) needs { std.sys.Fs, std.sys.Env } {
     if m.first is .Some(first) && m.last is .Some(last) && m.seconds is .Some(s) {
-        remember(if m.played { "map_played_cpu" } else { "map_cpu" }, bsgen.js.numbers([bsgen.num.round_to(first - began, 2), bsgen.num.round_to((last - first) / m.work / s, 5), bsgen.num.round_to((now - last) / s, 5)]))
+        remember(named(if m.played { "map_played" } else { "map" }, m.card), bsgen.js.numbers([bsgen.num.round_to(first - began, 2), bsgen.num.round_to((last - first) / m.work / s, 5), bsgen.num.round_to((now - last) / s, 5)]))
     }
 }
