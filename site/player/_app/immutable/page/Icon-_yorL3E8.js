@@ -1,0 +1,1 @@
+import{Ct as e,I as t,N as n,S as r,X as i,bt as a,g as o,gt as s,y as c,yt as l}from"./svelte-DAeDjot1.js";var[u,d]=s(),f=t(`<svg viewBox="0 0 24 24" aria-hidden="true"></svg>`);function p(t,s){a(s,!0);let d=u();var p=f();c(p,()=>d()[s.name],!0),e(p),i(()=>o(p,0,r(s.class?`icon ${s.class}`:`icon`))),n(t,p),l()}export{d as n,p as t};

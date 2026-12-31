@@ -19,10 +19,10 @@ const heard = () => { $('path', sound).setAttribute('d', film.muted ? CROSS : WA
 sound.onclick = () => { film.muted = !film.muted; heard(); if (!film.muted && film.paused) { paused = false; film.play().catch(() => {}); } };
 heard();
 
-// the whole song in BeatLeader's replayer; it's only loaded when someone asks for it, and goes away again when closed
+// The whole song in BeatLeader's replayer. player/ is a copy of it that knows the bot's name and picture, which their site can't show. It's only loaded when someone asks for it, and goes away again when closed
 const box = $('#replay'), stage = $('.stage'), file = p => new URL(p, location.href).href;
 // the number goes up when replay/map.zip changes, because browsers keep the old one for a day
-const url = 'https://replayer.beatleader.com/?' + new URLSearchParams({map: file('api/false-amber?v=2'), bsor: file('replay/false-amber.bsor'), autoplay: 'true'});
+const url = file('player/index.html') + '?' + new URLSearchParams({map: file('api/false-amber?v=2'), bsor: file('replay/false-amber.bsor'), autoplay: 'true'});
 let resume = false;
 $('#outside').href = url;
 $('#whole').onclick = () => {

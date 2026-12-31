@@ -1,0 +1,1 @@
+export{s as startupConfig}from"./protocol-DWnbHvIy.js";

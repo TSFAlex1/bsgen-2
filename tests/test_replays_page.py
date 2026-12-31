@@ -199,3 +199,13 @@ def test_replays_by_people_keep_their_player():
     theirs = ours.replace(b"\x05\x00\x00\x00bsgen", b"\x05\x00\x00\x00steam", 1)
     assert bsor.signed(theirs, 7) == theirs and bsor.read_bsor(bsor.signed(ours, 7)).info["player_id"] == "7"
     assert bsor.signed(b"no replay", 7) == b"no replay"
+
+
+def test_the_website_has_the_same_replayer_and_bot():
+    from pathlib import Path
+
+    from bsgen2 import relay
+    player = Path(relay.__file__).resolve().parent.parent / "site/player"
+    assert relay.WHO in (player / "index.html").read_text(encoding="utf-8"), "run scripts/site_replayer.py"
+    names = {p.relative_to(relay.HERE) for p in relay.HERE.rglob("*") if p.is_file()}
+    assert names == {p.relative_to(player) for p in player.rglob("*") if p.is_file()}

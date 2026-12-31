@@ -1,0 +1,21 @@
+"""Puts the app's copy of BeatLeader's replayer on the website, in site/player. Run it again after scripts/bundle_replayer.py.
+
+The files are the same ones; only the page also says who the bot is, because BeatLeader has no profile to show for it.
+"""
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from bsgen2 import relay  # noqa: E402
+
+OUT = ROOT / "site/player"
+if OUT.exists():
+    shutil.rmtree(OUT)
+shutil.copytree(relay.HERE, OUT)
+page = OUT / "index.html"
+page.write_text(page.read_text(encoding="utf-8").replace("<head>", "<head>" + relay.WHO, 1), encoding="utf-8")
+with open(OUT / "SOURCE.md", "a", encoding="utf-8") as f:
+    f.write("On the website, scripts/site_replayer.py also adds the bot's name and picture to index.html.\n")
+print(sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file()) // 1000000, "MB in", OUT)

@@ -1,6 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "redirects": [
+    {
+      "source": "/player/data/:file",
+      "destination": "https://cdn.envs.beatleader.com/:file",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/fonts/(.*)",
@@ -12,7 +19,7 @@
       ]
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!player/).*)",
       "headers": [
         {
           "key": "X-Content-Type-Options",
@@ -24,41 +31,33 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src https://replayer.beatleader.com; frame-ancestors 'none'; base-uri 'none'"
+          "value": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
         }
       ]
     },
     {
-      "source": "/replay/(.*)",
+      "source": "/player/(.*)",
       "headers": [
         {
-          "key": "Access-Control-Allow-Origin",
-          "value": "*"
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
         },
         {
-          "key": "Access-Control-Allow-Headers",
-          "value": "Range"
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
         },
         {
-          "key": "Access-Control-Expose-Headers",
-          "value": "Content-Range, Content-Length"
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data: https://cdn.envs.beatleader.com; frame-ancestors 'self'"
         }
       ]
     },
     {
-      "source": "/api/(.*)",
+      "source": "/player/_app/immutable/(.*)",
       "headers": [
         {
-          "key": "Access-Control-Allow-Origin",
-          "value": "*"
-        },
-        {
-          "key": "Access-Control-Allow-Headers",
-          "value": "Range"
-        },
-        {
-          "key": "Access-Control-Expose-Headers",
-          "value": "Content-Range, Content-Length"
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
         }
       ]
     }

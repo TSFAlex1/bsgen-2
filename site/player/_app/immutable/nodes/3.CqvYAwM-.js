@@ -1,0 +1,1 @@
+import{n as e,r as t}from"../chunks/DZD-hSu1.js";import{t as n}from"../chunks/BPYSXujD.js";var r=new Set([`$$slots`,`$$events`,`$$legacy`]);function i(i,a){let o=e(a,r);n(i,t(()=>o))}export{i as component};

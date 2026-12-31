@@ -1,0 +1,1 @@
+var e=new URLSearchParams(location.search).has(`renderFrame`),t=()=>document.hidden||e;export{e as n,t};

@@ -1,0 +1,1 @@
+var e=e=>e<0,t=e=>e>0;export{t as n,e as t};
