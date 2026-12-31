@@ -21,7 +21,8 @@ heard();
 
 // the whole song in BeatLeader's replayer; it's only loaded when someone asks for it, and goes away again when closed
 const box = $('#replay'), stage = $('.stage'), file = p => new URL(p, location.href).href;
-const url = 'https://replayer.beatleader.com/?' + new URLSearchParams({map: file('api/false-amber'), bsor: file('replay/false-amber.bsor'), autoplay: 'true'});
+// the number goes up when replay/map.zip changes, because browsers keep the old one for a day
+const url = 'https://replayer.beatleader.com/?' + new URLSearchParams({map: file('api/false-amber?v=2'), bsor: file('replay/false-amber.bsor'), autoplay: 'true'});
 let resume = false;
 $('#outside').href = url;
 $('#whole').onclick = () => {
