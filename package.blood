@@ -5,8 +5,8 @@ Package {
     src: "src"
     toolchain: "0.0.28"
     entry: "bsgen.main"
-    // only to start itself again after an update
-    ffi: Ffi {}
+    // to start itself again after an update, and for what only Windows can tell
+    ffi: Ffi { symbols: ["GetCurrentProcess", "GetDiskFreeSpaceExW", "SetPriorityClass"] }
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "image", source: .Blood }

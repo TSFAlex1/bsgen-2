@@ -10,7 +10,7 @@ tests hold this one to what that one gave. [What is different](#what-is-differen
 
 ## Start it
 
-Needs [Blood](https://github.com/anomalyco/blood) 0.0.28 to build it, and `ffmpeg` and `curl` to run it. `yt-dlp` is only for YouTube links, `git` only for updates.
+Needs [Blood](https://github.com/anomalyco/blood) 0.0.28 and `git` to build it, and `ffmpeg` and `curl` to run it. `yt-dlp` is only for YouTube links.
 Everything runs on the processor; graphics cards aren't used.
 
 Linux and macOS:
@@ -19,12 +19,22 @@ Linux and macOS:
 ./start.sh
 ```
 
-Windows: double-click `start.bat`. It hasn't been tried on Windows yet.
+Windows 10 and 11: double-click `start.bat`. On the first start it sets up what is missing. Blood comes from its own installer, for your user only. For the rest it
+asks first and uses `winget`:
+
+| What | Why | Download |
+| --- | --- | --- |
+| [Git](https://git-scm.com/download/win) | Blood gets its libraries with it | about 70 MB |
+| [LLVM](https://github.com/llvm/llvm-project/releases/latest) | Blood builds with its compiler and linker | about 400 MB |
+| [Visual Studio Build Tools](https://aka.ms/vs/17/release/vs_BuildTools.exe) with "Desktop development with C++" | Windows' own libraries | several GB |
+| [ffmpeg](https://ffmpeg.org/download.html) | reads the songs | about 200 MB |
+
+Blood calls its Windows version experimental. The app's was tested under Wine, not yet on a real Windows PC.
 
 The first start builds the app into `build/` and, for the first map, downloads the released bsgen 1.5 weights. It opens
-<http://127.0.0.1:7860> and only listens on your own computer. `start.sh` builds again whenever the code changed.
+<http://127.0.0.1:7860> and only listens on your own computer. `start.sh` and `start.bat` build again whenever the code changed.
 
-Without the app:
+Without the app (`start.bat` takes the same words):
 
 ```bash
 ./start.sh make song.mp3 --levels Hard=4,Expert=auto --out maps
@@ -67,7 +77,7 @@ The More page has two tabs. **Settings** is for the whole app: colors, size, sou
 unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and
 updates, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
 
-**Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" runs `start.sh` again, which builds the new version first and goes on in the same terminal.
+**Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" runs `start.sh` or `start.bat` again, which builds the new version first and goes on in the same window.
 The page opens again by itself. Your maps, models and settings stay. It needs
 a copy made with `git clone`, waits until nothing is being made or trained, and stops without touching anything if you changed the same files yourself.
 

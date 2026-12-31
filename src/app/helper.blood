@@ -6,10 +6,9 @@ namespace bsgen.helper
 pub enum End { Done(std.json.Value), Failed(str), Stopped }
 
 /// The copy of this program that is running, even when a newer one was put in its place.
-pub fn me() -> str needs { std.sys.Env } {
+pub fn me() -> str needs { std.sys.Process } {
     if std.os.linux() { return "/proc/self/exe" }
-    let .Some(b) = std.os.argv0_bytes() else { return "bsgen" }
-    std.text.from_utf8_lossy(b.view_of())
+    std.sys.Process.self_path() ?? "bsgen"
 }
 
 fn count_text(n: i64) -> str { "$n" }

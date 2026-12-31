@@ -702,18 +702,20 @@ fn train(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Opt
 
 /// The bytes that are free where the app keeps its things.
 fn free() -> Option<f64> needs { std.sys.Process, std.sys.Env } {
-    let c = std.sys.command("df")
-    for x in ["-Pk", bsgen.paths.home()] { std.sys.arg(mut c, x) }
+    // Windows has no program that tells, so this one does
+    let c = std.sys.command(if std.os.windows() { bsgen.helper.me() } else { "df" })
+    for x in [if std.os.windows() { "free" } else { "-Pk" }, bsgen.paths.home()] { std.sys.arg(mut c, x) }
     std.sys.timeout(mut c, 5_000_000_000)
     let r = std.sys.run_bytes(c, 65_536) catch { _ => return .None }
     let lines = std.text.from_utf8_lossy(r.stdout.view_of()).trim().split("\n")
+    if std.os.windows() { return bsgen.js.float(lines[lines.len() - 1].trim()) }
     let words = std.text.split_whitespace(lines[lines.len() - 1])
     if words.len() < 4 { return .None }
     if bsgen.js.float(words[3]) is .Some(k) { .Some(k * 1024.0) } else { .None }
 }
 
 /// Whether a program is on this computer.
-pub fn has_program(name: str) -> bool needs { std.sys.Fs, std.sys.Env } { (std.sys.Env.var_non_empty("PATH") ?? "").split(":").any({ d => d.len() > 0 && bsgen.hub.is_file("$d/$name") }) }
+pub fn has_program(name: str) -> bool needs { std.sys.Fs, std.sys.Env } { !(std.sys.which(name, .BinaryOnly) is .None) }
 
 fn device() -> bsgen.js.Obj needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
     let o = bsgen.js.Obj.new()
@@ -725,7 +727,7 @@ fn device() -> bsgen.js.Obj needs { std.sys.Fs, std.sys.Env, std.sys.Process, st
     o
 }
 
-fn platform() -> str { if std.os.linux() { "linux" } else { "darwin" } }
+fn platform() -> str { if std.os.linux() { "linux" } else if std.os.windows() { "win32" } else { "darwin" } }
 
 /// An update or a restart in the middle of something would break it.
 fn not_now(r: bsgen.room.Room) -> Option<Stop> {

@@ -39,8 +39,14 @@ pub fn size(folder: str) -> u64 needs { std.sys.Fs } {
     n
 }
 
+/// A path the way the app writes it. Only on Windows is "\\" more than a letter in a name.
+pub fn plain(p: str) -> str { if std.os.windows() { std.text.replace(p, "\\", "/") } else { p.clone() } }
+
 /// The last part of a path, and that without its ending.
-pub fn name(p: str) -> str { p.split("/")[p.split("/").len() - 1].clone() }
+pub fn name(p: str) -> str {
+    let parts = plain(p).split("/")
+    parts[parts.len() - 1].clone()
+}
 
 pub fn stem(p: str) -> str {
     let n = name(p)

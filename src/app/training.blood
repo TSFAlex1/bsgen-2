@@ -747,13 +747,14 @@ fn command(page: std.json.Value, id: str, given: std.json.Value) -> Vec<str> nee
 /// Runs a step's program to its end and gives its number.
 fn run_step(m: std.sync.Mutex<bsgen.room.Room>, args: [str], log: str, looks: str, append: bool) -> i64 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let polite = bsgen.options.get().polite
-    let c = std.sys.command(if polite { "nice" } else { bsgen.helper.me() })
-    if polite { for a in ["-n", "10", bsgen.helper.me()] { std.sys.arg(mut c, a) } }
+    let nice = polite && !std.os.windows()
+    let c = std.sys.command(if nice { "nice" } else { bsgen.helper.me() })
+    if nice { for a in ["-n", "10", bsgen.helper.me()] { std.sys.arg(mut c, a) } }
     for a in args { std.sys.arg(mut c, a) }
     let runs = bsgen.paths.runs()
-    c.env = .Some(bsgen.helper.env_list([("BSGEN2_TELL", "$runs/progress.json"), ("BSGEN2_ASK", "$runs/ask.json"), ("BSGEN2_LOOKS", looks.clone())]))
+    c.env = .Some(bsgen.helper.env_list([("BSGEN2_TELL", "$runs/progress.json"), ("BSGEN2_ASK", "$runs/ask.json"), ("BSGEN2_LOOKS", looks.clone()), ("BSGEN2_POLITE", if polite && std.os.windows() { "1" } else { "" })]))
     let to = std.sys.Stream.File { path: log.clone(), append }
-    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: to.clone(), stderr: to, own_group: false, reset_sigpipe: true })?
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: to.clone(), stderr: to, own_group: std.os.windows(), reset_sigpipe: true })?
     loop {
         let how = child.wait_within(300_000_000) catch { _ => .Some(std.sys.Exit.Unknown) }
         if how is .Some(h) {

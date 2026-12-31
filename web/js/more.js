@@ -112,7 +112,7 @@ async function about(root, app) {
       await new Promise(f => setTimeout(f, 1000)); if (!said.isConnected) return;
       try { if (same) { if ((await (await fetch('api/alive', {cache: 'no-store'})).json()).id === id) continue; } else await fetch(new URL('/api/alive', to), {mode: 'no-cors', cache: 'no-store'});
         store.set('said', 'The app was restarted'); return same ? location.reload() : location.assign(to); } catch {}
-      if (Date.now() - t0 > 40000) said.textContent = `Still starting. The new version is being built. ${S.platform === 'win32' ? 'The minimised window in the taskbar' : 'The terminal the app runs in'} shows what it’s doing, and this page opens again by itself.`;
+      if (Date.now() - t0 > 40000) said.textContent = `Still starting. The new version is being built. ${S.platform === 'win32' ? 'The window the app runs in' : 'The terminal the app runs in'} shows what it’s doing, and this page opens again by itself.`;
     }
   }
   A.updated ? updated() : look();

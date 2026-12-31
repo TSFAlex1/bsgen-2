@@ -1,0 +1,27 @@
+/// What Windows does in a way of its own.
+namespace bsgen.windows
+
+const BELOW_NORMAL: u32 = 0x4000
+
+pub extern service Kernel {
+    @target(os: "windows")
+    fn this_process() -> Option<std.ffi.MutPtr<u8>> = "GetCurrentProcess"
+    @target(os: "windows")
+    fn set_priority(process: Option<std.ffi.MutPtr<u8>>, class: u32) -> i32 = "SetPriorityClass"
+    @target(os: "windows")
+    fn disk_space(@ptr folder: [u16], mut mine: u64, mut all: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
+}
+
+/// Lets every other program on the computer go first.
+pub fn step_back() needs { Kernel } {
+    if std.os.target() is .Windows { let _ = Kernel.set_priority(Kernel.this_process(), BELOW_NORMAL) }
+}
+
+/// The bytes this user can still fill on the drive a folder is on.
+pub fn free(folder: str) -> Option<u64> needs { Kernel } {
+    if std.os.target() is .Windows {
+        let (mine, all, left) = (0u64, 0u64, 0u64)
+        let name = std.sys.utf8_to_utf16_nul(std.text.replace(folder, "/", "\\"))
+        if Kernel.disk_space(name, mut mine, mut all, mut left) != 0 { .Some(mine) } else { .None }
+    } else { .None }
+}
