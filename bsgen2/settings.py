@@ -4,6 +4,8 @@ The page is built from this list, so a new setting only has to be added here.
 """
 from bsgen import lightmodel, tokens
 
+from . import modes
+
 DIFFICULTIES = [dict(name="Easy", label="Easy", stars=3.0), dict(name="Normal", label="Normal", stars=4.5),
                 dict(name="Hard", label="Hard", stars=6.0), dict(name="Expert", label="Expert", stars=8.0),
                 dict(name="ExpertPlus", label="Expert+", stars=10.0)]
@@ -25,6 +27,10 @@ def flag(key, label, default, help):
     return dict(key=key, label=label, type="switch", default=default, help=help)
 
 
+def many(key, label, options, help):
+    return dict(key=key, label=label, type="many", options=[dict(value=v, label=t) for v, t in options.items()], default=[], help=help)
+
+
 def text(key, label, help, placeholder=""):
     return dict(key=key, label=label, type="text", default="", help=help, placeholder=placeholder)
 
@@ -43,6 +49,10 @@ GROUPS = [
         num("style_midspeed", "Midspeed", 0, 100, 5, 0, "Flowing dance-like maps at medium pace.", unit="%"),
         num("style_speed", "Speed", 0, 100, 5, 0, "Streams and fast swings. Songs that can be counted two ways use the faster count.", unit="%"),
         dict(key="mapper", label="Map like", type="mapper", default="", help="Leans on what the model learned from this mapper's maps."),
+    ]),
+    dict(id="modes", title="Game modes", note="One Saber, No Arrows, 90° and 360°", items=[
+        many("modes", "Also make", modes.MODES, "Each difficulty in more ways to play, in the same zip. They are made from the finished Standard map in a second, and can be added or taken away later on the map's page. "
+             "The site's ranking rules are only applied to Standard."),
     ]),
     dict(id="objects", title="Objects", note="What goes in besides notes", items=[
         pick("bomb_amount", "Bombs", AMOUNTS, "auto", "How many bombs for the star level, next to human maps."),
@@ -135,7 +145,7 @@ def check(given):
     for k, f in fields().items():
         v = given.get(k, f["default"])
         if v is None or v == "" or (f.get("auto") and v == "auto"):
-            out[k] = f["default"] if f["type"] in ("range", "switch", "select") and not f.get("auto") else None
+            out[k] = f["default"] if f["type"] in ("range", "switch", "select", "many") and not f.get("auto") else None
             continue
         if f["type"] in ("range", "number"):
             v = float(v)
@@ -146,6 +156,11 @@ def check(given):
             v = int(v) if f.get("step") and float(f["step"]).is_integer() and float(v).is_integer() else v
         elif f["type"] == "switch":
             v = bool(v)
+        elif f["type"] == "many":
+            known = [o["value"] for o in f["options"]]
+            if not isinstance(v, list) or any(x not in known for x in v):
+                raise ValueError(f"{f['label']} can't be {v!r}")
+            v = [k for k in known if k in v]
         elif f["type"] == "select":
             if v not in [o["value"] for o in f["options"]]:
                 raise ValueError(f"{f['label']} can't be {v!r}")
@@ -179,7 +194,7 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
     same = ("walls", "arc_boost", "candidates", "playtest", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
             "rhythm_cfg", "no_rhythm", "off_grid", "cfg", "temp", "top_p", "min_p", "xtc", "copy", "repeat", "dry", "max_loop", "music_fit",
             "pass_rating", "acc_rating", "tech_rating", "bpm", "offset_ms", "no_follow", "environment", "title", "artist", "format", "replay", "parallel",
-            "turn", "hold", "ranked_spread")
+            "turn", "hold", "ranked_spread", "modes")
     for k in same:
         setattr(a, k, s[k])
     for k in ("candidates", "star_tries", "rhythm_tries", "parallel"):

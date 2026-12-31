@@ -3,17 +3,20 @@ import {fill, h, api, about, store, icon, I} from './lib.js';
 // A map in BeatLeader's replayer, which runs from this computer (see relay.py). It shows the map straight from its zip, with every note
 // cut at its best. "AI bot" shows a replay instead, made once by a model of how people play. Nothing loads or plays before Play is pressed.
 // bot: for the Replays page, which starts with the replay and asks before making one; onplay is told when one is begun and when it is there.
-export default function preview({cover, onstate, bot, onplay} = {}) {
+export default function preview({cover, onstate, bot, onplay, modes = []} = {}) {
+  let mode = 'Standard'; // another game mode is only shown cut perfectly, the bot plays Standard
   const screen = h('div', {class: 'screen'}), bar = h('div', {class: 'under'}), box = h('section', {class: 'preview', 'aria-label': 'Map preview'}, screen, bar), wait = ms => new Promise(r => setTimeout(r, ms));
   let W = {state: 'none'}, shelf = 'library', bar0 = '', name = null, level = null, turn = 0, frame = null, shown = null, played = false, loaded = false, go = null; // go: null waits for Play, 'play' starts, 'still' opens paused at a moment
   const here = () => `${location.protocol}//${location.hostname}:${W.relay}`, at = p => `${here()}/bsgen/${shelf}/${encodeURIComponent(name)}/${p}`;
-  const link = () => { const q = new URLSearchParams(played ? {map: at('map.zip'), bsor: at('replay/' + W.replay.split('/').pop())} : {mapLink: at('map.zip'), difficulty: level, mode: 'Standard'}); return `${here()}/?${q}`; };
+  const hasMode = () => modes.some(m => m.there && m.name === mode && m.levels.includes(level));
+  const link = () => { const q = new URLSearchParams(played ? {map: at('map.zip'), bsor: at('replay/' + W.replay.split('/').pop())} : {mapLink: at('map.zip'), difficulty: level, mode: hasMode() ? mode : 'Standard'}); return `${here()}/?${q}`; };
   const curtain = (...kids) => { shown = frame = null; loaded = false; fill(screen, cover && h('img', {class: 'back', src: cover(name, shelf), alt: '', onerror: e => e.target.remove()}), h('div', {class: 'curtain'}, kids)); onstate?.(); };
   const say = m => frame?.contentWindow.postMessage({version: 1, ...m}, here());
   function under() {
     const pick = (on, text, title) => h('button', {'aria-pressed': String(played === on), title, onclick: () => { if (played !== on) { played = on; go = null; bot || store.set('played', on); run(); } }}, text);
-    const key = [name, level, shelf, played, !!frame, W.state, W.replay, W.part, W.relay].join('|'); if (key === bar0) return; bar0 = key; // drawn again only when something changed, so a button keeps its focus
+    const key = [name, level, shelf, played, !!frame, W.state, W.replay, W.part, W.relay, mode].join('|'); if (key === bar0) return; bar0 = key; // drawn again only when something changed, so a button keeps its focus
     fill(bar, h('div', {class: 'seg2', role: 'group', 'aria-label': 'How it is played'}, pick(false, 'Perfect', 'Every note is cut at its best'), pick(true, 'AI bot', 'By a model of how people play, with their timing and misses')),
+      !played && modes.some(m => m.there) && h('select', {'aria-label': 'Game mode', onchange: e => { mode = e.target.value; go = go && 'play'; draw(); }}, [['Standard', 'Standard'], ...modes.filter(m => m.there).map(m => [m.name, m.label])].map(([value, t]) => h('option', {value, selected: value === mode}, t))),
       h('div', {class: 'row'}, frame && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'),
         W.state === 'ready' && !bot && h('a', {href: `#replays/${shelf}/${encodeURIComponent(name)}/${level}`}, 'Statistics and pp'),
         W.state === 'ready' ? h('a', {class: 'button', href: W.replay, download: '', title: 'The bot’s replay of this difficulty as a .bsor file'}, icon(I.down, 16), 'Download replay')

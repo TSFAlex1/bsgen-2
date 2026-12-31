@@ -106,3 +106,30 @@ def fetch(text, most=400 << 20):
     finally:
         tmp.unlink(missing_ok=True)
     return out.stem
+
+
+def playlist(names, title):
+    """A Beat Saber playlist (.bplist) of maps in the library. The game's playlist mods find them by their hash once the maps are in the game too."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from bsgen import beatmap, bsor
+    songs, picture = [], None
+    for n in names:
+        p = paths.LIBRARY / f"{n}.zip"
+        with beatmap.open_map(p) as z:
+            info = beatmap.read_info(z)
+            if picture is None:
+                d = json.loads(z.read(beatmap._member(z, "Info.dat")).decode("utf-8-sig"))
+                try:
+                    im = Image.open(io.BytesIO(z.read(beatmap._member(z, d.get("_coverImageFilename") or d.get("coverImageFilename") or "cover.jpg")))).convert("RGB")
+                    im.thumbnail((256, 256))
+                    im.save(b := io.BytesIO(), "JPEG", quality=85)
+                    picture = "data:image/jpeg;base64," + base64.b64encode(b.getvalue()).decode()
+                except (OSError, KeyError, beatmap.MapError):
+                    pass
+        h = bsor.map_hash(p, info)
+        songs.append(dict(hash=h, levelid=f"custom_level_{h}", songName=info.song_name, levelAuthorName=info.mapper))
+    return dict(playlistTitle=title, playlistAuthor="bsgen 2", playlistDescription="", image=picture or "", songs=songs)

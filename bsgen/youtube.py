@@ -124,6 +124,36 @@ def video_url(text):
     return text
 
 
+MOST_LISTED = 200
+
+
+def listing(text):
+    """What is in a playlist: (its name, [{id, title, seconds}]). Nothing is downloaded."""
+    url = video_url(text)
+    m = re.search(r"[?&]list=([\w-]{2,64})", url or "")
+    if not m:
+        raise YouTubeError("That link has no playlist in it.")
+    if m[1].startswith("RD"):
+        raise YouTubeError("That's a mix YouTube makes up for each person, so it can't be read. Use a normal playlist.")
+    try:
+        import yt_dlp
+    except ImportError:
+        raise YouTubeError("YouTube links need yt-dlp: pip install yt-dlp[default,deno]") from None
+    opts = {"extract_flat": "in_playlist", "skip_download": True, "logger": _Silent(), "socket_timeout": 20, "playlistend": MOST_LISTED}
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/playlist?list={m[1]}", download=False)
+    except yt_dlp.utils.DownloadError as e:
+        raise YouTubeError("That playlist couldn't be read. It has to be public or unlisted. " + why_not(re.sub(r"\x1b\[[0-9;]*m", "", str(e)))) from None
+    out = []
+    for v in info.get("entries") or []:
+        if v and re.fullmatch(r"[\w-]{11}", v.get("id") or "") and v.get("title") not in ("[Private video]", "[Deleted video]") and v["id"] not in {x["id"] for x in out}:
+            out.append(dict(id=v["id"], title=str(v.get("title") or v["id"])[:200], seconds=int(v.get("duration") or 0) or None, long=(v.get("duration") or 0) > MAX_MINUTES * 60))
+    if not out:
+        raise YouTubeError("There is nothing to use in that playlist.")
+    return str(info.get("title") or "YouTube playlist")[:120], out
+
+
 def thumbnail(path):
     import io
     import requests

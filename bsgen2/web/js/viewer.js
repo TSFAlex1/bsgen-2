@@ -1,5 +1,6 @@
 import {fill, h, api, oops, toast, clock, fix, tempo, store, star, starHue, icon, I} from './lib.js';
 import preview from './preview.js';
+import rework from './rework.js';
 import {toGame} from './prefs.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
@@ -18,10 +19,13 @@ export default async function viewer(root, app, [name, want]) {
 
   // the map being played, made on the first visit
   let redrawProblems = null;
-  const show3d = preview({cover: (n, on) => `api/${on}/${encodeURIComponent(n)}/cover`, onstate: () => redrawProblems?.()});
+  const show3d = preview({cover: (n, on) => `api/${on}/${encodeURIComponent(n)}/cover`, onstate: () => redrawProblems?.(), modes: M.modes});
 
   // the song with everything worth a look marked on it
-  const marks = h('div', {class: 'marks'}), line = h('div', {class: 'timeline'}, wave(M.wave, {energy: M.bands, seconds: M.seconds, height: 64}), marks);
+  const seek = t => show3d.ready && show3d.seek(t);
+  const redo = rework(name, M, {level: () => L, seek, reload: () => { if (root.isConnected) { leave(); root.replaceChildren(); viewer(root, app, [name, L.name]).then(off => { later = off; }).catch(oops); } }});
+  const marks = h('div', {class: 'marks'}), line = h('div', {class: 'timeline'}, wave(M.wave, {energy: M.bands, seconds: M.seconds, height: 64}), redo.layer, marks);
+  let later = null; const leave = () => { show3d.close(); redo.close(); later?.(); later = null; };
 
   const tabs = h('div', {class: 'tabs', role: 'tablist'}), body = h('div', {class: 'read'}), tiles = h('div', {class: 'tiles'});
   const tile = (k, v, note) => h('div', null, h('span', null, k), h('b', null, v), note && h('small', null, note));
@@ -45,7 +49,7 @@ export default async function viewer(root, app, [name, want]) {
     draw(); return box;
   }
   function show(l) {
-    L = l; show3d.show(name, l.name);
+    L = l; show3d.show(name, l.name); redo.show();
     fill(tabs, ...M.levels.map(x => h('button', {role: 'tab', 'aria-selected': String(x === L), onclick: () => show(x)}, x.label, star(x.stars))));
     fill(marks, ...L.problems.filter(p => p.level !== 'info').map(p => h('i', {class: p.level, style: {left: p.time / M.seconds * 100 + '%'}})));
     const c = L.counts, m = Object.fromEntries(L.metrics.map(x => [x.key, x]));
@@ -60,6 +64,7 @@ export default async function viewer(root, app, [name, want]) {
     drawP();
     const human = L.metrics.filter(x => 'ok' in x), D = M.details || {}, R = D.request;
     fill(body,
+      redo.part, redo.modes,
       rules(),
       human.length ? panel('Next to maps by people', `${human.filter(x => x.ok).length} of ${human.length} measurements fall where the middle 80% of human maps at this star level do.`, h('div', {class: 'key'}, h('span', null, h('i', {class: 'band'}), 'People’s range'), h('span', null, h('i', {class: 'mid'}), 'Typical'), h('span', null, h('i', {class: 'dot'}), 'This map')), ranges(L.metrics)) : panel('Measurements', null, ranges(L.metrics)),
       h('div', {class: 'stack'},
@@ -76,5 +81,5 @@ export default async function viewer(root, app, [name, want]) {
   fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
     h('div', {class: 'front'}, show3d.box, h('div', {class: 'song-line'}, line)), tiles, body);
   show(L);
-  return () => show3d.close();
+  return leave;
 }

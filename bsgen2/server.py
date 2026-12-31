@@ -22,7 +22,7 @@ from starlette.convertors import StringConvertor, register_url_convertor
 from . import __version__, options, pace, paths, relay, settings, shelf
 from .data import catalog, replays as plays_of
 from . import models as kept
-from .jobs import CARD, Job, Queue, explain
+from .jobs import CARD, Job, Queue, Rewrite, explain
 
 WEB = Path(__file__).with_name("web")
 AUDIO = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus", ".wma", ".aiff"}
@@ -264,6 +264,16 @@ async def add_youtube_cookies(file: UploadFile = File(...)):
     return youtube_login()
 
 
+@app.post("/api/youtube/list")
+def youtube_list(what: dict = Body(...)):
+    from bsgen.youtube import YouTubeError, listing
+    try:
+        title, videos = listing(what.get("url"))
+    except YouTubeError as e:
+        raise HTTPException(400, str(e)) from None
+    return dict(title=title, videos=videos)
+
+
 # maps being made
 
 @app.post("/api/jobs")
@@ -281,7 +291,7 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         youtube = yt.video_url(r["youtube"])
         if not youtube:
             raise HTTPException(400, "That doesn't look like a YouTube link.")
-        title = "YouTube song"
+        title = str(r.get("title") or "YouTube song")[:200]
     else:
         raise HTTPException(400, "Add a song first.")
     levels = r.get("levels") or []
@@ -379,6 +389,104 @@ def map_report(name: str):
         while len(reports) > 12:
             reports.pop(next(iter(reports)))
     return Response(reports[key], media_type="application/json")
+
+
+def not_changing(name):
+    if any(isinstance(j, Rewrite) and j.state in ("queued", "running") and j.path.stem == name for j in queue.jobs.values()):
+        raise HTTPException(409, "A part of this map is being rewritten. Wait for it, or stop it in the studio.")
+
+
+def map_changed(name, levels=()):
+    """Replays of difficulties with other notes go. The others are written again, as they carry the map's hash."""
+    from bsgen import botplay
+    forget_plays(name, "library")
+    p = paths.LIBRARY / f"{name}.zip"
+    for difficulty, r in shelf.replays_of(p).items():
+        try:
+            if difficulty not in levels:
+                with playing:
+                    botplay.refresh(r, p, difficulty)
+                continue
+        except Exception as e:
+            print(f"{r.name} doesn't fit the map any more: {e}")
+        r.unlink(missing_ok=True)
+
+
+@app.post("/api/library/{name}/modes")
+def set_modes(name: str, what: dict = Body(...)):
+    from . import redo
+    p, want = on_shelf(name), what.get("modes")
+    not_changing(name)
+    if not isinstance(want, list):
+        raise HTTPException(400, "Say which game modes.")
+    redo.switch(p, [str(m) for m in want])
+    map_changed(name)
+    return dict(ok=True)
+
+
+@app.post("/api/library/{name}/rewrite")
+def rewrite_part(name: str, what: dict = Body(...)):
+    """One part of a difficulty is mapped again, in the queue with the maps."""
+    from . import redo
+    p = on_shelf(name)
+    difficulty, rhythm = what.get("difficulty"), what.get("rhythm", "keep")
+    start, end = float(what.get("start", 0)), float(what.get("end", 0))
+    if difficulty not in shelf.LEVELS or rhythm not in ("keep", "new") or not (0 <= start < 36000 and 0 < end < 36000):
+        raise HTTPException(400, "That part can't be rewritten.")
+    if not redo.SHORTEST <= end - start <= redo.LONGEST:
+        raise HTTPException(400, f"Pick a part between {redo.SHORTEST:.0f} second and {redo.LONGEST / 60:.0f} minutes long.")
+    if train_running():
+        raise HTTPException(409, "Training is using the graphics card. Stop it or wait for it to finish.")
+    dev = "cuda" if device_info()["cuda"] else "cpu"
+    part = dict(difficulty=difficulty, start=start, end=end, rhythm=rhythm, variety=min(max(float(what.get("variety", 1)), 0.6), 1.5), drafts=4 if dev == "cuda" else 2, dev=dev)
+    return queue.add(Rewrite(p, part, map_changed, title=f"Part of {name}", levels=1, names=[difficulty], stars=[None], kind="rewrite", map=name, start=start, end=end)).view()
+
+
+@app.post("/api/library/{name}/undo")
+def undo_change(name: str):
+    from . import redo
+    p = on_shelf(name)
+    not_changing(name)
+    levels = redo.undo(p)
+    map_changed(name, levels)
+    return dict(levels=levels)
+
+
+def picked(what):
+    names = what.get("names")
+    if not isinstance(names, list) or not 0 < len(names) <= 500:
+        raise HTTPException(400, "Pick some maps first.")
+    return [on_shelf(str(n)) for n in dict.fromkeys(names)]
+
+
+def list_title(what):
+    return str(what.get("title") or "bsgen 2 maps").strip()[:120] or "bsgen 2 maps"
+
+
+@app.post("/api/playlist")
+def make_playlist(what: dict = Body(...)):
+    return Response(json.dumps(shelf.playlist([p.stem for p in picked(what)], list_title(what)), ensure_ascii=False), media_type="application/json")
+
+
+@app.post("/api/playlist/game")
+def playlist_into_game(request: Request, what: dict = Body(...)):
+    at_home(request)
+    zips = picked(what)
+    return dict(file=str(options.playlist_to_game(shelf.playlist([p.stem for p in zips], list_title(what)), zips)))
+
+
+@app.post("/api/zips")
+def many_zips(what: dict = Body(...)):
+    """Several maps in one download, each still a zip of its own."""
+    import zipfile
+    from starlette.background import BackgroundTask
+    zips = picked(what)
+    f, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(f)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+        for p in zips:
+            z.write(p, p.name)
+    return FileResponse(tmp, filename="bsgen 2 maps.zip", background=BackgroundTask(Path(tmp).unlink, missing_ok=True))
 
 
 def member(name, find, on="library"):
@@ -615,6 +723,10 @@ def remove_replays(name: str):
 @app.delete("/api/{on:shelf}/{name}")
 def remove_map(on: str, name: str):
     p = on_shelf(name, on=on)
+    if on == "library":
+        not_changing(name)
+        from . import redo
+        shutil.rmtree(redo.undo_folder(p), ignore_errors=True)
     forget_plays(name, on)
     for r in shelf.replays_of(p).values():
         r.unlink(missing_ok=True)

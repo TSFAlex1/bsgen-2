@@ -133,6 +133,27 @@ def to_game(zip_path, folder=None):
     return out, True
 
 
+def playlist_to_game(what, zips):
+    """Puts the maps and a playlist of them into the game. -> its file"""
+    root = Path(get()["game_folder"] or "-")
+    if not root.is_dir():
+        raise ValueError("Beat Saber's folder isn't there. Choose it under More, Settings.")
+    for z in zips:
+        to_game(z)
+    lists = root.parent.parent / "Playlists"  # next to Beat Saber_Data
+    if root.parent.name != "Beat Saber_Data":
+        raise ValueError("The maps are in the game now, but there is no place for the playlist next to that folder. Download the playlist instead.")
+    lists.mkdir(exist_ok=True)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", what["playlistTitle"]).strip(" .")[:80] or "playlist"
+    k, out = 1, lists / f"{name}.bplist"
+    text = json.dumps(what, ensure_ascii=False)
+    while out.exists() and out.read_text(encoding="utf-8", errors="replace") != text:
+        k += 1
+        out = lists / f"{name} {k}.bplist"
+    out.write_text(text, encoding="utf-8")
+    return out
+
+
 def finished(zip_path):
     """After a map is made. -> a line for its log, or None. A folder that went away mustn't make a good map look failed."""
     o = get()

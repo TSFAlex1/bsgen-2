@@ -2,11 +2,12 @@ import preview from './preview.js';
 import {fill, $, h, api, toast, oops, clock, about, fix, tempo, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
 import {wave} from './charts.js';
 import {app as _app, follow, forget} from './app.js';
+import * as many from './batch.js';
 
 const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
 export default async function studio(root, app) {
   const {meta} = app, defs = Object.fromEntries(meta.groups.flatMap(g => g.items).map(i => [i.key, i]));
-  const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, yt: app.yt || '', cover: null, preset: store.get('preset', 'balanced')};
+  const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, batch: app.batch || null, yt: app.yt || '', cover: null, preset: store.get('preset', 'balanced')};
   if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, auto: false, njs: null, offset: null}));
   const save = () => { store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
   const value = k => S.values[k] ?? defs[k].default;
@@ -22,7 +23,17 @@ export default async function studio(root, app) {
 
   // song
   const songBox = h('section', {class: 'song'});
-  const pickFile = h('input', {type: 'file', accept: AUDIO, id: 'song-file', class: 'sr', onchange: e => e.target.files[0] && load(e.target.files[0])});
+  const pickFile = h('input', {type: 'file', accept: AUDIO, id: 'song-file', multiple: true, class: 'sr', onchange: e => { loadAll([...e.target.files]); e.target.value = ''; }});
+  const batchOn = B => { S.batch = app.batch = B; if (B) { S.song = app.song = null; S.yt = app.yt = ''; } drawSong(); drawLevels(); summary(); };
+  const redrawBatch = () => { if (root.isConnected && S.batch === app.batch) { drawSong(); summary(); } };
+  function loadAll(files) {
+    const songs = files.filter(f => !/\.zip$/i.test(f.name)); if (files.length === 1) return load(files[0]); if (!songs.length) return;
+    if (songs.length > 100) { toast('100 songs at a time are the most.', true); songs.length = 100; }
+    const B = many.fromFiles(songs, () => redrawBatch()); batchOn(B);
+  }
+  async function readList(e) {
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Reading…'; try { batchOn(await many.fromList(S.yt)); } catch (x) { oops(x); b.disabled = false; b.textContent = 'Use the playlist'; }
+  }
   async function load(file) {
     if (/\.zip$/i.test(file.name)) { const f = new FormData(); f.append('file', file); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (e) { oops(e); } return; }
     const f = new FormData(); f.append('file', file);
@@ -66,12 +77,13 @@ export default async function studio(root, app) {
     return box;
   }
   function drawSong() {
+    if (S.batch) { songBox.classList.remove('empty-song'); return many.draw(songBox, S.batch, {change: () => { drawSong(); summary(); }, close: () => batchOn(null)}); }
     const s = S.song;
     songBox.classList.toggle('empty-song', !s);
     if (!s) {
-      const yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = app.yt = e.target.value.trim(); summary(); }});
-      return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
-        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose a file'), yt), ytLogin('yt-file', false)));
+      const list = h('button', {class: 'big', hidden: !many.listOf(S.yt), onclick: readList}, 'Use the playlist'), yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link or playlist', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = app.yt = e.target.value.trim(); list.hidden = !many.listOf(S.yt); summary(); }});
+      return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'One, or many at once. MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
+        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose files'), yt, list), ytLogin('yt-file', false)));
     }
     const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? tempo(s.bpm) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
@@ -84,7 +96,7 @@ export default async function studio(root, app) {
       s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),
         h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.auto = true); save(); drawLevels(); summary(); toast('Stars set to auto'); }}, 'Use these')));
   }
-  for (const [ev, on] of [['dragover', 1], ['dragleave', 0], ['drop', 0]]) root.addEventListener(ev, e => { e.preventDefault(); root.classList.toggle('over', !!on); if (ev === 'drop' && e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
+  for (const [ev, on] of [['dragover', 1], ['dragleave', 0], ['drop', 0]]) root.addEventListener(ev, e => { e.preventDefault(); root.classList.toggle('over', !!on); if (ev === 'drop' && e.dataTransfer.files[0]) loadAll([...e.dataTransfer.files]); });
 
   // difficulties
   const levelsBox = h('section', {class: 'panel levels'});
@@ -122,6 +134,7 @@ export default async function studio(root, app) {
     } else if (d.type === 'switch') body = [h('label', {class: 'switch'}, h('input', {type: 'checkbox', id, checked: !!v, onchange: e => put(e.target.checked)}), h('i'))];
     else if (d.type === 'select') body = d.options.length <= 5 ? [h('div', {class: 'seg', role: 'radiogroup', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'radio', name: id, checked: v === o.value, onchange: () => put(o.value)}), h('span', null, o.label))))]
       : [h('select', {id, onchange: e => put(e.target.value)}, d.options.map(o => h('option', {value: o.value, selected: v === o.value}, o.label)))];
+    else if (d.type === 'many') body = [h('div', {class: 'toggles', role: 'group', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'checkbox', checked: v.includes(o.value), onchange: e => { const x = d.options.map(q => q.value).filter(q => q === o.value ? e.target.checked : value(d.key).includes(q)); put(x.length ? x : null); }}), h('span', null, o.label))))];
     else if (d.type === 'mapper') { body = [h('input', {id, type: 'text', list: 'mappers', value: v || '', placeholder: 'Anyone', onchange: e => { const x = e.target.value.trim().toLowerCase(); if (x && mappers && !mappers.includes(x)) { toast('The model doesn’t know that mapper. Pick one from the list.', true); e.target.value = ''; put(''); } else put(x); }}), h('datalist', {id: 'mappers'}, (mappers || []).map(m => h('option', {value: m})))]; }
     else body = [h('input', {id, type: d.type === 'number' ? 'number' : 'text', step: 'any', value: v ?? '', placeholder: d.placeholder || '', onchange: e => put(d.type === 'number' ? (e.target.value === '' ? null : +e.target.value) : e.target.value.trim())})];
     row.append(h('div', {class: 'what'}, h('div', null, h('label', {for: id}, d.label), reset), h('p', null, d.help)), h('div', {class: 'how'}, body));
@@ -138,7 +151,7 @@ export default async function studio(root, app) {
   const presetNote = h('p', {class: 'dim'}), presetsBox = h('div', {class: 'presets'});
   function drawPresets() {
     const now = meta.presets.find(p => p.id === S.preset);
-    fill(presetsBox, meta.presets.map(p => h('button', {'aria-pressed': String(p === now), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); drawPresets(); summary(); }}, p.label)));
+    fill(presetsBox, meta.presets.map(p => h('button', {'aria-pressed': String(p === now), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment', 'modes']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); drawPresets(); summary(); }}, p.label)));
     presetNote.textContent = now ? `${now.label}: ${now.note.replace(/^./, c => c.toLowerCase())}.` : 'Your own mix.';
   }
 
@@ -146,28 +159,34 @@ export default async function studio(root, app) {
   const side = h('aside', {class: 'make'}), dock = h('div', {class: 'dock'}), sum = h('div'), live = h('div', {class: 'live', 'aria-live': 'off'});
   const coverIn = h('input', {type: 'file', id: 'cover', class: 'sr', accept: '.jpg,.jpeg,.png,.webp', onchange: e => { S.cover = e.target.files[0] || null; summary(); }});
   function summary() {
-    const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), ready = (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt;
+    const on = S.levels.filter(l => l.on), changed = Object.keys(S.values).filter(k => defs[k] && S.values[k] !== defs[k].default), B = S.batch, ready = B ? many.ready(B) : (S.song && !['sending', 'reading', 'failed'].includes(S.song.state)) || S.yt, count = B ? B.songs.filter(s => s.on).length : 1;
     const style = ['acc', 'tech', 'midspeed', 'speed'].map(k => [k, value('style_' + k)]).filter(x => x[1]), tot = style.reduce((a, x) => a + x[1], 0);
-    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[(value('replay') ? 'map_played' : 'map') + (cuda ? '' : '_cpu')], secs = S.song?.seconds, takes = pace && secs && on.length ? pace[0] + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
-    fill(sum, h('h2', null, on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
+    const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[(value('replay') ? 'map_played' : 'map') + (cuda ? '' : '_cpu')], secs = B ? many.seconds(B) : S.song?.seconds, takes = pace && secs && on.length ? pace[0] * count + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
+    fill(sum, h('h2', null, B && on.length ? `${count} ${count === 1 ? 'map' : 'maps'}, ${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'} each` : on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, starTag(l)))),
-      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], value('modes').length > 0 && ['Game modes', ['Standard', ...defs.modes.options.filter(o => value('modes').includes(o.value)).map(o => o.label)].join(', ')], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('div', {class: 'what2'}, h('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'What to make'}, defs.replay.options.map(o => h('label', null, h('input', {type: 'radio', name: 'make-what', checked: value('replay') === o.value, onchange: () => { if (o.value) S.values.replay = true; else delete S.values.replay; save(); drawGroups(); summary(); $('.what2 input:checked', side)?.focus(); }}), h('span', null, o.label)))),
         h('p', {class: 'dim'}, value('replay') ? 'The bot plays every difficulty too, so it takes longer.' : 'You can still make replays afterwards, from the finished map.')),
-      h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, value('replay') ? 'Make the map and replays' : 'Make the map'),
-      !ready && h('p', {class: 'dim'}, S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
-      h('div', {class: 'row small'}, h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
+      h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, B ? `Make ${count} ${count === 1 ? 'map' : 'maps'}` : value('replay') ? 'Make the map and replays' : 'Make the map'),
+      !ready && h('p', {class: 'dim'}, B ? 'Reading the songs…' : S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
+      h('div', {class: 'row small'}, !B && h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
     drawDock(_app.job);
   }
   function drawDock(j) {
     const on = j && ['queued', 'running'].includes(j.state), go = $('#go', side);
-    fill(dock, on ? [h('b', null, j.left == null ? `${Math.round(j.part * 100)}%` : `${about(j.left)} left`), h('div', {class: 'bar'}, h('i', {style: {width: j.part * 100 + '%'}}))] : h('button', {class: 'go', disabled: go?.disabled, onclick: () => { make(); side.scrollIntoView({behavior: 'smooth'}); }}, 'Make the map'));
+    fill(dock, on ? [h('b', null, j.left == null ? `${Math.round(j.part * 100)}%` : `${about(j.left)} left`), h('div', {class: 'bar'}, h('i', {style: {width: j.part * 100 + '%'}}))] : h('button', {class: 'go', disabled: go?.disabled, onclick: () => { make(); side.scrollIntoView({behavior: 'smooth'}); }}, S.batch ? 'Make the maps' : 'Make the map'));
   }
   async function make() {
     const b = $('#go', side); b.disabled = true;
-    const f = new FormData(); f.append('request', JSON.stringify({song: S.song?.id, youtube: S.song ? null : S.yt, levels: S.levels.filter(l => l.on).map(({name, stars, auto, njs, offset}) => ({name, stars: auto ? null : stars, njs, offset})), settings: S.values}));
+    const levels = S.levels.filter(l => l.on).map(({name, stars, auto, njs, offset}) => ({name, stars: auto ? null : stars, njs, offset}));
+    if (S.batch) {
+      const B = S.batch, jobs = await many.send(B, levels, S.values); b.disabled = false;
+      if (jobs.length) { B.closed = true; app.group = {title: B.name, ids: jobs.map(j => j.id)}; store.set('group', app.group); batchOn(null); if (!_app.following) follow(jobs[0].id); drawQueue(); scrollTo({top: 0, behavior: 'smooth'}); }
+      return;
+    }
+    const f = new FormData(); f.append('request', JSON.stringify({song: S.song?.id, youtube: S.song ? null : S.yt, levels, settings: S.values}));
     if (S.cover) f.append('cover', S.cover);
-    try { const j = await api('jobs', f); if (_app.following) toast('Added to the queue'); else { drawJob(j); follow(j.id); } } catch (e) { oops(e); }
+    try { const j = await api('jobs', f); if (_app.following) { toast('Added to the queue'); drawQueue(); } else { drawJob(j); follow(j.id); } } catch (e) { oops(e); }
     b.disabled = false;
   }
   const STAGE = {queued: 'Waiting', listening: 'Listening to the song', rhythm: 'Writing the rhythm', mapping: 'Placing notes', lights: 'Making the lights', replay: 'Playing the map', saving: 'Saving', done: 'Done'};
@@ -176,6 +195,7 @@ export default async function studio(root, app) {
   const doneBox = h('section', {class: 'finished', hidden: true}), NAMES = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus'];
   let show3d = null, doneFor = null;
   function drawDone(j) {
+    if (j?.what.kind === 'rewrite') j = null; // its page shows it
     if (j?.state !== 'done' || !j.result) { if (doneFor) { doneFor = null; show3d.close(); doneBox.hidden = true; doneBox.replaceChildren(); } return; }
     if (doneFor === j.id) return;
     show3d?.close(); doneFor = j.id; doneBox.hidden = false; show3d = preview({cover: (n, on) => `api/${on}/${encodeURIComponent(n)}/cover`});
@@ -184,11 +204,21 @@ export default async function studio(root, app) {
     fill(doneBox, h('header', null, h('div', {class: 'grow'}, h('h2', null, 'Your map is ready'), h('p', null, j.title)), levels.length > 1 && tabs, h('a', {class: 'button', href: '#map/' + encodeURIComponent(j.result)}, 'Full report')), show3d.box);
     pick(levels.at(-1));
   }
+  // what waits behind the map being made, and what a batch has made so far
+  const upnext = h('div', {class: 'upnext'}); let queueKey = '';
+  async function drawQueue() {
+    const all = await api('jobs').catch(() => null); if (!all || !root.isConnected) return;
+    const waiting = all.filter(j => j.state === 'queued').reverse(), G = app.group ||= store.get('group', null), mine = G ? all.filter(j => G.ids.includes(j.id)) : [], done = mine.filter(j => j.state === 'done' && j.result), open = mine.some(j => ['queued', 'running'].includes(j.state));
+    fill(upnext, waiting.length > 0 && [h('header', null, h('h3', null, `${waiting.length} waiting`), waiting.length > 1 && h('button', {class: 'quiet', onclick: async () => { for (const j of waiting) await api(`jobs/${j.id}/stop`, undefined, 'POST').catch(oops); drawQueue(); }}, 'Stop all')),
+      h('ol', null, waiting.map(j => h('li', null, h('span', null, j.title), h('button', {class: 'quiet', 'aria-label': `Take ${j.title} out of the queue`, onclick: () => api(`jobs/${j.id}/stop`, undefined, 'POST').then(drawQueue).catch(oops)}, 'Remove'))))],
+      G && done.length > 1 && h('div', {class: 'groupdone'}, h('p', null, h('b', null, `${done.length} of ${mine.length} maps ready`), open ? ' so far' : ''), h('button', {onclick: () => { app.picked = {names: done.map(j => j.result), title: G.title}; app.go('library'); }}, 'Playlist and downloads')));
+  }
   let loginAgain = null;
   function drawJob(j) {
+    const key = j ? j.id + j.state : ''; if (key !== queueKey) { queueKey = key; drawQueue(); }
     drawDone(j); drawDock(j); if (!j) return fill(live, );
     const on = ['queued', 'running'].includes(j.state);
-    fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on ? clock(j.seconds) : `${j.state === 'done' ? 'made in ' : ''}${clock(j.seconds)}`)),
+    fill(live, h('header', null, h('h3', null, on ? STAGE[j.stage] : {done: j.what.kind === 'rewrite' ? 'The part is rewritten' : 'Ready to play', failed: 'That didn’t work', stopped: 'Stopped'}[j.state]), h('span', null, on ? clock(j.seconds) : `${j.state === 'done' ? 'made in ' : ''}${clock(j.seconds)}`)),
       on && h('div', {class: 'eta'}, h('b', null, j.state === 'queued' ? 'Waiting for the map before it' : j.left == null ? 'Working out how long…' : `${about(j.left)} left`), j.state === 'running' && h('span', null, `${Math.round(j.part * 100)}%`)),
       h('div', {class: 'bar ' + j.state}, h('i', {style: {width: j.part * 100 + '%'}})),
       Object.entries(j.bars).map(([n, b]) => h('div', {class: 'mini'}, h('span', null, n.replace('ExpertPlus', 'Expert+')), h('div', {class: 'bar'}, h('i', {style: {width: b.done / b.total * 100 + '%'}})), h('em', null, Math.round(b.done / b.total * 100) + '%'))),
@@ -200,7 +230,7 @@ export default async function studio(root, app) {
   const drawJobLater = j => { if (!_app.following) drawJob({..._app.job, ...j, log: _app.job?.log}); };
   app.listeners.add(drawJob);
 
-  side.append(h('div', {class: 'panel'}, sum, live));
+  side.append(h('div', {class: 'panel'}, sum, live, upnext));
   root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
   drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
   if (app.job?.state === 'done') api('jobs/' + app.job.id).catch(e => { if (/isn't in the list/.test(e.message)) forget(app.job); }); // its map may be deleted by now

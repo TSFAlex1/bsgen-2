@@ -6,6 +6,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import options, pace
 
@@ -74,10 +75,29 @@ class Job:
         a = self.args
         return dict(self.what, stars=a.stars, names=a.difficulty, levels=len(a.stars)) if getattr(a, "stars", None) and len(a.stars) == len(a.difficulty or ()) else self.what
 
+    def left_now(self):
+        return self.pace.left(self.began, self.what["levels"])
+
+    def work(self, model):
+        """Makes the map with `model` and says which file it is."""
+        from bsgen import generate
+
+        def progress(*x):
+            self.progress(*x)
+        progress.check = self.check
+        out = generate.run(self.args, model, log=self.say, progress=progress)
+        self.result = Path(out).stem
+        side = Path(out).with_suffix("") / "details.json"
+        if side.exists():  # what the page asked for, so that it can be asked for again
+            side.write_text(json.dumps(dict(json.loads(side.read_text()), request=self.what["request"], took=round(time.time() - self.began))))
+        if line := options.finished(out):
+            self.log.append((round(time.time() - self.began, 1), line))
+        self.pace.finished(self.began)
+
     def view(self, since=0):
         now = self.ended or time.time()
         spent, part = (now - self.began if self.began else 0), self.part()
-        left = self.pace.left(self.began, self.what["levels"]) if self.state == "running" else None
+        left = self.left_now() if self.state == "running" else None
         if left is not None:
             part = spent / (spent + left)
         if self.state == "running":
@@ -85,6 +105,31 @@ class Job:
         return dict(id=self.id, title=self.title, state=self.state, stage=self.stage, part=part, error=self.error, result=self.result,
                     seconds=round(spent, 1), left=None if left is None else round(left),
                     bars={k: dict(done=d, total=t) for k, (d, t) in self.bars.items()}, log=list(self.log)[since:], lines=len(self.log), what=self.now())
+
+
+class Rewrite(Job):
+    """One part of a finished map, written again."""
+
+    def __init__(self, path, part, after, **what):
+        super().__init__(SimpleNamespace(device=part["dev"], candidates=part["drafts"]), what.pop("title"), what)
+        self.path, self.how, self.after = Path(path), part, after
+
+    def left_now(self):
+        done = sum(d / max(t, 1) for d, t in self.bars.values())
+        spent = time.time() - self.began
+        return spent / done * (1 - done) if 0 < done < 1 else None
+
+    def now(self):
+        return self.what
+
+    def work(self, model):
+        from . import redo
+        if not self.path.exists():
+            raise ValueError("That map isn't here any more.")
+        self.stage = "mapping"
+        redo.rewrite(self.path, model=model, log=self.say, progress=self.progress, check=self.check, **self.how)
+        self.result = self.path.stem
+        self.after(self.path.stem, [self.how["difficulty"]])
 
 
 class Queue:
@@ -148,19 +193,8 @@ class Queue:
             if self.loaded.get("key") != key:
                 job.say("loading the models")
                 self.loaded = dict(key=key, map=generate.load_map_model(None, None, a.device))
-
-            def progress(*x):
-                job.progress(*x)
-            progress.check = job.check
-            out = generate.run(a, self.loaded["map"], log=job.say, progress=progress)
-            job.result = Path(out).stem
-            side = Path(out).with_suffix("") / "details.json"
-            if side.exists():  # what the page asked for, so that it can be asked for again
-                side.write_text(json.dumps(dict(json.loads(side.read_text()), request=job.what["request"], took=round(time.time() - job.began))))
-            if line := options.finished(out):
-                job.log.append((round(time.time() - job.began, 1), line))
+            job.work(self.loaded["map"])
             job.state, job.stage = "done", "done"
-            job.pace.finished(job.began)
         except Stopped:
             job.state = "stopped"
         except BaseException as e:

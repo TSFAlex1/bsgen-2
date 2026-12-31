@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BSGen 2: Beat Saber maps from any song, made on your computer</title>
+<meta name="description" content="A free, open source app that maps any song for Beat Saber on your own computer. Five difficulties, One Saber, No Arrows, 90° and 360°, a preview, ranking checks and training of your own.">
+<meta name="theme-color" content="#0d0e13">
+<meta property="og:title" content="BSGen 2">
+<meta property="og:description" content="Beat Saber maps from any song, made on your own computer. Free and open source.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/barlow-condensed-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="site.js" type="module"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+
+<header class="top">
+  <a class="brand" href="#"><img src="icon.svg" alt="" width="30" height="30"><b>BSGen 2</b></a>
+  <nav aria-label="Page">
+    <a href="#features">Features</a>
+    <a href="#better">Measured</a>
+    <a href="#compare">Compare</a>
+    <a href="#questions">Questions</a>
+    <a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a>
+  </nav>
+  <a class="btn small" href="#download">Download</a>
+</header>
+
+<main id="main">
+<section class="stage" id="stage" aria-label="A map made by the app, playing">
+  <canvas id="track" aria-hidden="true"></canvas>
+  <div class="pitch">
+    <h1>Drop in a song. Get&nbsp;a Beat&nbsp;Saber&nbsp;map.</h1>
+    <p>BSGen 2 writes the notes, walls and lights on your own computer. It’s free, open source, and needs no account.</p>
+    <div class="acts"><a class="btn" href="#download">Download</a><a class="btn line" href="#compare">See how it compares</a></div>
+  </div>
+  <div class="deck" id="deck">
+    <button id="play" class="playbtn" aria-label="Play the map with sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
+    <div class="now"><b id="nowtitle">Red Shift</b><span id="nowsub">The app wrote every note and light you see</span></div>
+    <div class="pick" id="modes" role="group" aria-label="Game mode"></div>
+    <div class="pick" id="levels" role="group" aria-label="Difficulty"></div>
+    <div class="progress" aria-hidden="true"><i id="bar"></i></div>
+  </div>
+</section>
+
+<section class="features" id="features">
+  <div class="wrap">
+    <article class="feat">
+      <div class="say">
+        <h2>Set the stars, or let the song decide</h2>
+        <p>Pick up to five difficulties by star level. Auto listens to the song and takes the stars people would map it at. Behind that are about 50 settings for style, patterns, rhythm and lights, and presets if you’d rather not look at them.</p>
+        <p>Add one file, a folder’s worth, or a YouTube playlist. Each song becomes its own map while you do something else.</p>
+      </div>
+      <figure><img src="shots/studio.webp" width="1440" height="960" loading="lazy" alt="The studio page with a song, five difficulties on automatic stars and the settings"></figure>
+    </article>
+    <article class="feat flip">
+      <div class="say">
+        <h2>Don’t like the chorus? Have it written again</h2>
+        <p>Drag over the part of the song you want changed. Only those notes are new, everything around them stays, and the hands still meet the old notes without an extra reset. Undo brings the old part back.</p>
+      </div>
+      <figure><img src="shots/rewrite.webp" width="1440" height="800" loading="lazy" alt="A stretch of the song selected on the waveform, ready to be rewritten"></figure>
+    </article>
+    <article class="feat">
+      <div class="say">
+        <h2>Know what’s wrong before you put the headset on</h2>
+        <p>Every map plays in the page and comes with a report: surprise resets, handclaps, hidden notes, and where each number falls next to maps by people at the same stars.</p>
+        <p>It also checks what a program can check of the BeatLeader and ScoreSaber ranking criteria, and can repair a map to follow them.</p>
+      </div>
+      <figure><img src="shots/report.webp" width="1440" height="960" loading="lazy" alt="A map report with the ranking criteria and measurements next to maps by people"></figure>
+    </article>
+    <article class="feat flip">
+      <div class="say">
+        <h2>Train it on the mappers you like</h2>
+        <p>Choose which human maps it learns from: verified mappers, ranked maps, a style, a star range. One button runs every step, and you can pause it to play a game.</p>
+        <p>Your model is tested against bsgen 1.5.3 on songs it hasn’t seen, so you know if it got better.</p>
+      </div>
+      <figure><img src="shots/train.webp" width="1440" height="960" loading="lazy" alt="The training page with its steps and filters for the maps to learn from"></figure>
+    </article>
+
+    <ul class="also">
+      <li><b>One Saber, No Arrows, 90° and 360°</b> made from the same map in a second, in the same zip.</li>
+      <li><b>A bot that plays your map</b> with human timing and misses, saved as a .bsor replay with full statistics.</li>
+      <li><b>YouTube links</b> as well as MP3, OGG, WAV, FLAC and M4A files.</li>
+      <li><b>Straight into the game:</b> finished maps can unpack themselves into CustomLevels, with a playlist.</li>
+      <li><b>Bombs that mean something:</b> a hand only has to reset where bombs show it.</li>
+      <li><b>One-click updates</b> from inside the app. Your maps and models stay.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="better" id="better">
+  <div class="wrap">
+    <h2>What changed since bsgen 1.5.3</h2>
+    <p class="lead">BSGen 2 is a fork of bsgen. These are our own tests, lower or higher as marked.</p>
+    <div class="bars">
+      <div class="meter" data-old="33" data-new="89"><h3>Tempo found exactly</h3><p>130 songs, right to three decimals. Higher is better.</p><dl><div><dt>1.5.3</dt><dd><i style="--w:33%"></i><b>33%</b></dd></div><div class="ours"><dt>BSGen 2</dt><dd><i style="--w:89%"></i><b>89%</b></dd></div></dl></div>
+      <div class="meter"><h3>Maps with a reset in them</h3><p>Half a minute each of 40 songs. Lower is better.</p><dl><div><dt>1.5.3</dt><dd><i style="--w:22%"></i><b>22%</b></dd></div><div class="ours"><dt>BSGen 2</dt><dd><i style="--w:10%"></i><b>10%</b></dd></div></dl></div>
+      <div class="meter"><h3>Pattern flaws, weighted</h3><p>In 100 swings of the same 40 songs. Lower is better.</p><dl><div><dt>1.5.3</dt><dd><i style="--w:85%"></i><b>1.7</b></dd></div><div class="ours"><dt>BSGen 2</dt><dd><i style="--w:40%"></i><b>0.8</b></dd></div></dl></div>
+    </div>
+    <p class="fine">What these don’t show: no players have compared the maps side by side, and until you train it, the notes still come from the released bsgen 1.5 models with a playtester choosing between drafts. On whole maps the gain in resets was too small to be sure of. The <a href="https://github.com/TSFAlex1/bsgen-2#are-the-maps-better-than-bsgen-153">full numbers</a> are in the readme. Nothing here was measured against Beat Sage.</p>
+  </div>
+</section>
+
+<section class="compare" id="compare">
+  <div class="wrap">
+    <h2>Next to Beat Sage and bsgen</h2>
+    <p class="lead">Taken from what each project says about itself, December 2026. “Not listed” means we found no mention of it.</p>
+    <div class="tablebox" tabindex="0" role="region" aria-label="Comparison table">
+    <table>
+      <thead><tr><td></td><th scope="col">BSGen 2</th><th scope="col">bsgen 1.5.3</th><th scope="col">Beat Sage</th></tr></thead>
+      <tbody>
+        <tr class="group"><th colspan="4" scope="colgroup">Getting started</th></tr>
+        <tr><th scope="row">Where it runs</th><td>Your computer</td><td>Your computer or Google Colab</td><td>Their website</td></tr>
+        <tr><th scope="row">Works without installing</th><td class="no">No</td><td class="yes">Yes, on Colab</td><td class="yes">Yes, in the browser</td></tr>
+        <tr><th scope="row">Your song stays with you</th><td class="yes">Yes</td><td class="yes">Yes, except on Colab</td><td class="no">It’s uploaded</td></tr>
+        <tr><th scope="row">Open source</th><td class="yes">Yes, AGPL-3.0</td><td class="yes">Yes</td><td>Not listed</td></tr>
+        <tr class="group"><th colspan="4" scope="colgroup">Making a map</th></tr>
+        <tr><th scope="row">Song from</th><td>Files, YouTube links and playlists</td><td>Files and YouTube links</td><td>MP3 files and YouTube links</td></tr>
+        <tr><th scope="row">Many songs in one go</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Pick the star level</th><td class="yes">Yes, or automatic</td><td class="yes">Yes</td><td>By difficulty name</td></tr>
+        <tr><th scope="row">Game modes</th><td>Standard, One Saber, No Arrows, 90°, 360°</td><td>Standard</td><td>Standard, One Saber, 90°</td></tr>
+        <tr><th scope="row">Arcs and chains</th><td class="yes">Yes</td><td class="yes">Yes</td><td>Not listed</td></tr>
+        <tr><th scope="row">Rewrite one part</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr class="group"><th colspan="4" scope="colgroup">After it’s made</th></tr>
+        <tr><th scope="row">Preview in the app</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Ranking criteria check</th><td class="yes">BeatLeader and ScoreSaber</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Bot replays</th><td class="yes">Yes, with statistics</td><td class="yes">Yes</td><td>Not listed</td></tr>
+        <tr><th scope="row">Train your own model</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="fine"><b>Pick Beat Sage</b> if you want a map without installing anything. Our 90°, 360°, No Arrows and One Saber versions are made by rules from the Standard map, not by a model of their own.
+      Sources: <a href="https://beatsage.com/">beatsage.com</a>, <a href="https://www.uploadvr.com/beat-sage-update-v2/">UploadVR on Beat Sage V2</a>, <a href="https://uploadvr.com/beat-sage-mp3-support">on MP3 upload</a>, <a href="https://github.com/cata02222/bsgen">bsgen’s readme</a>. Something out of date? <a href="https://github.com/TSFAlex1/bsgen-2/issues">Tell us</a>.</p>
+  </div>
+</section>
+
+<section class="download" id="download">
+  <div class="wrap">
+    <div class="how">
+      <h2>Download</h2>
+      <p>Open a terminal where you want the app to live, paste this, press Enter. The first start installs what it needs and then opens the app in your browser.</p>
+      <dl class="needs">
+        <div><dt>Needs</dt><dd id="needs">Git and Python 3.10 or newer</dd></div>
+        <div><dt>Disk</dt><dd>About 10 GB</dd></div>
+        <div><dt>Graphics card</dt><dd>NVIDIA, used by itself. Without one it still works, slower.</dd></div>
+        <div><dt>Price</dt><dd>Free</dd></div>
+      </dl>
+    </div>
+    <div class="term">
+      <div class="tabs" role="tablist" aria-label="Your system">
+        <button role="tab" id="tab-win" aria-controls="pane-win" aria-selected="true">Windows</button>
+        <button role="tab" id="tab-lin" aria-controls="pane-lin" aria-selected="false" tabindex="-1">Linux</button>
+      </div>
+      <div role="tabpanel" id="pane-win" aria-labelledby="tab-win">
+        <div class="code"><pre><code>git clone https://github.com/TSFAlex1/bsgen-2.git
+cd bsgen-2
+start.bat</code></pre><button class="copy">Copy</button></div>
+        <p>If PowerShell says it can’t find <code>start.bat</code>, type <code>.\start.bat</code> instead.</p>
+        <p>No Git or Python yet? Run these first, then open a new terminal:</p>
+        <div class="code"><pre><code>winget install Git.Git
+winget install Python.Python.3.12</code></pre><button class="copy">Copy</button></div>
+        <p>Next time, just double-click <code>start.bat</code> in the bsgen-2 folder.</p>
+      </div>
+      <div role="tabpanel" id="pane-lin" aria-labelledby="tab-lin" hidden>
+        <div class="code"><pre><code>git clone https://github.com/TSFAlex1/bsgen-2.git
+cd bsgen-2
+./start.sh</code></pre><button class="copy">Copy</button></div>
+        <p>No Git or Python yet? On Ubuntu and Debian, run this first:</p>
+        <div class="code"><pre><code>sudo apt install git python3 python3-venv</code></pre><button class="copy">Copy</button></div>
+        <p>Next time, run <code>./start.sh</code> in the bsgen-2 folder.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="questions" id="questions">
+  <div class="wrap">
+    <h2>Questions</h2>
+    <div class="qs">
+      <details><summary>How long does a map take?</summary><p>That depends on your graphics card, the song and how many drafts you ask for. The app shows an estimate before you start, learned from the maps it already made on your computer.</p></details>
+      <details><summary>Do I need a graphics card?</summary><p>No. Without an NVIDIA card it runs on the processor, which is slower. An 8 GB laptop card is enough for making maps and for training. Training without a card isn’t practical.</p></details>
+      <details><summary>Does it work with Quest?</summary><p>The app runs on a computer and gives you a normal map zip. Put that on a modded Quest the way you do with other custom maps.</p></details>
+      <details><summary>Can the maps get ranked?</summary><p>The app can follow what a program can measure of the BeatLeader and ScoreSaber criteria. People decide what gets ranked, and you should tell them how the map was made.</p></details>
+      <details><summary>What does it send over the internet?</summary><p>Your songs and maps stay on your computer. It downloads the models once, asks music sites for cover art by title and artist (you can turn that off), and gets the preview’s stages from BeatLeader. The About page in the app lists everything.</p></details>
+      <details><summary>May I share the maps?</summary><p>Only publish maps of songs you’re allowed to share. Maps carry “AI-generated” in the mapper’s name, so players know.</p></details>
+      <details><summary>Is there a Mac version?</summary><p>It hasn’t been tested on a Mac.</p></details>
+      <details><summary>How do I update or remove it?</summary><p>Updates are under More, About in the app. To remove it, delete the bsgen-2 folder. Your maps are in its workspace folder, so keep those first.</p></details>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p><b>BSGen 2</b> is an independent fork of <a href="https://github.com/cata02222/bsgen">cata02222/bsgen</a>, under the <a href="https://github.com/TSFAlex1/bsgen-2/blob/HEAD/LICENSE">AGPL-3.0</a>. The preview in the app is <a href="https://github.com/BeatLeader/BeatLeader-Replayer">BeatLeader’s replayer</a>.</p>
+    <p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. The song on this page was written for it.</p>
+    <a href="https://github.com/TSFAlex1/bsgen-2">Source on GitHub</a>
+  </div>
+</footer>
+</body>
+</html>

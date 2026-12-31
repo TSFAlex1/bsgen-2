@@ -260,6 +260,8 @@ def parser():
                          "(auto: one of the scenes it knows best, by the seed)")
     ap.add_argument("--format", choices=["v2", "v3"], default="v2",
                     help="v2: read by every viewer, two wall shapes; v3: exact wall shapes")
+    ap.add_argument("--modes", type=lambda s: [m for m in s.split(",") if m], default=[], metavar="LIST",
+                    help="also make these game modes from the finished map: OneSaber, NoArrows, 90Degree, 360Degree, with commas between them")
     ap.add_argument("--replay", action="store_true",
                     help="also play each difficulty with the player model and write its .bsor replay next to the map zip")
     ap.add_argument("--seed", type=int, help="the same seed and settings make the same map (default: random)")
@@ -312,6 +314,10 @@ def octave_want(args):
 
 
 def make_map(args, model=None, log=print, progress=None, player=None, lighter=None):
+    if args.modes:
+        from bsgen2 import modes
+        if bad := set(args.modes) - set(modes.MODES):
+            raise ValueError(f"unknown game mode {', '.join(sorted(bad))}; one of {', '.join(modes.MODES)}")
     if args.candidates is None:
         gpu = str(args.device).startswith("cuda")
         args.candidates = (CANDIDATES if gpu else CANDIDATES_CPU) if args.critic else (TESTED if gpu else TESTED_CPU) if args.playtest else 1
@@ -738,6 +744,8 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     (folder / "details.json").write_text(json.dumps(details, default=str))
     log(f"wrote {folder}")
     zip_path = folder.parent / (folder.name + ".zip")
+    if args.modes:
+        modes.put(zip_path, args.modes, log)
     for lv in levels:
         if "motion" in lv:
             name = lv["difficulty"]

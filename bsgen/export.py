@@ -68,7 +68,7 @@ def v3_difficulty(notes, bombs, walls, arcs, tempo_changes, lights=(), chains=()
         "bpmEvents": [{"b": r(b), "m": float(m)} for b, m in tempo_changes],
         "rotationEvents": [],
         "colorNotes": sorted(({"b": r(n["beat"]), "x": int(n["line"]), "y": int(n["layer"]), "c": int(n["color"]),
-                               "d": int(n["cut_dir"]), "a": 0} for n in notes), key=lambda o: o["b"]),
+                               "d": int(n["cut_dir"]), "a": int(n["angle"]) if "angle" in n.dtype.names else 0} for n in notes), key=lambda o: o["b"]),
         "bombNotes": sorted(({"b": r(b["beat"]), "x": int(b["line"]), "y": int(b["layer"])} for b in bombs),
                             key=lambda o: o["b"]),
         "obstacles": sorted(({"b": r(w["beat"]), "x": int(w["line"]), "y": int(w["layer"]), "d": r(w["duration"]),

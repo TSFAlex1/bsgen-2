@@ -40,11 +40,17 @@ def _download(h):
 
 
 def _swings(notes, bombs, offset):
-    global _labeler
     import torch
-    from bsgen import hub, labeler
     if _labeler is None:
         torch.set_num_threads(1)
+    return swings_for(notes, bombs, offset)
+
+
+def swings_for(notes, bombs, offset):
+    """Which notes are one swing, and which way each swing goes."""
+    global _labeler
+    from bsgen import hub, labeler
+    if _labeler is None:
         from safetensors.torch import load_file
         ck = load_file(hub.labeler_model())
         with_bombs = ck["hand.weight"].shape[0] == 3

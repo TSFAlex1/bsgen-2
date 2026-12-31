@@ -22,6 +22,11 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 - **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
   50 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
+- **Many songs at once**: drop several files or a YouTube playlist link. They're made one after another with the same settings, and at the end you can take them all as zips or as a playlist for the game.
+- **Game modes**: One Saber, No Arrows, 90° and 360° next to the normal map, in the same zip. Tick them before making a map or on its report afterwards. They're made
+  from the finished map by rules, not by a model of their own: One Saber keeps the strongest hits one hand can reach and places them the way people's One Saber maps do. On the command line: `--modes OneSaber,NoArrows,90Degree,360Degree`.
+- **Rewrite a part**: drag over the song on a map's report and only that part is mapped again, with the same rhythm or a new one. The rest stays as it is and the
+  hands still meet the old notes without a surprise reset. "Undo" brings the old part back.
 - **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
   browser on this computer that's signed in to YouTube and uses that login; "YouTube login" under the link box shows what it found and turns it off.
   Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
@@ -47,7 +52,7 @@ The first start installs everything into a `.venv` folder here and downloads the
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
   `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
   "All models as one file" puts every model you use in a single `.bsmodel` file, and one button uses them all after importing. Models that come with the app are only noted in it.
-- **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
+- **Library, Train, System**: finished maps ("Pick several" adds them to Beat Saber, or saves a playlist or all zips together), training with live curves, and what your computer can do.
 
 ## Settings and About
 
@@ -296,6 +301,12 @@ python -m pytest
 
 `native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
 `scripts/bundle_replayer.py` says how to update the preview.
+
+## Website
+
+`site/` is the project's website: plain files, nothing to build. On Vercel, import this repository, set **Root Directory** to `site` and **Framework Preset** to Other, then deploy.
+To look at it here, run `python -m http.server 8000 -d site` and open <http://localhost:8000>. Some sites only show the preview picture of a link if its address is complete, so once you know your address, put it before
+`/og.png` in `site/index.html`. The map playing at the top was made by the app from a tune written for it; `python scripts/site_demo.py MAP.zip` puts another one there. Only use a song you may publish.
 
 ## Licence and credit
 

@@ -215,6 +215,11 @@ def report(path, wave=True):
             pos = np.linspace(0, len(lm), 361).astype(int)
             bands = np.stack([[np.sqrt(e[i:max(j, i + 1)].mean()) for i, j in zip(pos, pos[1:])] for e in (b(0, 10), b(10, 40), b(40, 80))])
             out["bands"] = [_arr(r / max(r.max(), 1e-9)) for r in bands]
+        from . import modes, redo
+        raw = json.loads(z.read(beatmap._member(z, "Info.dat")).decode("utf-8-sig"))
+        made = modes.here(raw)
+        out["modes"] = [dict(name=m, label=t, there=m in made, mine=made.get(m, True), levels=[x["difficulty"] for x in info.difficulties if x["characteristic"] == m]) for m, t in modes.MODES.items()]
+        out["changeable"], out["undo"] = "_difficultyBeatmapSets" in raw, len(redo.steps_back(path))
         for meta in info.difficulties:
             if meta["characteristic"] != "Standard":
                 continue
