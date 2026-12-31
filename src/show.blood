@@ -1,0 +1,155 @@
+/// What the lights do, on a grid of 24 steps a beat: five places, rings, and the speed of the lasers.
+namespace bsgen.show
+
+/// Steps in a beat.
+pub const TPB: u64 = 24
+pub const PLACES: u64 = 5
+pub const LEFT: u64 = 2
+pub const RIGHT: u64 = 3
+pub const NONE: u8 = 0
+pub const OFF: u8 = 1
+pub const ON: u8 = 2
+pub const FLASH: u8 = 3
+pub const FADE: u8 = 4
+pub const TO: u8 = 5
+pub const MAX_SPEED: i64 = 15
+
+/// A light show. `act` and `col` have a row of five places for every step.
+pub struct Show {
+    pub steps: u64
+    pub act: Vec<u8>
+    pub col: Vec<u8>
+    pub spin: Vec<u8>
+    pub zoom: Vec<u8>
+    /// The speeds the left and right lasers are set to; -1 where they stay.
+    pub sweep: Vec<(i8, i8)>
+}
+
+pub fn Show.new(steps: u64) -> Show {
+    Show { steps, act: Vec.filled(steps * PLACES, NONE), col: Vec.filled(steps * PLACES, 0u8), spin: Vec.filled(steps, 0u8), zoom: Vec.filled(steps, 0u8), sweep: Vec.filled(steps, (-1i8, -1i8)) }
+}
+
+/// Whether anything is told to do something at this step.
+pub fn Show.any(s: Show, t: u64) -> bool { s.act.view_of()[t * PLACES..(t + 1) * PLACES].any({ a => a != NONE }) }
+
+/// What the game's value means: what to do, and in which colour (0 and 1 the hands', 2 white).
+pub fn action(value: i64) -> (u8, u8) {
+    if value == 0 { return (OFF, 0) }
+    if value < 1 || value > 12 { return (NONE, 0) }
+    let v = (value - 1).to_u64()
+    ([ON, FLASH, FADE, TO][v % 4], [1u8, 0, 2][v / 4])
+}
+
+pub fn value(act: u8, col: u8) -> i64 {
+    if act <= OFF { return 0 }
+    (if col == 1 { 0i64 } else if col == 0 { 4 } else { 8 }) + act.to_i64() - 1
+}
+
+/// The events of the game, with the first step at beat `offset`.
+pub fn Show.events(s: Show, offset: f64) -> Vec<bsgen.Light> {
+    let out: Vec<bsgen.Light> = []
+    for t in 0..s.steps {
+        let beat = bsgen.num.round_to(t.to_f64() / TPB.to_f64() + offset, 4)
+        for p in 0..PLACES {
+            let a = s.act[t * PLACES + p]
+            if a != NONE { out.push(bsgen.Light { beat, group: p.to_i64(), value: value(a, s.col[t * PLACES + p]) }) }
+        }
+        for _ in 0..s.spin[t] { out.push(bsgen.Light { beat, group: bsgen.lights.SPIN, value: 0 }) }
+        for _ in 0..s.zoom[t] { out.push(bsgen.Light { beat, group: bsgen.lights.ZOOM, value: 0 }) }
+        let (l, r) = s.sweep[t]
+        if l >= 0 { out.push(bsgen.Light { beat, group: bsgen.lights.LEFT_SPEED, value: l.to_i64() }) }
+        if r >= 0 { out.push(bsgen.Light { beat, group: bsgen.lights.RIGHT_SPEED, value: r.to_i64() }) }
+    }
+    out
+}
+
+/// How bright a light is `since` steps after it was told to do `act`.
+fn glow(act: u8, since: u64, decay: u64) -> f64 {
+    if act == ON || act == TO { 1.0 } else if act == FLASH { if since < TPB / 4 { 1.0 } else { 0.75 } } else if act == FADE { std.num.max(1.0 - since.to_f64() / decay.to_f64(), 0.0) } else { 0.0 }
+}
+
+/// How many steps a fading light takes to go out.
+fn decay(spb: f64) -> u64 { std.num.max((1.0 / spb * TPB.to_f64()).to_i64(), 1).to_u64() }
+
+/// How many places are lit on average between two steps.
+pub fn Show.brightness(s: Show, from: u64, to: u64, spb: f64) -> f64 {
+    if to <= from { return 0.0 }
+    let sum: f64 = 0.0
+    let d = decay(spb)
+    for p in 0..PLACES {
+        let kind = OFF
+        let since: u64 = 0
+        for t in from..to {
+            let a = s.act[t * PLACES + p]
+            if a != NONE {
+                kind = a
+                since = 0
+            }
+            sum += glow(kind, since, d)
+            since += 1
+        }
+    }
+    sum / (to - from).to_f64()
+}
+
+/// Where a light visibly comes on or changes, and where an event does nothing that could be seen: a row of places for every step from `from` on.
+pub fn Show.rises(s: Show, from: u64, to: u64, spb: f64) -> (Vec<bool>, Vec<bool>) {
+    let n = to - from
+    let up = Vec.filled(n * PLACES, false)
+    let idle = Vec.filled(n * PLACES, false)
+    let d = decay(spb)
+    for p in 0..PLACES {
+        let kind = OFF
+        let at: i64 = 0
+        let col: i64 = -1
+        for t in 0..n {
+            let a = s.act[(from + t) * PLACES + p]
+            if a == NONE { continue }
+            let was = glow(kind, std.num.max(t.to_i64() - 1 - at, 0).to_u64(), d)
+            kind = a
+            at = t.to_i64()
+            let i = t * PLACES + p
+            if a == OFF {
+                idle[i] = was <= 0.05
+                continue
+            }
+            let c = s.col[(from + t) * PLACES + p].to_i64()
+            up[i] = was <= 0.8 || c != col || a == FLASH
+            idle[i] = !up[i] && a != FADE
+            col = c
+        }
+    }
+    (up, idle)
+}
+
+/// The places that are still lit at the end.
+pub fn Show.left_on(s: Show) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in 0..PLACES {
+        let last: u8 = NONE
+        for t in 0..s.steps { if s.act[t * PLACES + p] != NONE { last = s.act[t * PLACES + p] } }
+        if last == ON || last == FLASH || last == TO { out.push(p) }
+    }
+    out
+}
+
+const END_AT: f64 = 0.6
+
+/// Lets what is still lit fade away between the last beat with notes and the end.
+pub fn Show.fade_end(mut s: Show, last: u64) {
+    let on = s.left_on()
+    if on.len() == 0 { return }
+    let n = s.steps / TPB
+    let end: u64 = 0
+    for t in 0..s.steps { if s.any(t) { end = t } }
+    let at = std.num.max(bsgen.num.round_i(last.to_f64() + END_AT * (n.to_f64() - last.to_f64())), (end / TPB + 1).to_i64()).to_u64()
+    let t = std.num.min(at, n - 1) * TPB
+    for p in on {
+        let k: u64 = 0
+        for i in 0..s.steps { if s.act[i * PLACES + p] != NONE { k = i } }
+        let to = std.num.max(t, k)
+        let c = s.col[k * PLACES + p]
+        s.act[to * PLACES + p] = FADE
+        s.col[to * PLACES + p] = c
+    }
+}

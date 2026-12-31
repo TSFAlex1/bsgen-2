@@ -1,0 +1,123 @@
+namespace bsgen.train
+
+fn human() -> (bsgen.songfile.SongFile, Vec<bsgen.maps.Diff>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, bsgen.maps.Unfit, bsgen.songfile.BadSong, bsgen.nn.BadModel, bsgen.npz.BadArray } {
+    let row = bsgen.catalog.Row { id: "abc", hash: "AA", song: "Human é", author: "A", mapper: "Ann", uploaded: "2022-01-02 03:04:05", duration: 45.0, ranked: false, split: "train", quality: 0.9 }
+    let e = bsgen.maps.Eyes { hands: bsgen.labeler.load("tests/golden/labeler.safetensors")?, rater: bsgen.rating.load("tests/golden/rating.npz")?, moves: .None }
+    let (song, file) = bsgen.maps.read_song(std.sys.Fs.read("tests/golden/human.zip")?, row, e, .None)?
+    (bsgen.songfile.parse(file.pack(), .None)?, song.diffs)
+}
+
+fn only(f: bsgen.songfile.SongFile, i: u64) -> bsgen.songfile.SongFile { bsgen.songfile.SongFile { mel: f.mel.clone(), levels: [f.levels[i].clone()] } }
+
+/// The largest difference between the sizes of gradients and those PyTorch had, as a part.
+fn unlike_grads(p: bsgen.nn.Params, grads: Vec<Vec<f32>>, want: std.json.Value) -> f64 {
+    let most = 0.0f64
+    let all = bsgen.nn.Params.new()
+    for i in 0..p.all.len() { all.add(p.names[i], bsgen.nn.Tensor { shape: p.all[i].shape.clone(), data: if i < grads.len() && grads[i].len() > 0 { grads[i].clone() } else { Vec.filled(p.all[i].data.len(), 0.0) } }) }
+    let joined = bsgen.nn.join_attention(all)
+    for i in 0..joined.all.len() {
+        let w = bsgen.js.num_or(want, joined.names[i], 0.0)
+        let got = squares(joined.all[i].data).sqrt()
+        let d = (got - w).abs() / std.num.max(w, 0.01)
+        if d > 0.02 { let _ = dbg("${joined.names[i]} $got $w") }
+        most = std.num.max(most, d)
+    }
+    most
+}
+
+fn numbers_of(e: bsgen.tokens.Event) -> Vec<f64> { [e.tick.to_f64(), e.kind.to_f64(), e.hand.to_f64(), e.cell.to_f64(), e.dir.to_f64(), e.shape.to_f64()] }
+
+fn near_to(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by * std.num.max(b.abs(), 1.0) }
+
+test "the rhythm model learns as in PyTorch" {
+    let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
+        let (file, diffs) = human()?
+        let m = with_detail("tests/golden/train_rhythm.safetensors")?
+        let w = words_of(m)
+        let rng = std.rand.seeded(0)
+        let want = bsgen.js.list(v, "rhythm")
+        for i in 0..2u64 {
+            let b = beats_of(only(file, i), diffs[i], w, false, 768, true, mut rng)
+            assert [x.to_f64() for x in b.target] == bsgen.js.nums(want[i].get_view("target") ?? return assert false)
+            assert [x.to_f64() for x in b.prev] == bsgen.js.nums(want[i].get_view("prev") ?? return assert false)
+            assert bsgen.golden.gap([x.to_f64() for x in b.wish.sec], bsgen.js.nums(want[i].get_view("sec") ?? return assert false)) < 1e-4
+            let n = total(b.weight)
+            assert n == bsgen.js.num_or(want[i], "n", 0.0)
+            let g = bsgen.nn.Graph.new(true)
+            assert near_to(learn_song(m, mut g, b, b.prev, .Some(1.0 / n)), bsgen.js.num_or(want[i], "sum", 0.0), 2e-3)
+            assert unlike_grads(m.p, g.take_grads(), want[i].get_view("grads") ?? return assert false) < 0.02
+            let t = b.prev.len()
+            assert near_to(learn_song(m, mut g, b, [b.prev[(k + t - LOST % t) % t] for k in 0..t], .None), bsgen.js.num_or(want[i], "lost", 0.0), 2e-3)
+        }
+    }
+}
+
+test "the map model learns as in PyTorch" {
+    let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
+        let (file, diffs) = human()?
+        let a = open_author("tests/golden/train_map.safetensors")?
+        let rng = std.rand.seeded(0)
+        let want = bsgen.js.list(v, "map")
+        for i in 0..2u64 {
+            let mi = mirror(human_events(file.levels[i], diffs[i].offset))
+            let them = [bsgen.js.nums(x) for x in bsgen.js.list(want[i], "mirror")]
+            assert mi.len() == them.len()
+            for k in 0..mi.len() { assert numbers_of(mi[k]) == them[k] }
+            let w = window_of(only(file, i), diffs[i], a, false, 0.0, mut rng)
+            assert [x.to_f64() for x in w.tokens] == bsgen.js.nums(want[i].get_view("tokens") ?? return assert false)
+            assert [x.to_f64() for x in w.mask] == bsgen.js.nums(want[i].get_view("mask") ?? return assert false)
+            let bad = [bsgen.js.nums(x) for x in bsgen.js.list(want[i], "bad")]
+            let mine: Vec<(u64, u64)> = [(x.0.to_u64(), x.1.to_u64()) for x in w.bad]
+            let theirs: Vec<(u64, u64)> = [(x[0].to_u64(), x[1].to_u64()) for x in bad]
+            mine.sort_by({ p, q => bsgen.num.cmp_f((p.0 * 10000 + p.1).to_f64(), (q.0 * 10000 + q.1).to_f64()) })
+            theirs.sort_by({ p, q => bsgen.num.cmp_f((p.0 * 10000 + p.1).to_f64(), (q.0 * 10000 + q.1).to_f64()) })
+            assert mine == theirs
+            let n = total(w.mask)
+            let g = bsgen.nn.Graph.new(true)
+            let (sum, against) = learn_window(a.model, mut g, w, 1.0, .Some(1.0 / n))
+            assert near_to(sum, bsgen.js.num_or(want[i], "sum", 0.0), 3e-3)
+            assert near_to(against, bsgen.js.num_or(want[i], "against", 0.0), 1e-2)
+            assert unlike_grads(a.model.p, g.take_grads(), want[i].get_view("grads") ?? return assert false) < 0.03
+        }
+    }
+}
+
+test "the replay model learns as in PyTorch" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let v = bsgen.paths.read("tests/golden/train.json") ?? return assert false
+        let want: view std.json.Value = v.get_view("player") ?? return assert false
+        let io = bsgen.golden.open("train_player_io")?
+        let m = bsgen.player_model.load("tests/golden/player_small.safetensors")?
+        loosen(mut m.p)
+        let x = bsgen.player.Moment {
+            past: bsgen.golden.list(io, "past"), future: bsgen.golden.list(io, "future"), ints: bsgen.golden.ids(io, "ints"), times: bsgen.golden.list(io, "times")
+            hidden: [h > 0.5 for h in bsgen.golden.list(io, "mask")], cond: bsgen.golden.list(io, "cond")
+        }
+        let g = bsgen.nn.Graph.new(true)
+        let loss = learn_moment(m, mut g, x, Mist { noise: bsgen.golden.list(io, "noise"), t: 0.37 }, .Some(1.0))
+        assert near_to(loss, bsgen.js.num_or(want, "loss", 0.0), 1e-3)
+        assert unlike_grads(m.p, g.take_grads(), want.get_view("grads") ?? return assert false) < 0.02
+    }
+}
+
+test "the critic learns as in PyTorch" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let want = bsgen.paths.read("tests/golden/train_critic.json") ?? return assert false
+        let io = bsgen.golden.open("critic_io")?
+        let m = bsgen.critic_model.load("weights/critic.safetensors")?
+        loosen(mut m.p)
+        let t = bsgen.critic_model.Table {
+            batch: 2, hand: bsgen.golden.ids(io, "hand"), cell: bsgen.golden.ids(io, "cell"), dir: bsgen.golden.ids(io, "dir"), fore: bsgen.golden.ids(io, "fore"), phase: bsgen.golden.ids(io, "phase")
+            bar: bsgen.golden.ids(io, "bar"), cont: bsgen.golden.list(io, "cont"), audio: bsgen.golden.list(io, "audio"), fresh: bsgen.golden.ids(io, "new"), pad: [x > 0.5 for x in bsgen.golden.list(io, "pad")]
+        }
+        // nothing is left out by chance when only comparing
+        let g = bsgen.nn.Graph.new(true)
+        let loss = learn_pairs(m, mut g, t, 1)
+        assert near_to(loss, bsgen.js.num_or(want, "loss", 0.0), 1e-3)
+        assert unlike_grads(m.p, g.take_grads(), want.get_view("grads") ?? return assert false) < 0.02
+    }
+}

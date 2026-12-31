@@ -1,0 +1,103 @@
+/// The training set's code against what the Python version worked out.
+namespace bsgen.data_check
+
+test "tables of maps are read" {
+    provide { std.sys.SystemFs } {
+        let v = bsgen.js.parse(std.sys.Fs.read_text("tests/golden/maps.json")?) ?? return assert false
+        for name in ["maps_snappy", "maps_zstd"] {
+            let t = bsgen.parquet.open(std.sys.Fs.read("tests/golden/$name.parquet")?)?
+            for k in ["id", "name", "uploaded"] { assert t.words(k)? == [(x.as_str() ?? "").clone() for x in bsgen.js.list(v, k)] }
+            for k in ["up", "bpm", "ok"] {
+                let got = [if x == x { x } else { -1.0 } for x in t.numbers(k)?]
+                assert bsgen.golden.gap(got, bsgen.js.nums(v.get_view(k) ?? return assert false)) == 0.0
+            }
+            let want = bsgen.js.list(v, "tags")
+            let got = t.lists("tags")?
+            assert got.len() == want.len()
+            for i in 0..got.len() { assert bsgen.js.strings(got[i]) == want[i].encode() }
+        }
+    }
+}
+
+test "the same human maps pass the filters" {
+    let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env) } {
+        let v = bsgen.paths.read("tests/golden/catalog/want.json") ?? return assert false
+        let all = bsgen.catalog.table("tests/golden/catalog/maps.parquet") catch { bsgen.parquet.BadTable { why } => { let _ = dbg(why); return assert false }, _ => return assert false }
+        let keys = bsgen.js.list(v, "keys")
+        assert all.len() == keys.len()
+        for i in 0..all.len() {
+            let k = bsgen.js.items(keys[i])
+            assert (k[0].as_str() ?? "") == all[i].id
+            assert (k[1].as_str() ?? "?") == all[i].key
+            if (k[2].as_bool() ?? false) != all[i].joke { let _ = dbg(all[i].text.clone()) }
+            assert (k[2].as_bool() ?? false) == all[i].joke
+            assert ((k[3].as_f64() ?? 0.0) - all[i].quality).abs() < 1e-5
+        }
+        let page = bsgen.filters.page()
+        for a in bsgen.js.list(v, "asks") {
+            let f = bsgen.filters.check(page, "filters", a.get_view("ask") ?? return assert false)
+            let want = a.get_view("filters") ?? return assert false
+            let mine = bsgen.js.parse(f.json()) ?? return assert false
+            for k in bsgen.js.keys(want) {
+                let (x, y) = (mine.get_view(k) ?? return assert false, want.get_view(k) ?? return assert false)
+                assert std.text.replace(x.encode(), ".0", "") == std.text.replace(y.encode(), ".0", "")
+            }
+            let ids = [m.id.clone() for m in all if bsgen.catalog.passes(m, f)]
+            ids.sort_by({ x, y => std.text.cmp(x, y) })
+            assert ids == [(x.as_str() ?? "").clone() for x in bsgen.js.list(a, "ids")]
+            assert bsgen.catalog.pick(all, f, []).len().to_i64() == bsgen.js.int_or(a, "picked", -1)
+        }
+    }
+}
+
+test "numbers in front of a title go" {
+    let p = "^\\s*(?:[0-9]{1,3}\\s*[-.)]|0[0-9]\\s)"
+    for (given, want) in [("03 - Song", "Song"), ("1. 99 Luftballons", "99 Luftballons"), ("1.5 Miles", "1.5 Miles"), ("07 Song", "Song"), ("99 Red", "99 Red"), ("12)Go", "Go")] { assert bsgen.words.unnumbered(p, given) == want }
+}
+
+/// How far the rows of `part` are from what the Python version stored under `name`; fields are matched by their place in `at`.
+fn apart(l: bsgen.songfile.Level, part: u64, width: u64, want: std.json.Value, name: str, at: [u64]) -> f64 {
+    let mine = l.rows(part)
+    let rows = bsgen.js.list(want, name)
+    if rows.len() * width != mine.len() { return std.f64.INFINITY }
+    let most = 0.0f64
+    for i in 0..rows.len() {
+        let theirs: Vec<f64> = if width == 1 { [rows[i].as_f64() ?? 9999.0] } else { bsgen.js.nums(rows[i]) }
+        for k in 0..at.len() { most = std.num.max(most, (mine[i * width + k] - theirs[at[k]]).abs()) }
+    }
+    most
+}
+
+test "a human map is read" {
+    let env = std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let v = bsgen.paths.read("tests/golden/human.json") ?? return assert false
+        let row = bsgen.catalog.Row { id: "abc", hash: "AA", song: "Human é", author: "A", mapper: "Ann", uploaded: "2022-01-02 03:04:05", duration: 45.0, ranked: false, split: "train", quality: 0.9 }
+        let e = bsgen.maps.Eyes { hands: bsgen.labeler.load("tests/golden/labeler.safetensors")?, rater: bsgen.rating.load("tests/golden/rating.npz")?, moves: bsgen.maps.moves() }
+        let zip = std.sys.Fs.read("tests/golden/human.zip")?
+        let (song, file) = bsgen.maps.read_song(zip, row, e, .None)?
+        let mine = bsgen.js.parse(song.json()) ?? return assert false
+        assert bsgen.golden.unlike(mine, v.get_view("row") ?? return assert false, 1e-3, "row") == ""
+        // through the file and back
+        let got = bsgen.songfile.parse(file.pack(), .None)?
+        assert got.levels.len() == 2
+        let f = v.get_view("file") ?? return assert false
+        let mel = bsgen.js.nums(f.get_view("mel") ?? return assert false)
+        assert got.mel.bands.to_f64() == mel[1]
+        assert (got.mel.data.len() / got.mel.bands).to_f64() == mel[0]
+        let sum = 0.0f64
+        for x in got.mel.data { sum += x.abs().to_f64() }
+        assert (sum / mel[2] - 1.0).abs() < 1e-3
+        for l in got.levels {
+            let n: view str = l.name
+            assert apart(l, 0, 7, f, "$n.notes", [0, 1, 2, 3, 4, 5]) < 1e-5
+            assert apart(l, 1, 4, f, "$n.bombs", [0, 1, 2, 3]) < 1e-5
+            assert apart(l, 5, 1, f, "$n.owner", [0]) == 0.0
+            assert apart(l, 7, 1, f, "$n.beat_times", [0]) < 1e-6
+            assert apart(l, 6, 3, f, "$n.swings", [0, 1]) == 0.0
+            let beats = bsgen.js.nums(f.get_view("$n.swing_beat") ?? return assert false)
+            assert bsgen.golden.gap(beats, [s.beat for s in l.swings]) < 1e-6
+        }
+    }
+}

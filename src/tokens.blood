@@ -1,0 +1,471 @@
+/// The language the map model writes in: every swing, note and object of a map as a token, and back.
+namespace bsgen.tokens
+
+/// Ticks a beat is divided into.
+pub const TICKS: i64 = 48
+/// Beats written at once, and the beats before them the model still sees.
+pub const WINDOW: i64 = 32
+pub const CONTEXT: i64 = 16
+
+pub const SWING: i64 = 0
+pub const NOTE: i64 = 1
+pub const ARC: i64 = 2
+pub const BOMB: i64 = 3
+pub const WALL: i64 = 4
+pub const CHAIN: i64 = 5
+/// The hand of what belongs to neither.
+pub const NO_HAND: i64 = 2
+
+pub const PAD: u64 = 0
+pub const BOS: u64 = 1
+pub const EOS: u64 = 2
+pub const NOSTAR: u64 = 3
+
+const STAR_STEP: f64 = 0.5
+const N_STARS: u64 = 33
+const RATING_STEP: f64 = 0.5
+const N_RATINGS: u64 = 33
+const WNPS_STEP: f64 = 0.5
+const N_WNPS: u64 = 49
+pub const MAX_MAPPERS: u64 = 128
+const NJS_LOW: i64 = 6
+const NJS_HIGH: i64 = 30
+
+/// Walls: 8 lanes from -2, 3 layers, 4 widths and 5 heights.
+pub const N_SHAPES: u64 = 480
+pub const N_DURATIONS: u64 = 32
+const DURATIONS: [i64; 32] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 72, 96, 120, 144, 192, 240, 288, 384, 480, 576, 768, 960, 1152, 1536, 1920, 2304, 3072, 3840, 4608, 6144]
+
+pub const STAR0: u64 = 4
+pub const TIME0: u64 = 37
+pub const SWING0: u64 = 2341
+pub const NOTE0: u64 = 2349
+pub const ARC0: u64 = 2565
+pub const BOMB0: u64 = 2567
+pub const WALL0: u64 = 2579
+pub const DUR0: u64 = 3059
+pub const EVENTS_END: u64 = 3091
+const STYLE0: u64 = 3091
+const MAPPER0: u64 = 3096
+const NJS0: u64 = 3226
+const NPS0: u64 = 3252
+const OBJECTS0: u64 = 3286
+const PASS0: u64 = 3295
+const ACC0: u64 = 3329
+const TECH0: u64 = 3363
+/// Models with a vocabulary up to here follow the asked style, mapper, jump speed and ratings.
+pub const CONTROLS_END: u64 = 3397
+const WNPS0: u64 = 3397
+pub const PLAN_END: u64 = 3447
+pub const CHAIN0: u64 = 3447
+const AMOUNT0: u64 = 3449
+pub const SIZE: u64 = 3469
+
+pub const OBJ_WALLS: i64 = 1
+pub const OBJ_BOMBS: i64 = 2
+pub const OBJ_ARCS: i64 = 4
+pub const OBJ_CHAINS: i64 = 8
+
+/// The styles a map can be asked in, by their place in the vocabulary.
+pub const STYLES: [str; 4] = ["acc", "tech", "midspeed", "speed"]
+/// How much of an object: 0 none, 1 rare, 2 normal, 3 lots.
+pub const AMOUNTS: [str; 4] = ["none", "rare", "normal", "lots"]
+pub const AMOUNT_FIELDS: [str; 4] = ["walls", "bombs", "arcs", "chains"]
+
+/// One thing that happens at a tick. Fields a kind has no use for are -1.
+@derive(Copy)
+pub struct Event {
+    pub tick: i64
+    pub kind: i64
+    pub hand: i64
+    pub forehand: bool = false
+    pub air: bool = false
+    pub cell: i64 = -1
+    pub dir: i64 = -1
+    pub note: i64 = -1
+    pub shape: i64 = -1
+    pub dur: i64 = 0
+}
+
+/// What a map is asked to be. A field left out is up to the model. `controls` is off for the oldest models, which only know stars;
+/// `plan` and `amounts_known` say whether the model has those tokens.
+pub struct Cond {
+    pub stars: Option<f64> = .None
+    pub controls: bool = true
+    pub style: Option<u64> = .None
+    pub mapper: Option<u64> = .None
+    pub njs: Option<f64> = .None
+    pub nps: Option<f64> = .None
+    pub objects: Option<i64> = .None
+    pub pass: Option<f64> = .None
+    pub acc: Option<f64> = .None
+    pub tech: Option<f64> = .None
+    pub plan: bool = false
+    pub wnps: Option<f64> = .None
+    pub amounts_known: bool = false
+    pub amounts: Option<[u64; 4]> = .None
+}
+
+pub fn style_index(name: str) -> Option<u64> {
+    for i in 0..STYLES.len() { if STYLES[i] == name { return .Some(i) } }
+    .None
+}
+
+pub fn wall_shape(x: i64, y: i64, w: i64, h: i64) -> Option<u64> {
+    if x < -2 || x > 5 || y < 0 || y > 2 || w < 1 || w > 4 || h < 1 || h > 5 { return .None }
+    .Some((((x + 2) * 3 + y) * 20 + (w - 1) * 5 + h - 1).to_u64())
+}
+
+/// The lane, layer, width and height of a wall shape.
+pub fn shape_of(shape: i64) -> (i64, i64, i64, i64) {
+    let rest = shape / 5
+    let place = rest / 4
+    (place / 3 - 2, place % 3, rest % 4 + 1, shape % 5 + 1)
+}
+
+/// The nearest length the vocabulary has, by ratio.
+pub fn dur_bucket(ticks: i64) -> u64 {
+    let want = std.num.max(ticks, 1).to_f64().ln()
+    let best: u64 = 0
+    let least: f64 = std.f64.INFINITY
+    for i in 0..N_DURATIONS {
+        let off = (DURATIONS[i].to_f64().ln() - want).abs()
+        if off < least {
+            least = off
+            best = i
+        }
+    }
+    best
+}
+
+pub fn duration(i: u64) -> i64 { DURATIONS[i] }
+
+priv fn step_of(x: f64, step: f64, n: u64) -> u64 { bsgen.num.clip_i(bsgen.num.round_i(x / step), 0, n.to_i64() - 1).to_u64() }
+
+pub fn star(stars: Option<f64>) -> u64 {
+    match stars {
+        .None => NOSTAR
+        .Some(s) => STAR0 + step_of(s, STAR_STEP, N_STARS)
+    }
+}
+
+priv fn rating(first: u64, x: Option<f64>) -> u64 {
+    match x {
+        .None => first + N_RATINGS
+        .Some(v) => first + step_of(v, RATING_STEP, N_RATINGS)
+    }
+}
+
+/// The tokens every sequence starts with, saying what is asked for.
+pub fn prefix(c: Cond) -> Vec<u32> {
+    let out: Vec<u64> = [BOS, star(c.stars)]
+    if c.controls {
+        out.push(STYLE0 + (c.style ?? STYLES.len()))
+        out.push(MAPPER0 + (c.mapper ?? MAX_MAPPERS + 1))
+        out.push(NJS0 + match c.njs {
+            .None => (NJS_HIGH - NJS_LOW + 1).to_u64()
+            .Some(v) => (bsgen.num.clip_i(bsgen.num.round_i(v), NJS_LOW, NJS_HIGH) - NJS_LOW).to_u64()
+        })
+        out.push(rating(NPS0, c.nps))
+        out.push(OBJECTS0 + (c.objects ?? 8).to_u64())
+        out.push(rating(PASS0, c.pass))
+        out.push(rating(ACC0, c.acc))
+        out.push(rating(TECH0, c.tech))
+        if c.plan {
+            out.push(WNPS0 + match c.wnps {
+                .None => N_WNPS
+                .Some(v) => step_of(v, WNPS_STEP, N_WNPS)
+            })
+        }
+        if c.amounts_known {
+            for f in 0..4 {
+                let n: u64 = match c.amounts {
+                    .None => 4
+                    .Some(a) => a[f]
+                }
+                out.push(AMOUNT0 + f * 5 + n)
+            }
+        }
+    }
+    [t.to_u32() for t in out]
+}
+
+/// The same question with everything but the kinds of objects left open: what guidance steers away from.
+pub fn none_like(c: Cond) -> Cond {
+    if !c.controls { return Cond { controls: false } }
+    Cond { objects: c.objects, plan: c.plan, amounts_known: c.amounts_known, amounts: c.amounts }
+}
+
+pub fn swing(hand: u64, forehand: bool, air: bool) -> u64 { SWING0 + hand * 4 + (if forehand { 2 } else { 0 }) + (if air { 1 } else { 0 }) }
+pub fn note(hand: u64, cell: u64, dir: u64) -> u64 { NOTE0 + (hand * 12 + cell) * 9 + dir }
+
+/// The tick a swing without a note belongs at: as round a place as there is between its neighbours.
+pub fn reset_tick(prev: i64, next: i64) -> i64 {
+    let mid = (prev + next).to_f64() / 2.0
+    for step in [TICKS / 4, TICKS / 8, TICKS / 12, TICKS / 16, 1] {
+        let lo = bsgen.num.floor_div(prev, step) + 1
+        let hi = bsgen.num.ceil_div(next, step) - 1
+        if lo <= hi { return bsgen.num.clip_i(bsgen.num.round_i(mid / step.to_f64()), lo, hi) * step }
+    }
+    if next - prev > 1 { prev + 1 } else { next }
+}
+
+/// A swing of a player, as a replay tells it: the hand, the way it went and the beat.
+@derive(Copy)
+pub struct Swing {
+    pub hand: i64
+    pub forehand: bool
+    pub beat: f64
+}
+
+pub fn tick_at(beat: f64, offset: f64) -> i64 { bsgen.num.round_i((beat - offset) * TICKS.to_f64()) }
+
+/// The ticks of the swings: a swing that cut something is at its first note, and of the ones in between an odd one out is a reset.
+/// `None` for a swing that is left out.
+priv fn swing_ticks(swings: [Swing], first: [Option<i64>], offset: f64) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = [f for f in first]
+    let order: Vec<i64> = [first[i] ?? tick_at(swings[i].beat, offset) for i in 0..swings.len()]
+    for h in 0i64..2 {
+        let mine: Vec<u64> = [i for i in 0..swings.len() if swings[i].hand == h]
+        mine.sort_by_key({ i => (order[i], i) })
+        let run: Vec<u64> = []
+        let prev: Option<i64> = .None
+        for s in mine {
+            if first[s] is .None {
+                run.push(s)
+                continue
+            }
+            if prev is .Some(p) && run.len() % 2 == 1 { out[run[0]] = .Some(reset_tick(p, order[s])) }
+            run.clear()
+            prev = .Some(order[s])
+        }
+    }
+    out
+}
+
+priv fn before(a: Event, b: Event) -> Ordering {
+    for (x, y) in [(a.tick, b.tick), (a.hand, b.hand), (a.kind, b.kind), (a.cell, b.cell), (a.shape, b.shape)] {
+        if x < y { return .Less }
+        if x > y { return .Greater }
+    }
+    .Equal
+}
+
+/// A map as events in the order they are written. `owner` is the swing that cut each note, -1 for a note no swing cut;
+/// such notes get a swing of their own that goes the other way than the last one.
+pub fn events(notes: [bsgen.Note], owner: [i64], swings: [Swing], offset: f64, bombs: [bsgen.Bomb], walls: [bsgen.Wall], arcs: [bsgen.Arc]) -> Vec<Event> {
+    let at: Vec<i64> = [tick_at(n.beat, offset) for n in notes]
+    let first: Vec<Option<i64>> = Vec.filled(swings.len(), .None)
+    for i in bsgen.num.argsort_i(at) {
+        if owner[i] >= 0 && first[owner[i].to_u64()] is .None { first[owner[i].to_u64()] = .Some(at[i]) }
+    }
+    let ticks = swing_ticks(swings, first, offset)
+    let ev: Vec<Event> = []
+    for s in 0..swings.len() {
+        if ticks[s] is .Some(t) { ev.push(Event { tick: t, kind: SWING, hand: swings[s].hand, forehand: swings[s].forehand, air: first[s] is .None }) }
+    }
+    for i in 0..notes.len() {
+        let n = notes[i]
+        ev.push(Event { tick: at[i], kind: NOTE, hand: n.color, cell: n.layer * 4 + n.line, dir: n.dir, note: i.to_i64() })
+    }
+    add_objects(mut ev, notes, at, offset, bombs, walls, arcs)
+    ev.sort_by({ a, b => before(a, b) })
+    if owner.all({ o => o >= 0 }) { return ev }
+
+    let out: Vec<Event> = []
+    let face: [bool; 2] = [true, true]
+    let opened: [Option<i64>; 2] = [.None, .None]
+    for e in ev {
+        if e.kind == SWING {
+            face[e.hand.to_u64()] = e.forehand
+        } else if e.kind == NOTE && owner[e.note.to_u64()] < 0 {
+            let h = e.hand.to_u64()
+            if !(opened[h] is .Some(t) && t == e.tick) {
+                face[h] = !face[h]
+                out.push(Event { tick: e.tick, kind: SWING, hand: e.hand, forehand: face[h] })
+                opened[h] = .Some(e.tick)
+            }
+        }
+        out.push(e)
+    }
+    out
+}
+
+priv fn add_objects(mut ev: Vec<Event>, notes: [bsgen.Note], at: [i64], offset: f64, bombs: [bsgen.Bomb], walls: [bsgen.Wall], arcs: [bsgen.Arc]) {
+    for b in bombs {
+        if b.line >= 0 && b.line < 4 && b.layer >= 0 && b.layer < 3 {
+            ev.push(Event { tick: tick_at(b.beat, offset), kind: BOMB, hand: NO_HAND, cell: b.layer * 4 + b.line })
+        }
+    }
+    for w in walls {
+        if wall_shape(w.line, w.layer, w.width, w.height) is .Some(shape) && w.duration > 0.0 {
+            ev.push(Event { tick: tick_at(w.beat, offset), kind: WALL, hand: NO_HAND, shape: shape.to_i64(), dur: std.num.max(1, bsgen.num.round_i(w.duration * TICKS.to_f64())) })
+        }
+    }
+    if arcs.len() == 0 { return }
+    for a in arcs {
+        // an arc is told by its end alone, so it only counts between two moments of a hand that follow each other
+        let mine = bsgen.num.unique([at[i] for i in 0..notes.len() if notes[i].color == a.color])
+        let tail = tick_at(a.tail_beat, offset)
+        let j = bsgen.num.search_left_i(mine, tail)
+        if j > 0 && j < mine.len() && mine[j] == tail && mine[j - 1] == tick_at(a.beat, offset) {
+            ev.push(Event { tick: tail, kind: ARC, hand: a.color })
+        }
+    }
+}
+
+/// The tokens of the events in `beats` beats from tick `t0` on, after the prefix, with the end token.
+pub fn encode(ev: [Event], t0: i64, c: Cond, beats: i64 = 48) -> Vec<u32> {
+    let out = prefix(c)
+    let last: Option<i64> = .None
+    for e in ev {
+        if e.tick < t0 || e.tick >= t0 + beats * TICKS { continue }
+        if !(last is .Some(t) && t == e.tick) {
+            out.push((TIME0.to_i64() + e.tick - t0).to_u32())
+            last = .Some(e.tick)
+        }
+        let k: u64 = match e.kind {
+            0 => swing(e.hand.to_u64(), e.forehand, e.air)
+            1 => note(e.hand.to_u64(), e.cell.to_u64(), e.dir.to_u64())
+            2 => ARC0 + e.hand.to_u64()
+            3 => BOMB0 + e.cell.to_u64()
+            5 => CHAIN0 + e.hand.to_u64()
+            _ => WALL0 + e.shape.to_u64()
+        }
+        out.push(k.to_u32())
+        if e.kind == WALL { out.push((DUR0 + dur_bucket(e.dur)).to_u32()) }
+    }
+    out.push(EOS.to_u32())
+    out
+}
+
+pub fn decode(tokens: [u32], t0: i64) -> Vec<Event> {
+    let ev: Vec<Event> = []
+    let tick: Option<i64> = .None
+    let wall: Option<u64> = .None
+    for token in tokens {
+        let k = token.to_u64()
+        if k >= DUR0 && k < EVENTS_END {
+            if wall is .Some(shape) && tick is .Some(t) { ev.push(Event { tick: t, kind: WALL, hand: NO_HAND, shape: shape.to_i64(), dur: DURATIONS[k - DUR0] }) }
+            wall = .None
+            continue
+        }
+        wall = .None
+        if k >= TIME0 && k < SWING0 {
+            tick = .Some(t0 + (k - TIME0).to_i64())
+            continue
+        }
+        let .Some(t) = tick else { continue }
+        if k >= SWING0 && k < NOTE0 {
+            let j = k - SWING0
+            ev.push(Event { tick: t, kind: SWING, hand: (j / 4).to_i64(), forehand: j / 2 % 2 == 1, air: j % 2 == 1 })
+        } else if k >= NOTE0 && k < ARC0 {
+            let j = (k - NOTE0).to_i64()
+            ev.push(Event { tick: t, kind: NOTE, hand: j / 108, cell: j / 9 % 12, dir: j % 9 })
+        } else if k >= ARC0 && k < BOMB0 {
+            ev.push(Event { tick: t, kind: ARC, hand: (k - ARC0).to_i64() })
+        } else if k >= BOMB0 && k < WALL0 {
+            ev.push(Event { tick: t, kind: BOMB, hand: NO_HAND, cell: (k - BOMB0).to_i64() })
+        } else if k >= WALL0 && k < DUR0 {
+            wall = .Some(k - WALL0)
+        } else if k >= CHAIN0 && k < CHAIN0 + 2 {
+            ev.push(Event { tick: t, kind: CHAIN, hand: (k - CHAIN0).to_i64() })
+        }
+    }
+    ev
+}
+
+/// Marks the notes that head a chain in `chains`; returns the events and how many there were.
+pub fn add_chains(move ev: Vec<Event>, chains: [bsgen.Chain], offset: f64) -> (Vec<Event>, u64) {
+    let marks: Vec<(i64, i64)> = []
+    for c in chains {
+        let t = tick_at(c.beat, offset)
+        let cell = c.layer * 4 + c.line
+        if !marks.contains((t, c.color)) && ev.any({ e => e.kind == NOTE && e.tick == t && e.hand == c.color && e.cell == cell }) { marks.push((t, c.color)) }
+    }
+    if marks.len() == 0 { return (ev, 0) }
+    let out: Vec<Event> = []
+    for i in 0..ev.len() {
+        let e = ev[i]
+        out.push(e)
+        if !marks.contains((e.tick, e.hand)) { continue }
+        let more = false
+        for j in i + 1..ev.len() {
+            if ev[j].tick != e.tick { break }
+            if ev[j].hand == e.hand { more = true }
+        }
+        if !more { out.push(Event { tick: e.tick, kind: CHAIN, hand: e.hand }) }
+    }
+    (out, marks.len())
+}
+
+pub fn beat_of(tick: i64, offset: f64) -> f64 { tick.to_f64() / TICKS.to_f64() + offset }
+
+pub fn to_notes(ev: [Event], offset: f64) -> Vec<bsgen.Note> {
+    [bsgen.Note { beat: beat_of(e.tick, offset), line: e.cell % 4, layer: e.cell / 4, color: e.hand, dir: e.dir } for e in ev if e.kind == NOTE]
+}
+
+/// Where a cut direction points, in lanes and layers; (0, 0) for a dot.
+pub fn dir_step(dir: i64) -> (i64, i64) {
+    match dir {
+        0 => (0, 1)
+        1 => (0, -1)
+        2 => (-1, 0)
+        3 => (1, 0)
+        4 => (-1, 1)
+        5 => (1, 1)
+        6 => (-1, -1)
+        7 => (1, -1)
+        _ => (0, 0)
+    }
+}
+
+pub fn is_arrow(dir: i64) -> bool { dir >= 0 && dir < 8 }
+
+/// The note of a stack an arc leaves from (`last`) or arrives at.
+pub fn arc_end(stack: [Event], other: [Event], last: bool) -> Event {
+    if stack.len() < 2 { return stack[0] }
+    if stack.find_index({ e => is_arrow(e.dir) }) is .Some(i) {
+        let (dx, dy) = dir_step(stack[i].dir)
+        let along: Vec<f64> = [(e.cell % 4 * dx + e.cell / 4 * dy).to_f64() for e in stack]
+        return stack[if last { bsgen.num.argmax(along) } else { bsgen.num.argmin(along) }]
+    }
+    let ox = bsgen.num.mean([(e.cell % 4).to_f64() for e in other])
+    let oy = bsgen.num.mean([(e.cell / 4).to_f64() for e in other])
+    stack[bsgen.num.argmin([std.f64.pow((e.cell % 4).to_f64() - ox, 2.0) + std.f64.pow((e.cell / 4).to_f64() - oy, 2.0) for e in stack])]
+}
+
+pub struct Objects {
+    pub bombs: Vec<bsgen.Bomb>
+    pub walls: Vec<bsgen.Wall>
+    pub arcs: Vec<bsgen.Arc>
+}
+
+pub fn to_objects(ev: [Event], offset: f64) -> Objects {
+    let bombs: Vec<bsgen.Bomb> = [bsgen.Bomb { beat: beat_of(e.tick, offset), line: e.cell % 4, layer: e.cell / 4 } for e in ev if e.kind == BOMB]
+    let walls: Vec<bsgen.Wall> = []
+    let arcs: Vec<bsgen.Arc> = []
+    for e in ev {
+        if e.kind == WALL {
+            let (line, layer, width, height) = shape_of(e.shape)
+            walls.push(bsgen.Wall { beat: beat_of(e.tick, offset), duration: e.dur.to_f64() / TICKS.to_f64(), line, layer, width, height })
+        }
+    }
+    for a in ev {
+        if a.kind != ARC { continue }
+        let tail: Vec<Event> = [e for e in ev if e.kind == NOTE && e.hand == a.hand && e.tick == a.tick]
+        let near: Option<i64> = .None
+        for e in ev { if e.kind == NOTE && e.hand == a.hand && e.tick < a.tick { near = .Some(std.num.max(near ?? e.tick, e.tick)) } }
+        let .Some(from) = near else { continue }
+        if tail.len() == 0 { continue }
+        let head: Vec<Event> = [e for e in ev if e.kind == NOTE && e.hand == a.hand && e.tick == from]
+        let h = arc_end(head, tail, true)
+        let t = arc_end(tail, head, false)
+        arcs.push(bsgen.Arc { beat: beat_of(h.tick, offset), color: a.hand, line: h.cell % 4, layer: h.cell / 4, dir: h.dir
+                              tail_beat: beat_of(t.tick, offset), tail_line: t.cell % 4, tail_layer: t.cell / 4, tail_dir: t.dir })
+    }
+    Objects { bombs, walls, arcs }
+}
+
+/// Puts events in the order they are written.
+pub fn sort_events(mut ev: Vec<Event>) { ev.sort_by({ a, b => before(a, b) }) }

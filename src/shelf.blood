@@ -1,0 +1,112 @@
+/// The two folders of map zips: the library, and maps that were only added to have a replay made of them.
+namespace bsgen.shelf
+
+pub const LEVELS: [str; 5] = ["Easy", "Normal", "Hard", "Expert", "ExpertPlus"]
+/// What a zip may hold once unpacked.
+pub const BIGGEST: u64 = 1_073_741_824
+const CDN: [str; 2] = ["https://r2cdn.beatsaver.com/", "https://cdn.beatsaver.com/"]
+
+/// What was asked for can't be done; the words are for the person who asked.
+pub struct No { pub why: str }
+
+pub fn folder(shelf: str) -> str needs { std.sys.Env } { if shelf == "replays" { bsgen.paths.played() } else { bsgen.paths.library() } }
+
+/// A name for a file from anywhere.
+pub fn tidy(name: str) -> str {
+    let last = bsgen.paths.name(std.text.replace(name, "\\", "/"))
+    let s = ""
+    let n = 0u64
+    for c in std.text.chars(last) {
+        if n == 120 { break }
+        let x = c + 0
+        if letter(x) || (x < 128 && [32u32, 46, 40, 41, 38, 39, 45].any({ y => y == x })) { std.text.push_char(mut s, c) } else { s.push("_") }
+        n += 1
+    }
+    if s.len() == 0 { "song" } else { s }
+}
+
+/// Whether it can be in a word: letters and digits of any language, and "_".
+fn letter(x: u32) -> bool { if x < 128 { (x >= 48 && x < 58) || (x >= 65 && x < 91) || (x >= 97 && x < 123) || x == 95 } else { std.text.is_alphanumeric(std.text.Char(x)) } }
+
+/// The BeatSaver key in what somebody typed: 25f, !bsr 25f or the map's address.
+pub fn key_of(text: str) -> Option<str> {
+    let m = bsgen.words.groups("(?i)^(?:!?bsr\\s*)?(?:(?:https?://)?(?:www\\.)?beatsaver\\.com/maps/|beatsaver://)?([0-9a-f]{1,8})(?:[/?#].*)?$", text.trim())
+    let .Some(g) = m else { return .None }
+    let k = std.text.ascii_lower_str(g[1].clone() ?? "")
+    while k.starts_with("0") { k = k[1..].clone() }
+    if k.len() == 0 { .None } else { .Some(k) }
+}
+
+pub struct Played { pub difficulty: str, pub file: str, pub path: str, pub at: i64 }
+
+/// The replays of a map, one per difficulty. "Song" must not get what belongs to "Song 2".
+pub fn replays_of(zip: str) -> Vec<Played> needs { std.sys.Fs } {
+    let stem = bsgen.paths.stem(zip)
+    let dir = zip[..zip.len() - bsgen.paths.name(zip).len()].clone()
+    let here = bsgen.paths.files(if dir.len() > 1 { dir[..dir.len() - 1].clone() } else { "." })
+    let out: Vec<Played> = []
+    for level in LEVELS {
+        for f in here {
+            if !f.name.ends_with(" $level.bsor") || !f.name.starts_with("$stem ") || f.name.len() < stem.len() + level.len() + 6 { continue }
+            let mid = f.name[stem.len()..f.name.len() - level.len() - 6]
+            if mid.len() > 0 {
+                if !bsgen.words.has("^ [0-9.]+star$", mid) { continue }
+                let other = "$stem$mid.zip"
+                if here.view_of().any({ x => x.name == other }) { continue }
+            }
+            out.push(Played { difficulty: level.clone(), file: f.name.clone(), path: f.path.clone(), at: f.at })
+            break
+        }
+    }
+    out
+}
+
+pub fn replay_of(zip: str, difficulty: str) -> Option<Played> needs { std.sys.Fs } {
+    for r in replays_of(zip) { if r.difficulty == difficulty { return .Some(r.clone()) } }
+    .None
+}
+
+/// Fails unless it is a map the bot can play.
+pub fn playable(path: str) needs { std.sys.Fs } fails { No } {
+    let c = bsgen.report.card(path) catch { _ => fail No { why: "That zip doesn't hold a Beat Saber map." } }
+    if !c.standard { fail No { why: "${c.title} has no Standard difficulty. The bot can't play one-saber, 360° or lightshow maps." } }
+}
+
+/// A name nothing on the shelf has yet.
+pub fn spare(shelf: str, name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = name.clone()
+    let k = 2u64
+    while bsgen.hub.is_file("${folder(shelf)}/$out.zip") {
+        out = "$name $k"
+        k += 1
+    }
+    out
+}
+
+/// Gets a map from BeatSaver by its key and puts it with the replays. Gives its name there.
+pub fn fetch(text: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web } fails { No } {
+    let .Some(key) = key_of(text) else { fail No { why: "That isn't a BeatSaver key. It looks like 25f or !bsr 25f." } }
+    for f in bsgen.paths.files(bsgen.paths.played()) { if f.name.starts_with("$key ") && f.name.ends_with(".zip") { return bsgen.paths.stem(f.name) } }
+    let raw = bsgen.Web.fetch("https://api.beatsaver.com/maps/id/$key", .None, 90) catch {
+        bsgen.NoWeb { code, why } => fail No { why: if code == 404 { "BeatSaver has no map with the key $key." } else { unreached(why) } }
+    }
+    let .Some(d) = bsgen.js.parse_bytes(raw) else { fail No { why: unreached("it gave no answer that can be read") } }
+    let hash = ""
+    for v in bsgen.js.list(d, "versions") { if bsgen.js.text_or(v, "state", "") == "Published" { hash = std.text.ascii_lower_str(bsgen.js.text_or(v, "hash", "")) } }
+    if !bsgen.words.has("^[0-9a-f]{40}$", hash) { fail No { why: "BeatSaver has no published version of $key." } }
+    let zip: Vec<u8> = bsgen.Web.fetch("${CDN[0]}$hash.zip", .None, 300) catch {
+        _ => bsgen.Web.fetch("${CDN[1]}$hash.zip", .None, 300) catch { bsgen.NoWeb { why, .. } => fail No { why: unreached(why) } }
+    }
+    let name = if d.get_view("metadata") is .Some(m) { bsgen.js.text_or(m, "songName", "") } else { "" }
+    if name.len() == 0 { name = bsgen.js.text_or(d, "name", "map") }
+    let title = bsgen.words.bare_ends(bsgen.words.first(tidy(bsgen.words.swap("[/\\\\]", name, "_")), 70))
+    let out = "$key ${if title.len() > 0 { title } else { "map" }}"
+    let tmp = "${bsgen.paths.played()}/$key.part"
+    std.sys.Fs.write(tmp, zip) catch { std.sys.IoError { .. } => fail No { why: "The map couldn't be saved. Is the disk full?" } }
+    defer { std.sys.Fs.remove(tmp) ?? () }
+    playable(tmp)?
+    std.sys.Fs.rename(tmp, "${bsgen.paths.played()}/$out.zip") catch { std.sys.IoError { .. } => fail No { why: "The map couldn't be saved." } }
+    out
+}
+
+fn unreached(why: str) -> str { "BeatSaver couldn't be reached ($why). Check the internet connection, or upload the map's zip instead." }

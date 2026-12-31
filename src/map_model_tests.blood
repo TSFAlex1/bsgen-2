@@ -1,0 +1,34 @@
+namespace bsgen.map_model
+
+priv fn same_as_before(name: str) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+    let m = load("tests/golden/$name.safetensors")?
+    let io = bsgen.golden.open("${name}_io")?
+    let a = Audio { mel: bsgen.golden.list(io, "mel"), overview: bsgen.golden.list(io, "overview"), rel: bsgen.golden.ids(io, "rel"), mem_mel: bsgen.golden.list(io, "mem_mel"), roll: bsgen.golden.list(io, "roll")
+                    sim: bsgen.golden.list(io, "sim"), hits: bsgen.golden.list(io, "hits"), pattern: bsgen.golden.list(io, "pattern"), tempo: bsgen.golden.list(io, "tempo") }
+    let g = bsgen.nn.Graph.new(false)
+    let far = m.encode(mut g, a)
+    let e = bsgen.golden.far(g.value(far), bsgen.golden.list(io, "far"))
+    let tokens = bsgen.golden.ids(io, "tokens")
+    let want = bsgen.golden.list(io, "scores")
+    let both = g.join([far, far], 1)
+    let scores = m.decode(mut g, both, tokens, 2)
+    let d = bsgen.golden.far(g.value(scores), want)
+    // one token after the other
+    let t = tokens.len() / 2
+    let (w, got) = m.start(g.value(far), [tokens.view_of()[0..10].to_vec(), tokens.view_of()[t..t + 10].to_vec()])
+    let far_step = bsgen.golden.far(got, [want[(i / m.vocab * t + 9) * m.vocab + i % m.vocab] for i in 0..2 * m.vocab])
+    let _ = m.next(mut w, [5, 6], true)
+    w.back()
+    let next = m.next(mut w, [tokens[10], tokens[t + 10]], true)
+    let far_next = bsgen.golden.far(next, [want[(i / m.vocab * t + 10) * m.vocab + i % m.vocab] for i in 0..2 * m.vocab])
+    dbg("$e $d $far_step $far_next")
+    e < 0.0005 && d < 0.0005 && far_step < 0.0005 && far_next < 0.0005
+}
+
+test "the map model gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } { assert same_as_before("map_small")? }
+}
+
+test "an older map model gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } { assert same_as_before("map_old")? }
+}

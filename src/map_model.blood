@@ -1,0 +1,280 @@
+/// The map model: it hears a window of the song and what the map did so far, and writes the next beats as tokens.
+namespace bsgen.map_model
+
+const MELS: u64 = 80
+const OVERVIEW_BARS: u64 = 256
+const ROLL_DIM: u64 = 79
+const HIT_DIM: u64 = 9
+const TEMPO_DIM: u64 = 2
+const MEM_SLOTS: u64 = 192
+const CONTEXT_SLOTS: u64 = 96
+pub const COND_COUNT: u64 = 9
+
+/// What a model was built like; the names are those of the training arguments.
+@derive(Copy)
+pub struct Shape {
+    pub d: u64 = 384
+    pub layers: u64 = 6
+    pub conv_blocks: u64 = 0
+    pub global_cond: bool = false
+    pub memory: bool = false
+    pub mem_align: bool = false
+    pub per_beat: u64 = 12
+    pub hits: bool = false
+    pub pattern: bool = false
+    pub tempo: bool = false
+}
+
+struct Conv { norm: bsgen.nn.Lin, dw: bsgen.nn.Lin, up: bsgen.nn.Lin, down: bsgen.nn.Lin }
+
+pub struct MapModel {
+    pub p: bsgen.nn.Params
+    pub shape: Shape
+    pub vocab: u64
+    pub max_tokens: u64
+    /// Everything stored next to the weights.
+    pub about: std.json.Value
+    stem1: bsgen.nn.Lin
+    stem2: bsgen.nn.Lin
+    convs: Vec<Conv>
+    enc_pos: u64
+    ov_in: bsgen.nn.Lin
+    ov_rel: u64
+    mem_pos: Option<u64>
+    mem_roll: Option<bsgen.nn.Lin>
+    mem_sim: Option<bsgen.nn.Lin>
+    hit_in: Option<bsgen.nn.Lin>
+    pat_in: Option<bsgen.nn.Lin>
+    tempo_in: Option<bsgen.nn.Lin>
+    enc: Vec<bsgen.nn.Block>
+    tok: u64
+    dec_pos: u64
+    cond1: Option<bsgen.nn.Lin>
+    cond2: Option<bsgen.nn.Lin>
+    pub dec: Vec<bsgen.nn.Block>
+    norm: bsgen.nn.Lin
+}
+
+/// What the encoder hears, for `batch` windows one after the other. Parts the model doesn't use stay empty.
+pub struct Audio {
+    pub batch: u64 = 1
+    pub mel: Vec<f32> = []
+    pub overview: Vec<f32> = []
+    pub rel: Vec<u32> = []
+    pub mem_mel: Vec<f32> = []
+    pub roll: Vec<f32> = []
+    pub sim: Vec<f32> = []
+    pub hits: Vec<f32> = []
+    pub pattern: Vec<f32> = []
+    pub tempo: Vec<f32> = []
+}
+
+pub fn shape_from(about: std.json.Value) -> Shape {
+    let none = std.json.Value.from_i64(0)
+    let a: view std.json.Value = about.get_view("args") ?? none
+    Shape {
+        d: bsgen.js.int_or(a, "d", 384).to_u64(), layers: bsgen.js.int_or(a, "layers", 6).to_u64()
+        conv_blocks: bsgen.js.int_or(a, "conv_blocks", 0).to_u64(), global_cond: bsgen.js.flag(a, "global_cond")
+        memory: bsgen.js.flag(a, "memory"), mem_align: bsgen.js.flag(a, "mem_align")
+        per_beat: bsgen.js.int_or(a, "per_beat", 12).to_u64(), hits: bsgen.js.flag(a, "hits")
+        pattern: bsgen.js.flag(a, "pattern"), tempo: bsgen.js.flag(a, "tempo")
+    }
+}
+
+priv fn maybe(p: bsgen.nn.Params, on: bool, name: str, to: u64, from: u64) -> Option<bsgen.nn.Lin> fails { bsgen.nn.BadModel } {
+    if on { .Some(p.lin(name, to, from)?) } else { .None }
+}
+
+priv fn wrong(move why: str) -> bsgen.nn.BadModel { bsgen.nn.BadModel { why } }
+
+/// Puts a model together from its weights, with attention already taken apart.
+pub fn MapModel.build(move p: bsgen.nn.Params, shape: Shape, move about: std.json.Value) -> MapModel fails { bsgen.nn.BadModel } {
+    let d = shape.d
+    if d == 0 || d % 64 != 0 || shape.per_beat < 6 || shape.layers > 200 || shape.conv_blocks > 200 { fail wrong("this model has a shape this app doesn't know") }
+    let .Some(tok) = p.at.get_cloned_str("tok.weight") else { fail wrong("the model has no tokens") }
+    let .Some(pos) = p.at.get_cloned_str("dec_pos") else { fail wrong("the model has no positions") }
+    let vocab = p.all[tok].shape[0]
+    let max_tokens = p.all[pos].shape[0]
+    let s = shape.per_beat / 6
+    let convs: Vec<Conv> = []
+    for i in 0..shape.conv_blocks {
+        convs.push(Conv {
+            norm: p.norm("convs.$i.norm", d)?
+            dw: bsgen.nn.Lin { w: p.find("convs.$i.dw.weight", [d, 1, 9])?, b: p.find("convs.$i.dw.bias", [d])? }
+            up: p.lin("convs.$i.pw.0", 2 * d, d)?
+            down: p.lin("convs.$i.pw.2", d, 2 * d)?
+        })
+    }
+    let enc: Vec<bsgen.nn.Block> = []
+    let dec: Vec<bsgen.nn.Block> = []
+    for i in 0..shape.layers {
+        enc.push(p.torch_block("enc.layers.$i", d, false)?)
+        dec.push(p.torch_block("dec.layers.$i", d, true)?)
+    }
+    let mem_pos: Option<u64> = if shape.memory && !shape.mem_align { .Some(p.find("mem_pos", [MEM_SLOTS, d])?) } else { .None }
+    let stem1 = bsgen.nn.Lin { w: p.find("stem.0.weight", [d, MELS, 3])?, b: p.find("stem.0.bias", [d])? }
+    let stem2 = bsgen.nn.Lin { w: p.find("stem.2.weight", [d, d, 2 * s])?, b: p.find("stem.2.bias", [d])? }
+    let enc_pos = p.find("enc_pos", [384, d])?
+    let ov_in = p.lin("ov_in", d, 2 * MELS)?
+    let ov_rel = p.find("ov_rel.weight", [2 * OVERVIEW_BARS - 1, d])?
+    let mem_roll = maybe(p, shape.memory, "mem_roll", d, ROLL_DIM)?
+    let mem_sim = maybe(p, shape.memory, "mem_sim", d, 2)?
+    let hit_in = maybe(p, shape.hits, "hit_in", d, HIT_DIM)?
+    let pat_in = maybe(p, shape.pattern, "pat_in", d, bsgen.pattern.DIM)?
+    let tempo_in = maybe(p, shape.tempo, "tempo_in", d, TEMPO_DIM)?
+    let cond1 = maybe(p, shape.global_cond, "cond.0", d, COND_COUNT * d)?
+    let cond2 = maybe(p, shape.global_cond, "cond.2", d, d)?
+    let norm = p.norm("norm", d)?
+    MapModel { p, shape, vocab, max_tokens, about, stem1, stem2, convs, enc_pos, ov_in, ov_rel, mem_pos, mem_roll, mem_sim, hit_in, pat_in, tempo_in,
+               enc, tok, dec_pos: pos, cond1, cond2, dec, norm }
+}
+
+priv fn frames(m: MapModel, mut g: bsgen.nn.Graph, batch: u64, mel: Vec<f32>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+    let s = m.shape.per_beat / 6
+    let start = g.input(mel.len() / MELS, MELS, mel.clone())
+    let a = g.conv(m.p, start, m.stem1.w, m.stem1.b, batch, 1, 1)
+    let b = g.gelu(a)
+    let x = g.conv(m.p, b, m.stem2.w, m.stem2.b, batch, s, s / 2)
+    for i in 0..m.convs.len() {
+        let c: view Conv = m.convs[i]
+        let wide: u64 = 1 << (i % 3)
+        let n = g.norm(m.p, x, c.norm.w, c.norm.b)
+        let w = g.depthwise(m.p, n, c.dw.w, c.dw.b, batch, wide * 4, wide)
+        let u = g.lin(m.p, w, c.up)
+        let act = g.gelu(u)
+        let down = g.lin(m.p, act, c.down)
+        let dropped = g.dropout(down)
+        x = g.add(x, dropped)
+    }
+    x
+}
+
+priv fn heard(m: MapModel, mut g: bsgen.nn.Graph, x: bsgen.nn.Id, more: Vec<f32>, by: Option<bsgen.nn.Lin>) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+    let .Some(l) = by else { return x }
+    let cols = m.p.all[l.w].shape[1]
+    let i = g.input(more.len() / cols, cols, more.clone())
+    let y = g.lin(m.p, i, l)
+    g.add(x, y)
+}
+
+pub fn MapModel.encode(m: MapModel, mut g: bsgen.nn.Graph, a: Audio) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+    let n = a.batch
+    let x = frames(m, mut g, n, a.mel)
+    x = heard(m, mut g, x, a.tempo, m.tempo_in)
+    x = heard(m, mut g, x, a.pattern, m.pat_in)
+    x = heard(m, mut g, x, a.hits, m.hit_in)
+    let mem: Option<bsgen.nn.Id> = .None
+    if m.mem_roll is .Some(roll) && m.mem_sim is .Some(sim) {
+        let r = g.input(a.roll.len() / ROLL_DIM, ROLL_DIM, a.roll.clone())
+        let s = g.input(n, 2, a.sim.clone())
+        let rolled = g.lin(m.p, r, roll)
+        let alike = g.lin(m.p, s, sim)
+        mem = .Some(g.spread(rolled, alike))
+    }
+    if m.shape.mem_align && mem is .Some(y) {
+        let t = g.rows(x) / n
+        let before = g.part(x, n, 0, CONTEXT_SLOTS)
+        let at = g.part(x, n, CONTEXT_SLOTS, MEM_SLOTS)
+        let after = g.part(x, n, CONTEXT_SLOTS + MEM_SLOTS, t - CONTEXT_SLOTS - MEM_SLOTS)
+        let both = g.add(at, y)
+        x = g.join([before, both, after], n)
+    }
+    let placed = g.place(m.p, x, m.enc_pos, n, 0)
+    let ov = g.input(a.overview.len() / (2 * MELS), 2 * MELS, a.overview.clone())
+    let seen = g.lin(m.p, ov, m.ov_in)
+    let far = g.embed_add(m.p, seen, m.ov_rel, a.rel.clone())
+    let parts: Vec<bsgen.nn.Id> = [placed, far]
+    if m.mem_pos is .Some(pos) && mem is .Some(y) {
+        let f = frames(m, mut g, n, a.mem_mel)
+        let fp = g.place(m.p, f, pos, n, 0)
+        parts.push(g.add(fp, y))
+    }
+    let h = g.join(parts, n)
+    let look = bsgen.nn.Look { batch: n, heads: m.shape.d / 64 }
+    for b in m.enc { h = g.block(m.p, b, h, .None, look) }
+    h
+}
+
+/// The model's sum of all conditions, one row per sequence.
+priv fn asked(m: MapModel, mut g: bsgen.nn.Graph, tokens: Vec<u32>, batch: u64) -> Option<bsgen.nn.Id> needs { std.tasks.Tasks } {
+    let (.Some(one), .Some(two)) = (m.cond1, m.cond2) else { return .None }
+    let t = tokens.len() / batch
+    let rows: Vec<u32> = []
+    for b in 0..batch { for i in 0..COND_COUNT { rows.push(tokens[b * t + 1 + i]) } }
+    let c = g.embed(m.p, m.tok, rows)
+    let flat = g.shaped(c, batch, COND_COUNT * m.shape.d)
+    let h = g.lin(m.p, flat, one)
+    let act = g.gelu(h)
+    .Some(g.lin(m.p, act, two))
+}
+
+/// Scores of what comes after every token, for whole sequences at once.
+pub fn MapModel.decode(m: MapModel, mut g: bsgen.nn.Graph, far: bsgen.nn.Id, tokens: Vec<u32>, batch: u64) -> bsgen.nn.Id needs { std.tasks.Tasks } {
+    let c = asked(m, mut g, tokens, batch)
+    let e = g.embed(m.p, m.tok, tokens.clone())
+    let x = g.place(m.p, e, m.dec_pos, batch, 0)
+    if c is .Some(row) { x = g.spread(x, row) }
+    let look = bsgen.nn.Look { batch, heads: m.shape.d / 64, causal: true }
+    for b in m.dec { x = g.block(m.p, b, x, .Some(far), look) }
+    let n = g.norm(m.p, x, m.norm.w, m.norm.b)
+    g.linear(m.p, n, m.tok, .None)
+}
+
+/// Rows of tokens being written, all with the same length, for one window of the song.
+pub struct Writer {
+    s: bsgen.nn.Stepper
+    asked: Vec<f32>
+}
+
+/// Reads the tokens every row starts with; returns the scores after them, a row of `vocab` each.
+pub fn MapModel.start(m: MapModel, far: [f32], rows: Vec<Vec<u32>>) -> (Writer, Vec<f32>) needs { std.tasks.Tasks } {
+    let n = rows.len()
+    let d = m.shape.d
+    let flat: Vec<u32> = []
+    for r in rows { for t in r { flat.push(t) } }
+    let g = bsgen.nn.Graph.new(false)
+    let more = match asked(m, mut g, flat, n) {
+        .Some(id) => g.value(id).to_vec()
+        .None => Vec.filled(n * d, 0.0)
+    }
+    let s = bsgen.nn.Stepper.new(m.dec.len(), n, d, d / 64, m.max_tokens, false)
+    s.look_at(m.p, m.dec, far, 0, n)
+    let w = Writer { s, asked: more }
+    let out: Vec<f32> = []
+    for i in 0..rows[0].len() { out = m.next(mut w, [r[i] for r in rows], i + 1 == rows[0].len()) }
+    (w, out)
+}
+
+/// Adds one token to every row. Without `scored` the scores are left out, which saves time.
+pub fn MapModel.next(m: MapModel, mut w: Writer, tokens: Vec<u32>, scored: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    let d = m.shape.d
+    let n = tokens.len()
+    let x = w.asked.clone()
+    let table: view bsgen.nn.Tensor = m.p.all[m.tok]
+    let pos: view bsgen.nn.Tensor = m.p.all[m.dec_pos]
+    for r in 0..n {
+        let t = tokens[r].to_u64()
+        bsgen.nn.add(mut x[r * d..(r + 1) * d], table.data.view_of()[t * d..(t + 1) * d])
+        bsgen.nn.add(mut x[r * d..(r + 1) * d], pos.data.view_of()[w.s.len * d..(w.s.len + 1) * d])
+    }
+    w.s.step(m.p, m.dec, mut x)
+    if !scored { return [] }
+    let y = Vec.filled<f32>(n * d, 0.0)
+    bsgen.nn.layer_norm(x, m.p.all[m.norm.w].data, m.p.all[m.norm.b].data, mut y)
+    let out = Vec.filled<f32>(n * m.vocab, 0.0)
+    bsgen.nn.times_matrix(n, y, m.p, m.tok, mut out)
+    out
+}
+
+/// Takes the last token of every row back.
+pub fn Writer.back(mut w: Writer) { w.s.back(1) }
+pub fn Writer.len(w: Writer) -> u64 { w.s.len }
+
+/// Opens a model stored as a safetensors file with its description next to it.
+pub fn load(path: str) -> MapModel needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+    let (p, about) = bsgen.nn.open_model(path)?
+    let shape = shape_from(about)
+    let whole = bsgen.nn.split_attention(p)
+    whole.prepare()
+    MapModel.build(whole, shape, about)?
+}

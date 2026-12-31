@@ -1,0 +1,445 @@
+/// A calculation that remembers how it was made, so that it can be followed backwards to learn from it.
+///
+/// Every value is a table of rows. A batch of `b` sequences of `t` steps is `b * t` rows, one sequence after the other.
+/// Models are written once on top of this: run with `learn` off they only compute.
+namespace bsgen.nn
+
+/// A value in the graph.
+@derive(Copy, Eq)
+pub struct Id { at: u32 }
+
+enum Op {
+    Input
+    Linear { x: u32, w: u64, b: Option<u64> }
+    /// Rows of a table added to `x`: row `rows[i]` to row `i`.
+    Embed { x: u32, w: u64, rows: Vec<u32> }
+    Add { a: u32, b: u32 }
+    /// Each row of `b` added to `t` rows of `a`.
+    Spread { a: u32, b: u32, t: u64 }
+    Scale { x: u32, by: f32 }
+    Columns { x: u32, by: Vec<f32> }
+    Mask { x: u32, by: Vec<f32> }
+    Gelu { x: u32 }
+    Norm { x: u32, w: u64, b: u64 }
+    Conv { x: u32, w: u64, b: u64, batch: u64, stride: u64, pad: u64 }
+    Depthwise { x: u32, w: u64, b: u64, batch: u64, pad: u64, dilation: u64 }
+    Attend { q: u32, k: u32, v: u32, batch: u64, heads: u64, share: Vec<f32> }
+    Rope { x: u32, batch: u64, heads: u64, start: u64 }
+    Cut { x: u32, from: u64 }
+    Join { parts: Vec<u32>, batch: u64 }
+    Part { x: u32, batch: u64, from: u64 }
+    Shape { x: u32 }
+    /// Rows picked from `a` or, where marked, from `b`.
+    Pick { a: u32, b: u32, second: Vec<bool> }
+    /// Every row `n` times.
+    Repeat { x: u32, n: u64 }
+    /// The sum of every `n` rows.
+    Pool { x: u32, n: u64 }
+}
+
+struct Node {
+    rows: u64
+    cols: u64
+    op: Op
+}
+
+pub struct Graph {
+    pub learn: bool
+    /// Share of values dropped while learning.
+    pub drop: f32 = 0.0
+    /// Leaves the learned numbers alone when going backwards, to learn about the input only.
+    pub frozen: bool = false
+    nodes: Vec<Node>
+    vals: Vec<Vec<f32>>
+    /// Filled in by `backward`.
+    grads: Vec<Vec<f32>>
+    pub param_grads: Vec<Vec<f32>>
+    rng: std.rand.Rng
+}
+
+pub fn Graph.new(learn: bool) -> Graph {
+    Graph { learn, nodes: [], vals: [], grads: [], param_grads: [], rng: std.rand.seeded(0) }
+}
+
+pub fn Graph.seed(mut g: Graph, seed: u64) { g.rng = std.rand.seeded(seed) }
+
+/// Forgets the calculation, but not what was learned from it.
+pub fn Graph.clear(mut g: Graph) {
+    g.nodes.clear()
+    g.vals.clear()
+    g.grads.clear()
+}
+
+pub fn Graph.value(g: Graph, x: Id) -> [f32] { g.vals[x.at.to_u64()] }
+pub fn Graph.rows(g: Graph, x: Id) -> u64 { g.nodes[x.at.to_u64()].rows }
+pub fn Graph.cols(g: Graph, x: Id) -> u64 { g.nodes[x.at.to_u64()].cols }
+pub fn Graph.grad(g: Graph, x: Id) -> [f32] { g.grads[x.at.to_u64()] }
+
+priv fn push(mut g: Graph, rows: u64, cols: u64, move op: Op, move data: Vec<f32>) -> Id {
+    g.nodes.push(Node { rows, cols, op })
+    g.vals.push(data)
+    Id { at: (g.vals.len() - 1).to_u32() }
+}
+
+pub fn Graph.input(mut g: Graph, rows: u64, cols: u64, move data: Vec<f32>) -> Id {
+    assert data.len() == rows * cols
+    push(mut g, rows, cols, .Input, data)
+}
+
+pub fn Graph.linear(mut g: Graph, p: Params, x: Id, w: u64, b: Option<u64>) -> Id needs { std.tasks.Tasks } {
+    let xi = x.at.to_u64()
+    let rows = g.nodes[xi].rows
+    let n = p.all[w].shape[0]
+    let k = p.all[w].shape[1]
+    assert g.nodes[xi].cols == k
+    let out = Vec.filled<f32>(rows * n, 0.0)
+    times_matrix(rows, g.vals[xi], p, w, mut out)
+    if b is .Some(bi) { add_row(mut out, p.all[bi].data) }
+    push(mut g, rows, n, .Linear { x: x.at, w, b }, out)
+}
+
+/// `x` times a stored matrix, laid out already or not.
+pub fn times_matrix(rows: u64, x: [f32], p: Params, w: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    match p.packed[w] {
+        .Some(m) => mul(rows, x, m, mut out)
+        .None => {
+            let m = Packed.from_cols(p.all[w].data, p.all[w].shape[1], p.all[w].shape[0])
+            mul(rows, x, m, mut out)
+        }
+    }
+}
+
+/// Adds row `rows[i]` of a table to row `i`; rows out of the table are skipped.
+pub fn Graph.embed_add(mut g: Graph, p: Params, x: Id, w: u64, move rows: Vec<u32>) -> Id {
+    let out = g.vals[x.at.to_u64()].clone()
+    let d = g.nodes[x.at.to_u64()].cols
+    let n = g.nodes[x.at.to_u64()].rows
+    assert rows.len() == n
+    let table: [f32] = p.all[w].data
+    let size = table.len() / d
+    for i in 0..n {
+        let r = rows[i].to_u64()
+        if r < size { add(mut out[i * d..(i + 1) * d], table[r * d..(r + 1) * d]) }
+    }
+    push(mut g, n, d, .Embed { x: x.at, w, rows }, out)
+}
+
+pub fn Graph.embed(mut g: Graph, p: Params, w: u64, move rows: Vec<u32>) -> Id {
+    // a lone row counts as a table of one
+    let d = if p.all[w].shape.len() == 1 { p.all[w].data.len() } else { p.all[w].cols() }
+    let n = rows.len()
+    let zero = g.input(n, d, Vec.filled(n * d, 0.0))
+    g.embed_add(p, zero, w, rows)
+}
+
+/// Adds the first rows of a table to every sequence of the batch, from row `from` on.
+pub fn Graph.place(mut g: Graph, p: Params, x: Id, w: u64, batch: u64, from: u64) -> Id {
+    let n = g.rows(x)
+    let t = n / batch
+    let rows = Vec.with_capacity<u32>(n)
+    for _ in 0..batch { for i in 0..t { rows.push((from + i).to_u32()) } }
+    g.embed_add(p, x, w, rows)
+}
+
+pub fn Graph.add(mut g: Graph, a: Id, b: Id) -> Id {
+    let out = g.vals[a.at.to_u64()].clone()
+    assert out.len() == g.vals[b.at.to_u64()].len()
+    add(mut out, g.vals[b.at.to_u64()])
+    let (rows, cols) = (g.rows(a), g.cols(a))
+    push(mut g, rows, cols, .Add { a: a.at, b: b.at }, out)
+}
+
+/// Adds one row of `b` to all steps of a sequence of `a`.
+pub fn Graph.spread(mut g: Graph, a: Id, b: Id) -> Id {
+    let out = g.vals[a.at.to_u64()].clone()
+    let (rows, d) = (g.rows(a), g.cols(a))
+    let t = rows / g.rows(b)
+    let from: [f32] = g.vals[b.at.to_u64()]
+    for i in 0..rows { add(mut out[i * d..(i + 1) * d], from[i / t * d..(i / t + 1) * d]) }
+    push(mut g, rows, d, .Spread { a: a.at, b: b.at, t }, out)
+}
+
+pub fn Graph.scale(mut g: Graph, x: Id, by: f32) -> Id {
+    let out = g.vals[x.at.to_u64()].clone()
+    scale(mut out, by)
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    push(mut g, rows, cols, .Scale { x: x.at, by }, out)
+}
+
+/// Every column times its own number.
+pub fn Graph.scale_columns(mut g: Graph, x: Id, move by: Vec<f32>) -> Id {
+    let out = g.vals[x.at.to_u64()].clone()
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    for i in 0..rows { for j in 0..cols { out[i * cols + j] *= by[j] } }
+    push(mut g, rows, cols, .Columns { x: x.at, by }, out)
+}
+
+/// Drops values at random while learning.
+pub fn Graph.dropout(mut g: Graph, x: Id) -> Id {
+    if !g.learn || g.drop <= 0.0 { return x }
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    let keep = 1.0 - g.drop
+    let by = Vec.filled<f32>(rows * cols, 0.0)
+    for i in 0..by.len() { if g.rng.unit_f32() < keep { by[i] = 1.0 / keep } }
+    let out = g.vals[x.at.to_u64()].clone()
+    for i in 0..out.len() { out[i] *= by[i] }
+    push(mut g, rows, cols, .Mask { x: x.at, by }, out)
+}
+
+pub fn Graph.gelu(mut g: Graph, x: Id) -> Id needs { std.tasks.Tasks } {
+    let out = g.vals[x.at.to_u64()].clone()
+    gelu(mut out)
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    push(mut g, rows, cols, .Gelu { x: x.at }, out)
+}
+
+pub fn Graph.norm(mut g: Graph, p: Params, x: Id, w: u64, b: u64) -> Id {
+    let (rows, cols) = (g.rows(x), g.cols(x))
+    let out = Vec.filled<f32>(rows * cols, 0.0)
+    layer_norm(g.vals[x.at.to_u64()], p.all[w].data, p.all[b].data, mut out)
+    push(mut g, rows, cols, .Norm { x: x.at, w, b }, out)
+}
+
+/// The inputs each output step of a convolution looks at, channel by channel.
+priv fn windows(x: [f32], batch: u64, t: u64, c: u64, k: u64, stride: u64, pad: u64, steps: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(batch * steps * c * k, 0.0)
+    for b in 0..batch {
+        for s in 0..steps {
+            let at = (b * steps + s) * c * k
+            for j in 0..k {
+                let from = s * stride + j
+                if from < pad || from - pad >= t { continue }
+                let row = (b * t + from - pad) * c
+                for i in 0..c { out[at + i * k + j] = x[row + i] }
+            }
+        }
+    }
+    out
+}
+
+pub fn Graph.conv(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, stride: u64, pad: u64) -> Id needs { std.tasks.Tasks } {
+    let c = g.cols(x)
+    let t = g.rows(x) / batch
+    let n = p.all[w].shape[0]
+    let k = p.all[w].shape[2]
+    let steps = (t + 2 * pad - k) / stride + 1
+    let seen = windows(g.vals[x.at.to_u64()], batch, t, c, k, stride, pad, steps)
+    let m = Packed.from_cols(p.all[w].data, c * k, n)
+    let out = Vec.filled<f32>(batch * steps * n, 0.0)
+    mul(batch * steps, seen, m, mut out)
+    add_row(mut out, p.all[b].data)
+    push(mut g, batch * steps, n, .Conv { x: x.at, w, b, batch, stride, pad }, out)
+}
+
+/// A convolution within each channel.
+pub fn Graph.depthwise(mut g: Graph, p: Params, x: Id, w: u64, b: u64, batch: u64, pad: u64, dilation: u64) -> Id {
+    let c = g.cols(x)
+    let rows = g.rows(x)
+    let t = rows / batch
+    let k = p.all[w].shape[2]
+    let across = turned(p.all[w].data, c, k)
+    let out = Vec.filled<f32>(rows * c, 0.0)
+    let from: [f32] = g.vals[x.at.to_u64()]
+    for s in 0..rows {
+        let step = s % t
+        for j in 0..k {
+            let at = step + j * dilation
+            if at < pad || at - pad >= t { continue }
+            let r = (s - step + at - pad) * c
+            add_product(mut out[s * c..(s + 1) * c], from[r..r + c], across[j * c..(j + 1) * c])
+        }
+    }
+    add_row(mut out, p.all[b].data)
+    push(mut g, rows, c, .Depthwise { x: x.at, w, b, batch, pad, dilation }, out)
+}
+
+/// `y += a * b`, value by value.
+priv fn add_product(mut y: [f32], a: [f32], b: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= y.len() {
+        std.simd.f32x8.store_slice(fma8(load8(a, i), load8(b, i), load8(y, i)), mut y, i)
+        i += 8
+    }
+    for j in i..y.len() { y[j] += a[j] * b[j] }
+}
+
+/// The transpose of a `rows x cols` table.
+pub fn turned(x: [f32], rows: u64, cols: u64) -> Vec<f32> {
+    let out = Vec.filled<f32>(x.len(), 0.0)
+    for r in 0..rows { for c in 0..cols { out[c * rows + r] = x[r * cols + c] } }
+    out
+}
+
+/// One head of one sequence as its own table.
+priv fn head_of(x: [f32], at: u64, t: u64, d: u64, from: u64, n: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(t * n)
+    for r in at..at + t { append(mut out, x[r * d + from..r * d + from + n]) }
+    out
+}
+
+/// Attention from `q` to `k` and `v`, whose batch is `batch` or 1 (then all sequences look at the same one).
+///
+/// `hidden` marks steps of `k` nobody may look at; `causal` hides the steps still to come.
+pub fn Graph.attend(mut g: Graph, q: Id, k: Id, v: Id, batch: u64, heads: u64, causal: bool, hidden: Option<Vec<bool>>) -> Id needs { std.tasks.Tasks } {
+    let d = g.cols(q)
+    let t = g.rows(q) / batch
+    let s = g.rows(k) / batch
+    let dh = d / heads
+    let share = Vec.filled<f32>(batch * heads * t * s, 0.0)
+    let qs: [f32] = g.vals[q.at.to_u64()]
+    let ks: [f32] = g.vals[k.at.to_u64()]
+    let vs: [f32] = g.vals[v.at.to_u64()]
+    let by = 1.0 / dh.to_f32().sqrt()
+    let none: Vec<bool> = []
+    let hide = hidden ?? none
+    let hiding: [bool] = hide
+    std.tasks.par_for_chunks_mut<f32>(mut share, t * s, { i: u64, mut part: [f32] =>
+        let b = i / heads
+        let h = i % heads
+        let ones = head_of(qs, b * t, t, d, h * dh, dh)
+        let m = Packed.from_cols(head_of(ks, b * s, s, d, h * dh, dh), dh, s)
+        mul_add_here(t, ones, dh, m, mut part, s)
+        for r in 0..t {
+            shares(mut part[r * s..(r + 1) * s], by, if causal { s - t + r + 1 } else { s }, hiding, b * s)
+        }
+    })
+    let out = Vec.filled<f32>(batch * t * d, 0.0)
+    let shown: [f32] = share
+    let byhead = Vec.filled<f32>(batch * t * d, 0.0)
+    std.tasks.par_for_chunks_mut<f32>(mut byhead, t * dh, { i: u64, mut part: [f32] =>
+        let b = i / heads
+        let h = i % heads
+        let m = Packed.from_rows(head_of(vs, b * s, s, d, h * dh, dh), s, dh, dh)
+        mul_add_here(t, shown[i * t * s..(i + 1) * t * s], s, m, mut part, dh)
+    })
+    for b in 0..batch { for h in 0..heads { for r in 0..t {
+        let from = ((b * heads + h) * t + r) * dh
+        let to = (b * t + r) * d + h * dh
+        std.slice.copy_from(mut out[to..to + dh], byhead[from..from + dh])
+    } } }
+    let kept: Vec<f32> = if g.learn { share } else { [] }
+    push(mut g, batch * t, d, .Attend { q: q.at, k: k.at, v: v.at, batch, heads, share: kept }, out)
+}
+
+/// Scores into shares; only the first `seen` count, and none that is hidden.
+priv fn shares(mut row: [f32], by: f32, seen: u64, hidden: [bool], from: u64) {
+    scale(mut row, by)
+    for i in seen..row.len() { row[i] = std.f32.NEG_INFINITY }
+    if hidden.len() > 0 { for i in 0..row.len() { if hidden[from + i] { row[i] = std.f32.NEG_INFINITY } } }
+    softmax_row(mut row)
+    for i in seen..row.len() { row[i] = 0.0 }
+    if hidden.len() > 0 { for i in 0..row.len() { if hidden[from + i] { row[i] = 0.0 } } }
+}
+
+/// The turn of every pair of values, for `t` steps from `start` on: cosines, then sines.
+pub fn rope_turns(t: u64, dh: u64, start: u64) -> (Vec<f32>, Vec<f32>) {
+    let cs = Vec.with_capacity<f32>(t * dh / 2)
+    let sn = Vec.with_capacity<f32>(t * dh / 2)
+    for i in start..start + t {
+        for j in 0..dh / 2 {
+            let e: f64 = (2 * j).to_f64() / dh.to_f64()
+            let f = 1.0 / std.f64.pow(10000.0, e)
+            cs.push((i.to_f64() * f).cos().to_f32())
+            sn.push((i.to_f64() * f).sin().to_f32())
+        }
+    }
+    (cs, sn)
+}
+
+/// The turn of every pair of values at one place, which may lie between two steps.
+pub fn rope_turn(at: f64, dh: u64) -> (Vec<f32>, Vec<f32>) {
+    let turns = [at / std.f64.pow(10000.0, (2 * j).to_f64() / dh.to_f64()) for j in 0..dh / 2]
+    ([t.cos().to_f32() for t in turns], [t.sin().to_f32() for t in turns])
+}
+
+/// Turns the pairs of every head of one row; `back` turns them the other way.
+pub fn turn_row(mut row: [f32], cs: [f32], sn: [f32], back: bool) {
+    let half = cs.len()
+    for i in 0..row.len() / 2 {
+        let c = cs[i % half]
+        let s = if back { -sn[i % half] } else { sn[i % half] }
+        let a = row[2 * i]
+        let b = row[2 * i + 1]
+        row[2 * i] = a * c - b * s
+        row[2 * i + 1] = a * s + b * c
+    }
+}
+
+pub fn Graph.rope(mut g: Graph, x: Id, batch: u64, heads: u64, start: u64) -> Id {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let out = g.vals[x.at.to_u64()].clone()
+    turn_all(mut out, rows / batch, d, heads, start, false)
+    push(mut g, rows, d, .Rope { x: x.at, batch, heads, start }, out)
+}
+
+priv fn turn_all(mut x: [f32], t: u64, d: u64, heads: u64, start: u64, back: bool) {
+    let half = d / heads / 2
+    let (cs, sn) = rope_turns(t, d / heads, start)
+    for r in 0..x.len() / d {
+        let s = r % t
+        turn_row(mut x[r * d..(r + 1) * d], cs[s * half..(s + 1) * half], sn[s * half..(s + 1) * half], back)
+    }
+}
+
+/// Columns `from` to `from + n`.
+pub fn Graph.columns(mut g: Graph, x: Id, from: u64, n: u64) -> Id {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let out = head_of(g.vals[x.at.to_u64()], 0, rows, d, from, n)
+    push(mut g, rows, n, .Cut { x: x.at, from }, out)
+}
+
+/// Sequences put behind each other, for every one of the batch.
+pub fn Graph.join(mut g: Graph, parts: Vec<Id>, batch: u64) -> Id {
+    let d = g.cols(parts[0])
+    let rows: u64 = 0
+    for x in parts { rows += g.rows(x) }
+    let out = Vec.with_capacity<f32>(rows * d)
+    for b in 0..batch {
+        for x in parts {
+            let n = g.rows(x) / batch * d
+            append(mut out, g.vals[x.at.to_u64()].view_of()[b * n..(b + 1) * n])
+        }
+    }
+    push(mut g, rows, d, .Join { parts: [x.at for x in parts], batch }, out)
+}
+
+/// Steps `from` to `from + n` of every sequence.
+pub fn Graph.part(mut g: Graph, x: Id, batch: u64, from: u64, n: u64) -> Id {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let t = rows / batch
+    let out = Vec.with_capacity<f32>(batch * n * d)
+    for b in 0..batch {
+        let at = (b * t + from) * d
+        append(mut out, g.vals[x.at.to_u64()].view_of()[at..at + n * d])
+    }
+    push(mut g, batch * n, d, .Part { x: x.at, batch, from }, out)
+}
+
+pub fn Graph.shaped(mut g: Graph, x: Id, rows: u64, cols: u64) -> Id {
+    let out = g.vals[x.at.to_u64()].clone()
+    assert out.len() == rows * cols
+    push(mut g, rows, cols, .Shape { x: x.at }, out)
+}
+
+pub fn Graph.pick(mut g: Graph, a: Id, b: Id, move second: Vec<bool>) -> Id {
+    let (rows, d) = (g.rows(a), g.cols(a))
+    let out = g.vals[a.at.to_u64()].clone()
+    let other: [f32] = g.vals[b.at.to_u64()]
+    for i in 0..rows { if second[i] { std.slice.copy_from(mut out[i * d..(i + 1) * d], other[i * d..(i + 1) * d]) } }
+    push(mut g, rows, d, .Pick { a: a.at, b: b.at, second }, out)
+}
+
+pub fn Graph.repeat(mut g: Graph, x: Id, n: u64) -> Id {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let out = Vec.with_capacity<f32>(rows * n * d)
+    for i in 0..rows { for _ in 0..n { append(mut out, g.vals[x.at.to_u64()].view_of()[i * d..(i + 1) * d]) } }
+    push(mut g, rows * n, d, .Repeat { x: x.at, n }, out)
+}
+
+pub fn Graph.pool(mut g: Graph, x: Id, n: u64) -> Id {
+    let (rows, d) = (g.rows(x), g.cols(x))
+    let out = Vec.filled<f32>(rows / n * d, 0.0)
+    let from: [f32] = g.vals[x.at.to_u64()]
+    for i in 0..rows { add(mut out[i / n * d..(i / n + 1) * d], from[i * d..(i + 1) * d]) }
+    push(mut g, rows / n, d, .Pool { x: x.at, n }, out)
+}

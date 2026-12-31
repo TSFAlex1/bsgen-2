@@ -1,0 +1,354 @@
+/// The inner loops every model runs on: matrix products, softmax, GELU and layer norm over rows of `f32`.
+///
+/// Matrices are row by row. The right side of a product is packed once into panels of 16 columns (`Packed`), so weights
+/// that are used thousands of times are only laid out once.
+namespace bsgen.nn
+
+const NR: u64 = 16
+const MR: u64 = 6
+/// Rows of a panel worked on at a time, so that it stays in the first cache.
+const KC: u64 = 384
+/// Multiplications below which starting other threads costs more than it saves.
+const PARALLEL_FROM: u64 = 1_500_000
+
+/// A `rows x cols` matrix laid out for being multiplied from the left.
+pub struct Packed {
+    pub rows: u64
+    pub cols: u64
+    pub data: Vec<f32>
+}
+
+/// Packs `b` (`rows x cols`, `ld` values from one row to the next).
+pub fn Packed.from_rows(b: [f32], rows: u64, cols: u64, ld: u64) -> Packed {
+    let panels = (cols + NR - 1) / NR
+    let data = Vec.filled<f32>(panels * NR * rows, 0.0)
+    for j in 0..panels {
+        let from = j * NR
+        let n = std.num.min(NR, cols - from)
+        for r in 0..rows {
+            let at = j * NR * rows + r * NR
+            std.slice.copy_from(mut data.slice_mut(at, at + n), b[r * ld + from..r * ld + from + n])
+        }
+    }
+    Packed { rows, cols, data }
+}
+
+/// Packs the transpose of `b`, which has `cols` rows of `rows` values.
+pub fn Packed.from_cols(b: [f32], rows: u64, cols: u64) -> Packed {
+    let panels = (cols + NR - 1) / NR
+    let data = Vec.filled<f32>(panels * NR * rows, 0.0)
+    for j in 0..panels {
+        let n = std.num.min(NR, cols - j * NR)
+        for c in 0..n {
+            let row: [f32] = b[(j * NR + c) * rows..(j * NR + c + 1) * rows]
+            for r in 0..rows { data[(j * rows + r) * NR + c] = row[r] }
+        }
+    }
+    Packed { rows, cols, data }
+}
+
+@inline(always)
+priv fn fma8(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+
+@inline(always)
+priv fn load8(xs: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(xs, at) }
+
+/// `c += a * b` for 6 rows of `a` and one panel of 16 columns.
+@inline(never)
+priv fn kernel6(k: u64, a: [f32], lda: u64, b: [f32], mut c: [f32], ldc: u64) {
+    let z = std.simd.f32x8.splat(0.0)
+    let acc: [simd<f32, 8>; 12] = [z; 12]
+    let r0: [f32] = a[0..k]
+    let r1: [f32] = a[lda..lda + k]
+    let r2: [f32] = a[2 * lda..2 * lda + k]
+    let r3: [f32] = a[3 * lda..3 * lda + k]
+    let r4: [f32] = a[4 * lda..4 * lda + k]
+    let r5: [f32] = a[5 * lda..5 * lda + k]
+    for p in 0..k {
+        let b0 = load8(b, p * 16)
+        let b1 = load8(b, p * 16 + 8)
+        let x0 = std.simd.f32x8.splat(r0[p])
+        acc[0] = fma8(x0, b0, acc[0])
+        acc[1] = fma8(x0, b1, acc[1])
+        let x1 = std.simd.f32x8.splat(r1[p])
+        acc[2] = fma8(x1, b0, acc[2])
+        acc[3] = fma8(x1, b1, acc[3])
+        let x2 = std.simd.f32x8.splat(r2[p])
+        acc[4] = fma8(x2, b0, acc[4])
+        acc[5] = fma8(x2, b1, acc[5])
+        let x3 = std.simd.f32x8.splat(r3[p])
+        acc[6] = fma8(x3, b0, acc[6])
+        acc[7] = fma8(x3, b1, acc[7])
+        let x4 = std.simd.f32x8.splat(r4[p])
+        acc[8] = fma8(x4, b0, acc[8])
+        acc[9] = fma8(x4, b1, acc[9])
+        let x5 = std.simd.f32x8.splat(r5[p])
+        acc[10] = fma8(x5, b0, acc[10])
+        acc[11] = fma8(x5, b1, acc[11])
+    }
+    for i in 0..6u64 {
+        let at = i * ldc
+        std.simd.f32x8.store_slice(load8(c, at) + acc[2 * i], mut c, at)
+        std.simd.f32x8.store_slice(load8(c, at + 8) + acc[2 * i + 1], mut c, at + 8)
+    }
+}
+
+/// The same for a single row, for what `kernel6` leaves over.
+@inline(never)
+priv fn kernel1(k: u64, a: [f32], b: [f32], mut c: [f32]) {
+    let c0 = std.simd.f32x8.splat(0.0)
+    let c1 = c0
+    let row: [f32] = a[0..k]
+    for p in 0..k {
+        let x = std.simd.f32x8.splat(row[p])
+        c0 = fma8(x, load8(b, p * 16), c0)
+        c1 = fma8(x, load8(b, p * 16 + 8), c1)
+    }
+    std.simd.f32x8.store_slice(load8(c, 0) + c0, mut c, 0)
+    std.simd.f32x8.store_slice(load8(c, 8) + c1, mut c, 8)
+}
+
+/// `c += a * b` on this thread: `c` has `m` rows of `b.cols` values, `a` has `m` rows of `b.rows`.
+pub fn mul_add_here(m: u64, a: [f32], lda: u64, b: Packed, mut c: [f32], ldc: u64) {
+    let n = b.cols
+    let panels = (n + NR - 1) / NR
+    let edge: [f32; 96] = [0.0; 96]
+    let data: [f32] = b.data
+    let from: u64 = 0
+    while from < b.rows {
+        let k = std.num.min(KC, b.rows - from)
+        for j in 0..panels {
+            let col = j * NR
+            let w = std.num.min(NR, n - col)
+            let at = (j * b.rows + from) * NR
+            let panel: [f32] = data[at..at + k * NR]
+            let i: u64 = 0
+            while i + MR <= m {
+                if w == NR {
+                    kernel6(k, a[i * lda + from..], lda, panel, mut c[i * ldc + col..], ldc)
+                } else {
+                    std.slice.fill(mut edge, 0.0)
+                    kernel6(k, a[i * lda + from..], lda, panel, mut edge, NR)
+                    for r in 0..MR { for x in 0..w { c[(i + r) * ldc + col + x] += edge[r * NR + x] } }
+                }
+                i += MR
+            }
+            while i < m {
+                if w == NR {
+                    kernel1(k, a[i * lda + from..], panel, mut c[i * ldc + col..])
+                } else {
+                    std.slice.fill(mut edge, 0.0)
+                    kernel1(k, a[i * lda + from..], panel, mut edge)
+                    for x in 0..w { c[i * ldc + col + x] += edge[x] }
+                }
+                i += 1
+            }
+        }
+        from += k
+    }
+}
+
+/// `c = a * b` for `m` rows, on several threads when it is worth it.
+pub fn mul(m: u64, a: [f32], b: Packed, mut c: [f32]) needs { std.tasks.Tasks } {
+    std.slice.fill(mut c, 0.0)
+    if m == 0 || b.cols == 0 { return }
+    let lda = b.rows
+    let n = b.cols
+    let width = std.tasks.Tasks.width()
+    if width < 2 || m < 2 * MR || m * n * lda < PARALLEL_FROM {
+        mul_add_here(m, a, lda, b, mut c, n)
+        return
+    }
+    let rows = std.num.max((m / (width * 3) + MR) / MR, 1) * MR
+    std.tasks.par_for_chunks_mut<f32>(mut c, rows * n, { i: u64, mut part: [f32] =>
+        mul_add_here(part.len() / n, a[i * rows * lda..], lda, b, mut part, n)
+    })
+}
+
+const EXP_LO: f32 = -87.3
+const EXP_HI: f32 = 88.3
+
+/// e to the power of each lane.
+@inline(always)
+pub fn exp8(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.clamp(x0, EXP_LO, EXP_HI)
+    let half = std.simd.f32x8.splat(0.5)
+    let scaled = x * std.simd.f32x8.splat(1.4426950408889634)
+    let up = std.simd.f32x8.select(x < std.simd.f32x8.splat(0.0), scaled - half, scaled + half)
+    let n = std.simd.f32x8.to_i32(up)
+    let f = std.simd.i32x8.to_f32(n)
+    let r = fma8(f, std.simd.f32x8.splat(-0.693359375), x)
+    r = fma8(f, std.simd.f32x8.splat(0.00021219444005469057), r)
+    let p = std.simd.f32x8.splat(0.00019875691500)
+    p = fma8(p, r, std.simd.f32x8.splat(0.0013981999507))
+    p = fma8(p, r, std.simd.f32x8.splat(0.0083334519073))
+    p = fma8(p, r, std.simd.f32x8.splat(0.041665795894))
+    p = fma8(p, r, std.simd.f32x8.splat(0.16666665459))
+    p = fma8(p, r, half)
+    p = fma8(p * r, r, r) + std.simd.f32x8.splat(1.0)
+    let bits = std.simd.i32x8.to_array(n)
+    let two: [f32; 8] = [0.0; 8]
+    for i in 0..8u64 { two[i] = std.f32.from_bits((bits[i] + 127).to_u32() << 23) }
+    p * std.simd.f32x8.from_array(two)
+}
+
+/// The exact GELU, `x * (1 + erf(x / sqrt 2)) / 2`.
+@inline(always)
+priv fn gelu8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let one = std.simd.f32x8.splat(1.0)
+    let z = std.simd.f32x8.abs(x) * std.simd.f32x8.splat(0.70710678118654752)
+    let t = one / fma8(z, std.simd.f32x8.splat(0.5), one)
+    let p = std.simd.f32x8.splat(0.17087277)
+    p = fma8(p, t, std.simd.f32x8.splat(-0.82215223))
+    p = fma8(p, t, std.simd.f32x8.splat(1.48851587))
+    p = fma8(p, t, std.simd.f32x8.splat(-1.13520398))
+    p = fma8(p, t, std.simd.f32x8.splat(0.27886807))
+    p = fma8(p, t, std.simd.f32x8.splat(-0.18628806))
+    p = fma8(p, t, std.simd.f32x8.splat(0.09678418))
+    p = fma8(p, t, std.simd.f32x8.splat(0.37409196))
+    p = fma8(p, t, std.simd.f32x8.splat(1.00002368))
+    p = fma8(p, t, std.simd.f32x8.splat(-1.26551223))
+    // the share of the normal distribution beyond |x|
+    let tail = t * exp8(p - z * z) * std.simd.f32x8.splat(0.5)
+    x * std.simd.f32x8.select(x < std.simd.f32x8.splat(0.0), tail, one - tail)
+}
+
+/// How steep the GELU is: the normal distribution up to x plus x times its density.
+priv fn gelu_slopes(mut xs: [f32]) {
+    each8(mut xs) { x =>
+        let one = std.simd.f32x8.splat(1.0)
+        let half = std.simd.f32x8.splat(0.5)
+        let up = gelu8(x)
+        let safe = std.simd.f32x8.select(std.simd.f32x8.abs(x) < std.simd.f32x8.splat(0.0000001), one, x)
+        let share = std.simd.f32x8.select(std.simd.f32x8.abs(x) < std.simd.f32x8.splat(0.0000001), half, up / safe)
+        fma8(x * std.simd.f32x8.splat(0.3989422804014327), exp8(std.simd.f32x8.splat(-0.5) * x * x), share)
+    }
+}
+
+/// Up to eight values from `at` on, filled up with zeros.
+@inline(always)
+priv fn load_some(xs: [f32], at: u64) -> simd<f32, 8> {
+    if at + 8 <= xs.len() { return load8(xs, at) }
+    let rest: [f32; 8] = [0.0; 8]
+    for j in at..xs.len() { rest[j - at] = xs[j] }
+    std.simd.f32x8.from_array(rest)
+}
+
+/// Runs `f` over all of `xs`, eight values at a time; the last few are filled up with zeros.
+@inline(always)
+priv fn each8(mut xs: [f32], f: simd<f32, 8> -> simd<f32, 8>) {
+    let n = xs.len()
+    let i: u64 = 0
+    while i < n {
+        let out = f(load_some(xs, i))
+        if i + 8 <= n {
+            std.simd.f32x8.store_slice(out, mut xs, i)
+        } else {
+            let some = std.simd.f32x8.to_array(out)
+            for j in i..n { xs[j] = some[j - i] }
+        }
+        i += 8
+    }
+}
+
+pub fn gelu_here(mut xs: [f32]) { each8(mut xs) { x => gelu8(x) } }
+
+pub fn gelu(mut xs: [f32]) needs { std.tasks.Tasks } {
+    if xs.len() < 100_000 || std.tasks.Tasks.width() < 2 {
+        gelu_here(mut xs)
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut xs, 32768, { _i: u64, mut part: [f32] => gelu_here(mut part) })
+}
+
+/// Turns one row of scores into shares that add up to 1.
+pub fn softmax_row(mut xs: [f32]) {
+    let top: f32 = std.f32.NEG_INFINITY
+    for x in xs { if x > top { top = x } }
+    let shift = std.simd.f32x8.splat(top)
+    each8(mut xs) { x => exp8(x - shift) }
+    let s = sum(xs)
+    scale(mut xs, 1.0 / s)
+}
+
+pub fn sum(xs: [f32]) -> f32 {
+    let acc = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= xs.len() {
+        acc = acc + load8(xs, i)
+        i += 8
+    }
+    let out = std.simd.f32x8.reduce_add(acc)
+    for j in i..xs.len() { out += xs[j] }
+    out
+}
+
+pub fn dot(a: [f32], b: [f32]) -> f32 {
+    let acc = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= a.len() {
+        acc = fma8(load8(a, i), load8(b, i), acc)
+        i += 8
+    }
+    let out = std.simd.f32x8.reduce_add(acc)
+    for j in i..a.len() { out += a[j] * b[j] }
+    out
+}
+
+pub fn scale(mut xs: [f32], by: f32) {
+    let k = std.simd.f32x8.splat(by)
+    each8(mut xs) { x => x * k }
+}
+
+/// `y += by * x`
+pub fn add_scaled(mut y: [f32], x: [f32], by: f32) {
+    let k = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i + 8 <= y.len() {
+        std.simd.f32x8.store_slice(fma8(load8(x, i), k, load8(y, i)), mut y, i)
+        i += 8
+    }
+    for j in i..y.len() { y[j] += by * x[j] }
+}
+
+pub fn add(mut y: [f32], x: [f32]) { add_scaled(mut y, x, 1.0) }
+
+/// Adds the same row to every row of `y`.
+pub fn add_row(mut y: [f32], row: [f32]) {
+    let d = row.len()
+    for r in 0..y.len() / d { add(mut y[r * d..(r + 1) * d], row) }
+}
+
+const NORM_EPS: f32 = 0.00001
+
+/// Layer norm of every row of `x`, with its learned scale and shift.
+pub fn layer_norm(x: [f32], weight: [f32], bias: [f32], mut out: [f32]) {
+    let d = weight.len()
+    for r in 0..x.len() / d { norm_row(x[r * d..(r + 1) * d], weight, bias, mut out[r * d..(r + 1) * d]) }
+}
+
+priv fn norm_row(row: [f32], weight: [f32], bias: [f32], mut to: [f32]) {
+    let d = row.len()
+    let m = sum(row) / d.to_f32()
+    let vm = std.simd.f32x8.splat(m)
+    let acc = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= d {
+        let e = load8(row, i) - vm
+        acc = fma8(e, e, acc)
+        i += 8
+    }
+    let v = std.simd.f32x8.reduce_add(acc)
+    for j in i..d { v += (row[j] - m) * (row[j] - m) }
+    let k = 1.0 / (v / d.to_f32() + NORM_EPS).sqrt()
+    let vk = std.simd.f32x8.splat(k)
+    i = 0
+    while i + 8 <= d {
+        std.simd.f32x8.store_slice(fma8((load8(row, i) - vm) * vk, load8(weight, i), load8(bias, i)), mut to, i)
+        i += 8
+    }
+    for j in i..d { to[j] = (row[j] - m) * k * weight[j] + bias[j] }
+}
+
+/// Puts all of `more` behind `to`.
+pub fn append(mut to: Vec<f32>, more: [f32]) { for x in more { to.push(x) } }

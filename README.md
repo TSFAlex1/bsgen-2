@@ -5,18 +5,30 @@ Makes Beat Saber maps from any song, on your own computer. It is an independent 
 a preview of every map, a playtester that avoids needless resets and awkward patterns, and training you can run yourself. The
 measurements are [below](#are-the-maps-better-than-bsgen-153).
 
+All of it is written in [Blood](https://github.com/anomalyco/blood): the app, the models and their training. The first version was in Python and Rust, and the
+tests hold this one to what that one gave. [What is different](#what-is-different-from-the-python-version) is listed below.
+
 ## Start it
 
-Needs [Python 3.10 or newer](https://www.python.org/downloads/) and about 10 GB of disk. An NVIDIA card is used by itself when there is one.
+Needs [Blood](https://github.com/anomalyco/blood) 0.0.28 to build it, and `ffmpeg` and `curl` to run it. `yt-dlp` is only for YouTube links, `git` only for updates.
+Everything runs on the processor; graphics cards aren't used.
 
-Windows: double-click `start.bat`. Linux:
+Linux and macOS:
 
 ```bash
 ./start.sh
 ```
 
-The first start installs everything into a `.venv` folder here and downloads the released bsgen 1.5 weights, then opens
-<http://127.0.0.1:7860>. It only listens on your own computer.
+Windows: double-click `start.bat`. It hasn't been tried on Windows yet.
+
+The first start builds the app into `build/` and, for the first map, downloads the released bsgen 1.5 weights. It opens
+<http://127.0.0.1:7860> and only listens on your own computer. `start.sh` builds again whenever the code changed.
+
+Without the app:
+
+```bash
+./start.sh make song.mp3 --levels Hard=4,Expert=auto --out maps
+```
 
 ## What the app does
 
@@ -25,9 +37,9 @@ The first start installs everything into a `.venv` folder here and downloads the
 - **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
   browser on this computer that's signed in to YouTube and uses that login; "YouTube login" under the link box shows what it found and turns it off.
   Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
-  used for downloads, so a spare one is safer. On the command line: `--cookies-from-browser firefox` or `--cookies FILE`.
+  used for downloads, so a spare one is safer. With `./start.sh make`: `--cookies-from-browser firefox` or `--cookies FILE`.
 - **Automatic stars**: set any difficulty, or all of them, to Auto and it gets the stars people would map that song at.
-  On the command line: `--difficulty Hard Expert --stars auto 8`.
+  With `./start.sh make`: `--levels Hard=auto,Expert=8`.
 - **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
 - **Preview**: a finished map plays right in the Studio and at the top of its report, in [BeatLeader's replayer](https://replayer.beatleader.com/).
@@ -45,7 +57,7 @@ The first start installs everything into a `.venv` folder here and downloads the
   that are ranked there: the ratings come from both sites, asked for by the map's hash and at most six hours old, and nothing is estimated. Maps made here aren't
   ranked, so they show no pp and aren't looked up. The bot's replays aren't scores to submit.
 - **Models**: choose which version writes your maps. Save a trained model so later training can't replace it, rename it, export it as a
-  `.bsmodel` file and import it on another computer. Importing can't run code, unlike opening a `.pt` file from a stranger.
+  `.bsmodel` file and import it on another computer. Importing can't run code. PyTorch's `.pt` files can't be opened.
   "All models as one file" puts every model you use in a single `.bsmodel` file, and one button uses them all after importing. Models that come with the app are only noted in it.
 - **Library, Train, System**: finished maps, training with live curves, and what your computer can do.
 
@@ -55,8 +67,8 @@ The More page has two tabs. **Settings** is for the whole app: colors, size, sou
 unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and
 updates, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
 
-**Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" starts `launch.py` again, which also installs packages the update needs. On Windows that's a new,
-minimised window in the taskbar and the old one closes; elsewhere it goes on in the same terminal. The page opens again by itself. Your maps, models and settings stay. It needs
+**Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" runs `start.sh` again, which builds the new version first and goes on in the same terminal.
+The page opens again by itself. Your maps, models and settings stay. It needs
 a copy made with `git clone`, waits until nothing is being made or trained, and stops without touching anything if you changed the same files yourself.
 
 ## What patterns mean
@@ -70,7 +82,7 @@ its lanes, and less than once in 100 when bombs were only elsewhere. A reset wit
   hand's way, cuts in one swing that don't fit together and notes hidden at eye height. Where a mapper breaks one of these rules, that note isn't learned from.
 - **On the map page** surprise resets and misleading bombs are listed under "Worth a look".
 
-"Only reset where bombs show it" under Patterns turns the first two off. The rules are in one place, `bsgen2/meaning.py`.
+"Only reset where bombs show it" under Patterns turns the first two off. The rules are in one place, `src/meaning.blood`.
 
 ## Tempo
 
@@ -99,8 +111,10 @@ ScoreSaber's rules come from its [wiki source](https://github.com/ScoreSaber/wik
 
 ## Are the maps better than bsgen 1.5.3?
 
+These numbers were measured with the Python version, before the rewrite. They haven't been measured again.
+
 **A little, by the measurements so far.** The notes still come from the released 1.5 models. New is a playtester made of plain
-rules: the model writes four versions of every 32 beats (two without a graphics card) and the one that plays best is kept. A half-minute from each of 40 songs held
+rules: the model writes four versions of every 32 beats (two unless "Drafts per phrase" says otherwise) and the one that plays best is kept. A half-minute from each of 40 songs held
 back from training here, with four drafts:
 
 | Per 100 swings | bsgen 1.5 | With the playtester | Change [95% interval] | Human maps |
@@ -136,19 +150,16 @@ Two other ways of improving the notes were tried and are not on:
 - **A retrained rhythm model.** It guesses a mapper's next beat much better, but the rhythms it writes by itself on 60 unseen maps were
   no closer to the human's, and density and note spacing were slightly further off. It isn't included.
 
-The map model has not been retrained here, because that needs a graphics card. The Train page does it on yours.
-
-## An 8 GB card such as an RTX 4060 laptop
-
-The defaults are meant for it: half precision and as many maps side by side as free memory allows. If memory
-still runs out, lower "Maps at the same time". Training splits a batch that doesn't fit by itself.
+The map model has not been retrained here. The Train page can do it, but on a processor that takes long.
 
 ## Train it further
 
 On the Train page, pick how far to go and press **Train everything**. It gets the maps and runs every trainer and check one after the other,
-even with the page closed, as long as the app stays open. "Evening" takes about 6 hours on a laptop RTX 4060, "All out" about five days, before any extra goes.
-The page shows about how long each step takes and how long is left. The first numbers are guesses for that card; after a run they come from your
+even with the page closed, as long as the app stays open. The page shows about how long each step takes and how long is left. The first numbers are guesses; after a run they come from your
 computer's own speed. The Studio does the same for maps.
+
+Training runs on the processor, so in the same number of minutes a model learns far less than it would on a graphics card. Every step goes by time or by rounds, so give the map and rhythm models
+as much time as you can.
 
 ### While it trains
 
@@ -159,7 +170,7 @@ You can change your mind at any time, without starting over:
 - **Rules**: how many extra goes a model gets, whether the rest of its training is left out once it wins, when to end a step that no longer gets better on
   unseen maps, the most time for all of it, and what happens when a step fails. Set them before you start or change them on the way.
 
-A pause holds as long as the app stays open. It frees the graphics card's processor, but not its memory. If you close the app, the step ends; the rhythm and map models can go
+A pause holds as long as the app stays open. It frees the processor, but not the memory. If you close the app, the step ends; the rhythm and map models can go
 on from their last save with "Carry on" in the list of steps.
 
 ### Getting past bsgen 1.5.3
@@ -184,7 +195,7 @@ on from their last save with "Carry on" in the list of steps.
 - **Recommended tries.** When training is over and a model is worse than the original or not clearly better, the page says how close it came and how many more tries are worth it,
   with a button to start them. When more maps or a longer plan would help more, it says that instead. It is a rule of thumb: each try is taken to bring about 0.6 of the one before.
 
-The page shows the result as a percentage. This raises the odds, but nobody can promise the result for your maps and card: until a model wins,
+The page shows the result as a percentage. This raises the odds, but nobody can promise the result for your maps and computer: until a model wins,
 the app keeps using the original.
 
 ### The replay model
@@ -216,7 +227,7 @@ Bad examples make a bad model, so by default it only learns from maps that someb
 
 "More filters" narrows it by difficulty, style, music (only this, or not this), stars, BPM, length, year, mapper and words. Filters hold for the maps you
 already downloaded as well: those that don't pass stay on disk, but nothing learns from them. The names of verified mappers and curated maps come with the app
-(`bsgen2/vouched.npz`); `python -m bsgen2.data.vouched` looks them up again.
+(`assets/vouched.npz`); `./start.sh train vouched` looks them up again.
 
 No filter is perfect. A joke map that never says so, by a trusted mapper, and that plays fine, gets through.
 
@@ -225,39 +236,39 @@ No filter is perfect. A joke map that never says so, by a trusted mapper, and th
 The same steps, in order:
 
 ```bash
-python launch.py train data --maps 3000
+./start.sh train data --maps 3000
 ```
 
 ```bash
-python launch.py train replays --replays 800
+./start.sh train replays --replays 800
 ```
 
 ```bash
-python launch.py train rhythm --minutes 90
+./start.sh train rhythm --minutes 90
 ```
 
 ```bash
-python launch.py train map --minutes 180
+./start.sh train map --minutes 180
 ```
 
 ```bash
-python launch.py train phrases --minutes 240 --rounds 3
+./start.sh train phrases --minutes 240 --rounds 3
 ```
 
 ```bash
-python launch.py train player --minutes 60
+./start.sh train player --minutes 60
 ```
 
 ```bash
-python launch.py train check
+./start.sh train check
 ```
 
 ```bash
-python launch.py train fakes --songs 400
+./start.sh train fakes --songs 400
 ```
 
 ```bash
-python launch.py train critic --epochs 30
+./start.sh train critic --epochs 30
 ```
 
 **Training on whole phrases** is the step aimed at how maps feel. Learning to guess a mapper's next note never shows the model its own
@@ -268,11 +279,11 @@ To choose what kind of maps it learns from, use the filters on the Train page or
 difficulty between 7 and 12 stars. Maps you already have stay in the set, so remove them on the Train page first if you want one kind only.
 
 ```bash
-python launch.py train data --maps 300 --filters "{\"styles\": [\"tech\"], \"ranked\": \"beatleader\", \"stars\": [7, 12]}"
+./start.sh train data --maps 300 --filters '{"styles": ["tech"], "ranked": "beatleader", "stars": [7, 12]}'
 ```
 
-The first step downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model is the one that needs a
-graphics card, and a night suits it. Every trainer keeps the best step by a set of songs held back from training.
+The first step downloads well-rated human maps from BeatSaver, reads them and deletes the zips. The map model is the one that needs
+the most time. Every trainer keeps the best step by a set of songs held back from training.
 
 Guessing a mapper's next note better doesn't always mean writing better songs, so the rhythm and map models are also checked: the new
 and the original version write the same unseen songs, and the new one is used only if it ends up closer to what the human did (the replay model: if it loses fewer points). This runs
@@ -288,19 +299,34 @@ at the end of training; `check` is for training you stopped early. The Models pa
 5. A star model rates the result, and it is made again if it is far from the stars asked for.
 6. The lighting model writes the show.
 
+## What is different from the Python version
+
+- Everything runs on the processor. There is no PyTorch, no CUDA and nothing to install but the programs above.
+- The same seed gives another map than it did there, because chance is drawn differently. The models, rules and measurements give the same numbers.
+- Trained models are `.safetensors` files. `.pt` files from the Python version can't be used, and neither can its downloaded training set; get the maps again on the Train page.
+  `.bsmodel` files, maps, replays and settings in `workspace/` carry over.
+- A map is made by a program of its own, which loads the models each time.
+- `./start.sh make` takes `--set key=value,...` with the names of the page's settings instead of one option for each.
+
 ## For developers
 
 ```bash
-python -m pytest
+blood check
 ```
 
-`native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
-`scripts/bundle_replayer.py` says how to update the preview.
+```bash
+blood test --release
+```
+
+`src/` holds the engine, with the models in `src/nn` and `src/*_model.blood`, the app in `src/app`, playing and scoring in `src/play`, the training set in `src/data` and the trainers in
+`src/train`. `assets/` has the settings and training pages as data, and what was measured on human maps. `tests/golden` holds small models, maps and songs with the
+answers the Python version gave for them. `blood build --release -o build/bsgen` builds without starting.
+`scripts/bundle_replayer.sh` says how to update the preview. A trained critic goes into `weights/` as it is, `best.safetensors` and `best.json` renamed to `critic`.
 
 ## Licence and credit
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
-The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
+The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `web_replayer`.
 While serving it the app tells it the bot's name and picture.
 The pp formula follows [BeatLeader's website](https://github.com/BeatLeader/beatleader-website) (GPL-3.0).
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

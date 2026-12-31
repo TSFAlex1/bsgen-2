@@ -1,0 +1,163 @@
+/// The training steps as commands: `bsgen train map --minutes 60`. The Train page starts them the same way.
+namespace bsgen.steps
+
+const STEPS: str = "data, replays, rhythm, map, phrases, player, check, fakes, critic, norms, moves, vouched"
+
+/// Says what it can't do and why.
+pub struct Failed { pub why: str }
+
+fn as_failed(e: str) -> Failed { Failed { why: e.clone() } }
+
+/// Every line goes to the log at once, and nothing stops the work but the end of the program.
+pub layer bsgen.Watch.Lines: bsgen.Watch needs { std.sys.Stdio } {
+    fn check() -> () fails { bsgen.Stopped } {}
+    fn say(line: str) -> () { std.sys.Stdio.write_out("$line\n") ?? () }
+    fn progress(name: str, done: f64, total: f64) -> () {
+        let _ = name
+        let _ = done
+        let _ = total
+    }
+}
+
+/// Runs a step to its end.
+pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Failed } {
+    if args.len() == 0 || !STEPS.split(", ").contains(args[0]) {
+        fail Failed { why: "Which step? One of: $STEPS" }
+    }
+    try {
+        bsgen.paths.ensure()?
+        step(args[0], args[1..])?
+    } catch {
+        Failed { why } => fail Failed { why: why.clone() }
+        bsgen.flags.Unclear { why } => fail Failed { why: why.clone() }
+        bsgen.train.CantTrain { why } => fail Failed { why: why.clone() }
+        bsgen.NoWeb { why, .. } => fail Failed { why: why.clone() }
+        bsgen.NoModel.Missing(why) => fail Failed { why: why.clone() }
+        bsgen.NoModel.Broken(why) => fail Failed { why: why.clone() }
+        bsgen.check.Trouble.Cant(why) => fail Failed { why: why.clone() }
+        bsgen.check.Trouble.Stopped => fail as_failed("Stopped")
+        bsgen.shelf.No { why } => fail Failed { why: why.clone() }
+        bsgen.replays.Unreachable { why } => fail Failed { why: why.clone() }
+        bsgen.parquet.BadTable { why } => fail Failed { why: "The list of maps can't be read: $why" }
+        bsgen.npz.BadArray { why } => fail Failed { why: why.clone() }
+        bsgen.nn.BadModel { why } => fail Failed { why: why.clone() }
+        std.Malformed { .. } => fail as_failed("The model to start from can't be read.")
+        bsgen.Stopped {} => fail as_failed("Stopped")
+        std.sys.IoError { kind, path, .. } => fail Failed { why: "$path: ${kind.message()}" }
+    }
+}
+
+fn step(name: str, args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Failed, bsgen.flags.Unclear, bsgen.train.CantTrain, bsgen.NoWeb, bsgen.NoModel, bsgen.check.Trouble, bsgen.shelf.No, bsgen.replays.Unreachable, bsgen.parquet.BadTable, bsgen.npz.BadArray, bsgen.nn.BadModel, std.Malformed, bsgen.Stopped, std.sys.IoError } {
+    let runs = "${bsgen.paths.runs()}/$name"
+    match name {
+        "data" => {
+            let f = bsgen.flags.read(args, ["data", "maps", "test-songs", "workers", "filters"], [])?
+            let data = f.get("data") ?? bsgen.paths.data()
+            let filters = if f.get("filters") is .Some(s) { bsgen.filters.check(bsgen.filters.page(), "filters", bsgen.js.parse(s) ?? fail Failed { why: "The filters can't be read." }) } else { bsgen.maps.wanted(data) }
+            bsgen.maps.gather(data, f.count("maps", 1500)?, f.count("test-songs", 300)?, f.count("workers", 6)?, filters)?
+        }
+        "replays" => {
+            let f = bsgen.flags.read(args, ["data", "replays", "workers"], [])?
+            let _ = bsgen.replays.gather(f.get("data") ?? bsgen.paths.data(), f.count("replays", 800)?, f.count("workers", 6)?, 0.0)?
+        }
+        "rhythm" => {
+            let f = bsgen.flags.read(args, ["data", "out", "init", "epochs", "minutes", "batch", "accum", "lr", "new-lr", "own", "eval-every", "eval-maps", "crop"], ["resume"])?
+            let o = bsgen.train.RhythmPlan { data: f.get("data") ?? bsgen.paths.data(), out: f.get("out") ?? runs.clone() }
+            o.init = f.get("init")
+            if f.has("minutes") { o.minutes = .Some(f.num("minutes", 60.0)?) }
+            o.epochs = f.num("epochs", o.epochs)?
+            o.crop = more(f, "crop", 512)?.to_i64()
+            o.new_rate = f.num("new-lr", o.new_rate)?
+            o.own = f.num("own", o.own)?
+            o.eval_maps = more(f, "eval-maps", o.eval_maps)?
+            o.batch = more(f, "batch", o.batch)?
+            o.accum = more(f, "accum", o.accum)?
+            o.rate = f.num("lr", o.rate)?
+            o.eval_every = f.num("eval-every", o.eval_every)?
+            o.resume = f.has("resume")
+            bsgen.train.train_rhythm(o)?
+            bsgen.check.after_training(o.out, name, o.data, true)?
+        }
+        "map" => {
+            let f = bsgen.flags.read(args, ["data", "out", "init", "minutes", "batch", "accum", "lr", "rules", "eval-every", "eval-windows"], ["resume"])?
+            let o = bsgen.train.MapPlan { data: f.get("data") ?? bsgen.paths.data(), out: f.get("out") ?? runs.clone() }
+            o.init = f.get("init")
+            o.minutes = f.num("minutes", o.minutes)?
+            o.batch = more(f, "batch", o.batch)?
+            o.accum = more(f, "accum", o.accum)?
+            o.rate = f.num("lr", o.rate)?
+            o.rules = f.num("rules", o.rules)?
+            o.eval_every = f.num("eval-every", o.eval_every)?
+            o.eval_windows = more(f, "eval-windows", o.eval_windows)?
+            o.resume = f.has("resume")
+            bsgen.train.train_map(o)?
+            bsgen.check.after_training(o.out, name, o.data, true)?
+        }
+        "phrases" => {
+            let f = bsgen.flags.read(args, ["data", "out", "init", "minutes", "rounds", "batch", "accum", "lr", "beta", "anchor", "steps", "eval-every", "songs"], [])?
+            let o = bsgen.train.PhrasePlan { data: f.get("data") ?? bsgen.paths.data(), out: f.get("out") ?? runs.clone() }
+            o.init = f.get("init")
+            o.minutes = f.num("minutes", o.minutes)?
+            o.rounds = more(f, "rounds", o.rounds)?
+            o.batch = more(f, "batch", o.batch)?
+            o.accum = more(f, "accum", o.accum)?
+            o.rate = f.num("lr", o.rate)?
+            o.beta = f.num("beta", o.beta)?
+            o.anchor = f.num("anchor", o.anchor)?
+            o.steps = f.count("steps", o.steps)?
+            o.eval_every = f.num("eval-every", o.eval_every)?
+            o.songs = more(f, "songs", o.songs)?
+            let kept = bsgen.train.train_phrases(o)?
+            if kept > 0 && o.out == runs {
+                let maps = bsgen.js.int_or(bsgen.paths.read("$runs/result.json") ?? std.json.Value.from_i64(0), "maps", 0)
+                bsgen.kept.promote("map", "$runs/best.safetensors", "{\"rounds\":$kept,\"maps\":$maps,\"how\":\"phrases\"}")?
+                bsgen.check.after_training("${bsgen.paths.runs()}/map", "map", o.data, false)?
+            }
+        }
+        "player" => {
+            let f = bsgen.flags.read(args, ["data", "out", "init", "minutes", "replays", "batch", "accum", "lr", "hard", "eval-every", "eval-moments", "workers"], [])?
+            let o = bsgen.train.PlayerPlan { data: f.get("data") ?? bsgen.paths.data(), out: f.get("out") ?? runs.clone() }
+            o.init = f.get("init")
+            o.minutes = f.num("minutes", o.minutes)?
+            o.replays = f.count("replays", o.replays)?
+            o.batch = more(f, "batch", o.batch)?
+            o.accum = more(f, "accum", o.accum)?
+            o.rate = f.num("lr", o.rate)?
+            o.hard = f.num("hard", o.hard)?
+            o.eval_every = f.num("eval-every", o.eval_every)?
+            o.eval_moments = more(f, "eval-moments", o.eval_moments)?
+            if bsgen.train.train_player(o, f.count("workers", 6)?)? { bsgen.check.after_training(o.out, name, o.data, true)? }
+        }
+        "check" => {
+            let f = bsgen.flags.read(args, ["data", "kinds", "songs", "saved"], ["missing"])?
+            let kinds: Vec<str> = if f.get("kinds") is .Some(s) { [k.clone() for k in s.split(",")] } else { ["rhythm", "map", "player"] }
+            for k in kinds { if bsgen.kept.kind_name(k) is .None || k == "critic" { fail Failed { why: "--kinds takes rhythm, map and player, with commas between them." } } }
+            let n = bsgen.check.run(kinds, more(f, "songs", bsgen.pace.CHECKED.to_u64())?, f.get("data") ?? bsgen.paths.data(), f.get("saved"), f.has("missing"))?
+            if n == 0 { bsgen.Watch.say(if f.has("missing") { "Nothing left to check." } else { "Nothing to check yet. Train the rhythm or map model first." }) }
+        }
+        "fakes" => {
+            let f = bsgen.flags.read(args, ["data", "songs", "split", "map"], [])?
+            bsgen.fakes.gather(f.get("data") ?? bsgen.paths.data(), f.get("split") ?? "train", more(f, "songs", 400)?, f.get("map"))?
+        }
+        "critic" => {
+            let f = bsgen.flags.read(args, ["data", "out", "half", "epochs", "batch", "lr", "dim", "layers"], [])?
+            let o = bsgen.train.CriticPlan { data: f.get("data") ?? bsgen.paths.data(), out: f.get("out") ?? runs.clone() }
+            o.half = f.get("half")
+            o.epochs = more(f, "epochs", o.epochs)?
+            o.batch = more(f, "batch", o.batch)?
+            o.rate = f.num("lr", o.rate)?
+            o.dim = more(f, "dim", o.dim)?
+            o.layers = more(f, "layers", o.layers)?
+            bsgen.train.train_critic(o)?
+        }
+        "norms" => {
+            let f = bsgen.flags.read(args, ["data", "limit"], [])?
+            bsgen.measure.norms(f.get("data") ?? bsgen.paths.data(), more(f, "limit", 4000)?)?
+        }
+        "moves" => bsgen.measure.moves((bsgen.flags.read(args, ["data"], [])?).get("data") ?? bsgen.paths.data())?
+        _ => bsgen.measure.vouched((bsgen.flags.read(args, ["data"], [])?).get("data") ?? bsgen.paths.data())?
+    }
+}
+
+/// A count of at least one.
+fn more(f: bsgen.flags.Flags, name: str, other: u64) -> u64 fails { bsgen.flags.Unclear } { std.num.max(f.count(name, other)?, 1) }

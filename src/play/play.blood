@@ -1,0 +1,465 @@
+/// Lets the replay model play a map: two seconds at a time, several tries at each, and the best one is kept.
+namespace bsgen.player
+
+const STEPS: u64 = 8
+const BACK_TRIES: u64 = 3
+const GUIDE_DRAWS: u64 = 4
+const GUIDE_ROUNDS: u64 = 12
+
+/// How someone stands before the first note.
+const READY: [f64; 27] = [
+    -0.0664, 1.625, -0.059, 0.9995, -0.0089, 0.029, 0.0021, 0.9745, 0.2245, -0.2961, 0.8203, 0.2384, 0.8082, -0.5616, -0.1776, 0.5886, 0.7803, 0.2112, 0.2076, 0.8071, 0.1436, 0.9108, 0.4129, 0.0056, -0.3538, 0.7732, 0.5263
+]
+
+pub fn ready_pose(height: f64) -> Vec<f32> {
+    let pose = [x.to_f32() for x in READY]
+    bsgen.space.straighten(mut pose)
+    for j in 0..3u64 { for i in 0..3u64 { pose[j * 9 + i] *= (height / 1.7).to_f32() } }
+    pose
+}
+
+/// Degrees a second a hand may turn, by how many notes it has to cut around then: a row of left and right for every frame.
+fn turn_caps(o: Course, t: f64) -> Vec<(f64, f64)> {
+    let red = [x.time for x in o.all if x.kind == RED]
+    let blue = [x.time for x in o.all if x.kind == BLUE]
+    [(turn_cap(red, t + i.to_f64() / HZ), turn_cap(blue, t + i.to_f64() / HZ)) for i in 0..F]
+}
+
+fn turn_cap(times: [f64], t: f64) -> f64 {
+    let rate = (bsgen.num.search_left(times, t + 1.0) - bsgen.num.search_left(times, t - 1.0)).to_f64() / 2.0
+    bsgen.num.interp(rate, [0.25, 1.0, 2.0, 3.0, 4.25, 6.0], [1800.0, 3900.0, 3900.0, 5000.0, 5100.0, 8300.0])
+}
+
+fn held(m: [f32], f: u64, h: u64) -> bsgen.space.Quat { bsgen.space.quat(bsgen.space.at(m, f, h * 9 + 3), bsgen.space.at(m, f, h * 9 + 6)) }
+
+/// Slows down hands that turn faster than people's.
+fn limit_turns(mut m: [f32], before: [f32], caps: [(f64, f64)]) {
+    for h in 1..3u64 {
+        let last = held(before, 0, h)
+        for f in 0..m.len() / DIM {
+            let cap = (if h == 1 { caps[f].0 } else { caps[f].1 }) * std.f64.PI / 180.0 / HZ
+            let now = held(m, f, h)
+            let turn = last.back().after(now)
+            if turn.angle() > cap {
+                now = last.after(turn.only(cap))
+                let (a, b) = now.columns()
+                bsgen.space.put(mut m, f, h * 9 + 3, a)
+                bsgen.space.put(mut m, f, h * 9 + 6, b)
+            }
+            last = now
+        }
+    }
+}
+
+/// How many notes are cut far off the way their arrow points, or for a dot off the way the hand should be turned.
+fn off_cuts(m: [f32], past: [f32], o: Course, t: f64) -> u64 {
+    let full = past[past.len() - 3 * DIM..].to_vec()
+    bsgen.nn.append(mut full, m)
+    let n: u64 = 0
+    for x in o.all {
+        if x.kind > BLUE || x.time < t || x.time >= t + PART { continue }
+        let f = 3 + bsgen.num.round_i((x.time - t) * HZ)
+        if f + 2 >= (full.len() / DIM).to_i64() { continue }
+        let at = f.to_u64()
+        let c = 9 * (1 + x.kind.to_u64())
+        let v = bsgen.space.sub(tip(full, at + 2, c), tip(full, at - 2, c))
+        let speed = (v[0] * v[0] + v[1] * v[1]).sqrt() + 1e-6
+        if speed * HZ / 4.0 <= 3.0 { continue }
+        if x.dir < 8 {
+            let a = turn_of(x.dir)
+            if bsgen.num.clip((v[0] * a.sin() + v[1] * a.cos()) / speed, -1.0, 1.0).acos() * 180.0 / std.f64.PI > 70.0 { n += 1 }
+        } else if (x.plan == NEW_FORE || x.plan == NEW_BACK) && (v[1] > 0.0) == (x.plan == NEW_FORE) {
+            n += 1
+        }
+    }
+    n
+}
+
+fn tip(m: [f32], f: u64, c: u64) -> [f64; 3] { bsgen.space.add(bsgen.space.at(m, f, c), bsgen.space.cross(bsgen.space.at(m, f, c + 3), bsgen.space.at(m, f, c + 6))) }
+
+/// Counts against hands that sink where they should stay up.
+fn drop_cost(m: [f32], past: [f32], spans: [Vec<(f64, f64)>; 2], t: f64) -> f64 {
+    let lead = past.len() / DIM
+    let frames = lead + m.len() / DIM
+    let cost: f64 = 0.0
+    for c in 0..2u64 {
+        for (a, b) in spans[c] {
+            if !(b > t && a < t + PART) { continue }
+            let top = -std.f64.INFINITY
+            for f in 0..frames {
+                let ft = t + (f.to_f64() - lead.to_f64()) / HZ
+                if ft < a || ft >= b { continue }
+                let i = 9 * (1 + c) + 1
+                let y = (if f < lead { past[f * DIM + i] } else { m[(f - lead) * DIM + i] }).to_f64()
+                top = std.num.max(top, y)
+                if top - y > 0.3 && f >= lead { cost += 1.0 / 30.0 }
+            }
+        }
+    }
+    cost
+}
+
+/// One try at the next two seconds, and what comes of it.
+struct Try {
+    m: Vec<f32>
+    out: bsgen.judge.Outcome
+    drops: f64
+    off: u64
+}
+
+/// Someone playing a map.
+struct Play {
+    course: Course
+    judge: bsgen.judge.Judge
+    height: f64
+    njs: f64
+    accuracy: f64
+    tries: u64
+    home: [f64; 3]
+    walls: Vec<(f64, f64)>
+    spans: [Vec<(f64, f64)>; 2]
+}
+
+fn noise(mut luck: bsgen.Luck, n: u64) -> Vec<f32> { [luck.bell().to_f32() for _ in 0..n * F * DIM] }
+
+/// The same moment `n` times.
+fn many(v: bsgen.player_model.View, n: u64) -> bsgen.player_model.View {
+    let w = bsgen.player_model.View { batch: n, past: [], ints: [], times: [], hidden: [], cond: [] }
+    for _ in 0..n {
+        bsgen.nn.append(mut w.past, v.past)
+        bsgen.nn.append(mut w.times, v.times)
+        bsgen.nn.append(mut w.cond, v.cond)
+        w.ints.append_copy(v.ints)
+        w.hidden.append_copy(v.hidden)
+    }
+    w
+}
+
+fn Play.look(p: Play, model: bsgen.player_model.Player, t: f64, past: [f32]) -> bsgen.player_model.View {
+    let (ints, times, hidden) = describe(p.course.around(t), t)
+    let all: [f64; 3] = [p.height, p.njs, (1.0 - p.accuracy) * 100.0]
+    bsgen.player_model.View { batch: 1, past: past.to_vec(), ints, times, hidden, cond: [all[i].to_f32() for i in 0..model.conds] }
+}
+
+/// Makes a raw movement one that a person could do, and sees what comes of it.
+fn Play.weigh(p: Play, move m: Vec<f32>, t: f64, past: [f32]) -> Try {
+    bsgen.space.straighten(mut m)
+    if !p.walls.view_of().any({ w => w.0 < t + PART + 1.0 && w.1 > t - 1.0 }) {
+        // back to where the player stood at first, little by little
+        for i in 0..3u64 {
+            let mean: f64 = 0.0
+            for f in 0..F { mean += m[f * DIM + i].to_f64() / F.to_f64() }
+            let shift = 0.3 * (mean - p.home[i])
+            for f in 0..F { for j in 0..3u64 { m[f * DIM + j * 9 + i] -= (f.to_f64() / (F - 1).to_f64() * shift).to_f32() } }
+        }
+    }
+    let last = past[past.len() - DIM..].to_vec()
+    bsgen.space.straighten(mut last)
+    limit_turns(mut m, last, turn_caps(p.course, t))
+    let out = p.judge.score(m, t, past)
+    Try { drops: drop_cost(m, past, p.spans, t), off: off_cuts(m, past, p.course, t), m, out }
+}
+
+fn Play.weigh_all(p: Play, made: [f32], t: f64, past: [f32], mut to: Vec<Try>) needs { std.tasks.Tasks } {
+    let n = made.len() / (F * DIM)
+    to.append_move(std.tasks.par_map([i for i in 0..n], { i: u64 => p.weigh(made[i * F * DIM..(i + 1) * F * DIM].to_vec(), t, past) }))
+}
+
+/// The best try: what it cuts, then how its cuts go, then how well the hands lift.
+fn best_of(all: Vec<Try>) -> u64 {
+    let top = -std.f64.INFINITY
+    for x in all { top = std.num.max(top, x.out.value - x.drops) }
+    let best: Option<u64> = .None
+    for i in 0..all.len() {
+        let x: view Try = all[i]
+        if x.out.value - x.drops < top - 1e-6 { continue }
+        let .Some(b) = best else {
+            best = .Some(i)
+            continue
+        }
+        let y: view Try = all[b]
+        if x.off < y.off || x.off == y.off && x.out.short < y.out.short { best = .Some(i) }
+    }
+    best ?? 0
+}
+
+/// The next two seconds after `past`, and how many notes are missed in them.
+fn Play.step(mut p: Play, model: bsgen.player_model.Player, t: f64, past: [f32], mut luck: bsgen.Luck) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    let v = p.look(model, t, past)
+    let draws = noise(mut luck, p.tries)
+    let size = F * DIM
+    let all: Vec<Try> = []
+    if p.tries <= 1 {
+        p.weigh_all(model.sample(v, draws, STEPS), t, past, mut all)
+        return (all[0].m.clone(), 0)
+    }
+    let (lo, hi) = (t - 0.3, t + PART - 0.1)
+    p.weigh_all(model.sample(v, draws.view_of()[..size].to_vec(), STEPS), t, past, mut all)
+    let best: u64 = 0
+    if !p.judge.clean(all[0].out, lo, hi) || all[0].off > 0 || all[0].drops > 0.0 || all[0].out.short > 0.1 {
+        p.weigh_all(model.sample(many(v, p.tries - 1), draws.view_of()[size..].to_vec(), STEPS), t, past, mut all)
+        loop {
+            best = best_of(all)
+            if all.len() >= p.tries * 4 || p.judge.clean(all[best].out, lo, hi) && all[best].drops == 0.0 { break }
+            p.weigh_all(model.sample(many(v, p.tries), noise(mut luck, p.tries), STEPS), t, past, mut all)
+        }
+        if !p.judge.clean(all[best].out, lo, hi) {
+            let aim = p.judge.missed(.Some(all[best].out), lo, hi)
+            if aim.len() > 0 {
+                let near = p.judge.missed(.None, lo, hi + 0.4)
+                let goals = [Goal { note: p.judge.field.notes[k], aim: aim.contains(k) } for k in near]
+                p.weigh_all(guided(model, many(v, GUIDE_DRAWS), noise(mut luck, GUIDE_DRAWS), t, p.njs, goals), t, past, mut all)
+                best = best_of(all)
+            }
+        }
+    }
+    let missed = p.judge.missed(.Some(all[best].out), lo, hi).len()
+    p.judge.keep(all[best].out)
+    (all[best].m.clone(), missed)
+}
+
+/// Two seconds that were played: what was done before them, and what they missed.
+struct Part {
+    m: Vec<f32>
+    before: Vec<bool>
+    missed: u64
+}
+
+fn last_of(parts: Vec<Part>, n: u64, lead: [f32]) -> Vec<f32> { if n == 0 { lead.to_vec() } else { parts[n - 1].m.view_of()[(F - P) * DIM..].to_vec() } }
+
+/// How to play.
+pub struct Style {
+    pub height: f64 = 1.7
+    pub accuracy: f64 = 0.975
+    pub tries: u64 = 4
+    /// Second to stop at.
+    pub end: Option<f64> = .None
+    /// What the work is called where it is followed.
+    pub name: str = "replay"
+}
+
+/// Plays a whole map: the poses, and the second of the song the first one is at.
+pub fn play(model: bsgen.player_model.Player, o: [Thing], njs: f64, how: Style, start: Option<Vec<f32>>, mut luck: bsgen.Luck) -> (Vec<f32>, f64) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    if o.len() == 0 { return (ready_pose(how.height), 0.0) }
+    let t0 = o[0].time - 2.0
+    let t_end = 1.0 + bsgen.num.max_f([x.end for x in o])
+    if how.end is .Some(e) { t_end = e }
+    let pose = start ?? ready_pose(how.height)
+    // the first second: standing still, unless it is known how it went
+    let lead: Vec<f32> = []
+    let given = pose.len() / DIM
+    for i in 0..P {
+        let f = if i + given >= P { i + given - P } else { 0 }
+        bsgen.nn.append(mut lead, pose.view_of()[f * DIM..(f + 1) * DIM])
+    }
+    let p = Play {
+        course: Course.new(o), judge: bsgen.judge.Judge.new(o, njs), height: how.height, njs, accuracy: how.accuracy, tries: how.tries
+        home: bsgen.space.at(pose, given - 1, 0), walls: [(x.time, x.end) for x in o if x.kind == WALL && x.line < 3 && x.line + x.width > 1], spans: drop_spans(o)
+    }
+    let parts: Vec<Part> = []
+    let t = t0 + P.to_f64() / HZ
+    while t < t_end {
+        bsgen.Watch.check()?
+        let before = p.judge.done.clone()
+        let n = parts.len()
+        let (m, missed) = p.step(model, t, last_of(parts, n, lead), mut luck)
+        let part = Part { m, before, missed }
+        if missed > 0 && n > 0 && parts[n - 1].missed == 0 {
+            // perhaps the two seconds before led into this: play them again too
+            let kept = p.judge.done.clone()
+            let least = missed
+            let won: Option<(Part, Part, Vec<bool>)> = .None
+            for _ in 0..BACK_TRIES {
+                p.judge.done = parts[n - 1].before.clone()
+                let (m0, missed0) = p.step(model, t - PART, last_of(parts, n - 1, lead), mut luck)
+                let between = p.judge.done.clone()
+                let (m1, missed1) = p.step(model, t, m0.view_of()[(F - P) * DIM..], mut luck)
+                if missed0 + missed1 >= least { continue }
+                least = missed0 + missed1
+                won = .Some((Part { m: m0, before: parts[n - 1].before.clone(), missed: missed0 }, Part { m: m1, before: between, missed: missed1 }, p.judge.done.clone()))
+                if least == 0 { break }
+            }
+            if won is .Some(_) {
+                let .Some((a, b, done)) = won else { continue }
+                parts[n - 1] = a
+                part = b
+                p.judge.done = done
+            } else {
+                p.judge.done = kept
+            }
+        }
+        parts.push(part)
+        t += PART
+        bsgen.Watch.progress(how.name, std.num.min(t, t_end), t_end)
+    }
+    let all = lead
+    for x in parts { bsgen.nn.append(mut all, x.m) }
+    if t0 < 0.0 {
+        let skip = (-t0 * HZ).ceil()
+        return (all.view_of()[skip.to_u64() * DIM..].to_vec(), t0 + skip / HZ)
+    }
+    (all, t0)
+}
+
+/// A note that a try should cut (`aim`), or at least not get further from.
+@derive(Copy)
+struct Goal {
+    note: bsgen.judge.Block
+    aim: bool
+}
+
+/// How far a movement is from cutting a note, and into `slope` which way that grows. 0 when it is cut.
+fn Goal.miss(g: Goal, m: [f32], t: f64, njs: f64, mut slope: [f64]) -> f64 {
+    for x in mut slope { x = 0.0 }
+    let n = g.note
+    let f0 = bsgen.num.round_i((n.time - t) * HZ)
+    let lo = std.num.max(f0 - 8, 1)
+    let hi = std.num.min(f0 + 4, F.to_i64() - 1)
+    if hi <= lo { return 0.0 }
+    let c = 9 * (1 + n.color)
+    // the hilt and the blade of every frame that matters, from one before to one after
+    let at = [f.to_u64() for f in lo - 1..hi + 1]
+    let hilt = [bsgen.space.at(m, f, c) for f in at]
+    let blade = [Blade.of(bsgen.space.at(m, f, c + 3), bsgen.space.at(m, f, c + 6)) for f in at]
+    let frames = (hi - lo).to_u64()
+    let e = Vec.with_capacity<f64>(frames * 5)
+    let speed = Vec.with_capacity<f64>(frames)
+    let points = Vec.with_capacity<[f64; 3]>(frames * 5)
+    for i in 0..frames {
+        let z = (n.time - t - at[i + 1].to_f64() / HZ) * njs + bsgen.judge.DEPTH + bsgen.judge.CUT_BOX_SHIFT
+        let v = bsgen.space.times(bsgen.space.sub(bsgen.space.add(hilt[i + 2], blade[i + 2].way), bsgen.space.add(hilt[i], blade[i].way)), HZ / 2.0)
+        let slow = if n.dir == bsgen.judge.DOT { 0.0 } else { std.num.max(2.0 - bsgen.space.dot(v, n.along), 0.0) }
+        speed.push(slow)
+        for k in 0..5u64 {
+            let p = bsgen.space.sub(bsgen.space.add(hilt[i + 1], bsgen.space.times(blade[i + 1].way, 0.2 + 0.2 * k.to_f64())), [n.x, n.y, z])
+            let d: [f64; 3] = [bsgen.space.dot(p, n.across) / bsgen.judge.CUT_BOX[0], bsgen.space.dot(p, n.along) / bsgen.judge.CUT_BOX[1], p[2] / bsgen.judge.CUT_BOX[2]]
+            points.push(d)
+            e.push(bsgen.space.dot(d, d) + slow * slow / 4.0)
+        }
+    }
+    let least = bsgen.num.min_f(e)
+    let w = [(-(x - least) / 0.1).exp() for x in e]
+    let all = bsgen.num.sum(w)
+    let miss = least - 0.1 * all.ln() - 0.3
+    if miss <= 0.0 { return 0.0 }
+    let to_blade = Vec.filled(at.len(), [0.0f64, 0.0, 0.0])
+    for i in 0..frames {
+        let push: f64 = 0.0
+        for k in 0..5u64 {
+            let share = w[i * 5 + k] / all
+            push += share
+            let d = points[i * 5 + k]
+            let s = bsgen.space.add(bsgen.space.times(n.across, 2.0 * share * d[0] / bsgen.judge.CUT_BOX[0]), bsgen.space.times(n.along, 2.0 * share * d[1] / bsgen.judge.CUT_BOX[1]))
+            s[2] += 2.0 * share * d[2] / bsgen.judge.CUT_BOX[2]
+            for x in 0..3u64 { slope[at[i + 1] * DIM + c + x] += s[x] }
+            to_blade[i + 1] = bsgen.space.add(to_blade[i + 1], bsgen.space.times(s, 0.2 + 0.2 * k.to_f64()))
+        }
+        let s = bsgen.space.times(n.along, -push * speed[i] / 2.0 * HZ / 2.0)
+        for x in 0..3u64 {
+            slope[at[i + 2] * DIM + c + x] += s[x]
+            slope[at[i] * DIM + c + x] -= s[x]
+        }
+        to_blade[i + 2] = bsgen.space.add(to_blade[i + 2], s)
+        to_blade[i] = bsgen.space.sub(to_blade[i], s)
+    }
+    for i in 0..at.len() {
+        let (da, db) = blade[i].back(to_blade[i])
+        for x in 0..3u64 {
+            slope[at[i] * DIM + c + 3 + x] += da[x]
+            slope[at[i] * DIM + c + 6 + x] += db[x]
+        }
+    }
+    miss
+}
+
+/// Which way a blade points when the two columns of its turn are not quite straight yet.
+@derive(Copy)
+struct Blade {
+    way: [f64; 3]
+    /// The second column as given, and both columns once straight.
+    given: [f64; 3]
+    a: [f64; 3]
+    b: [f64; 3]
+    long_a: f64
+    long_b: f64
+}
+
+fn Blade.of(first: [f64; 3], second: [f64; 3]) -> Blade {
+    let long_a = bsgen.space.long(first)
+    let a = bsgen.space.times(first, 1.0 / long_a)
+    let left = bsgen.space.sub(second, bsgen.space.times(a, bsgen.space.dot(a, second)))
+    let long_b = bsgen.space.long(left)
+    let b = bsgen.space.times(left, 1.0 / long_b)
+    Blade { way: bsgen.space.cross(a, b), given: second, a, b, long_a, long_b }
+}
+
+/// From how something changes with the blade to how it changes with the two columns.
+fn Blade.back(x: Blade, d: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let db = bsgen.space.cross(d, x.a)
+    let da = bsgen.space.cross(x.b, d)
+    let left = bsgen.space.times(bsgen.space.sub(db, bsgen.space.times(x.b, bsgen.space.dot(x.b, db))), 1.0 / x.long_b)
+    let along = bsgen.space.dot(x.a, left)
+    da = bsgen.space.sub(da, bsgen.space.add(bsgen.space.times(x.given, along), bsgen.space.times(left, bsgen.space.dot(x.a, x.given))))
+    (bsgen.space.times(bsgen.space.sub(da, bsgen.space.times(x.a, bsgen.space.dot(x.a, da))), 1.0 / x.long_a), bsgen.space.sub(left, bsgen.space.times(x.a, along)))
+}
+
+/// Changes the noise little by little until the movements made from it cut the notes.
+fn guided(model: bsgen.player_model.Player, v: bsgen.player_model.View, move z: Vec<f32>, t: f64, njs: f64, goals: [Goal]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = v.batch
+    let size = F * DIM
+    let best: Vec<f32> = []
+    let least = Vec.filled(n, std.f64.INFINITY)
+    let start = Vec.filled(n * goals.len(), 0.0f64)
+    let (m1, m2) = (Vec.filled(z.len(), 0.0f64), Vec.filled(z.len(), 0.0f64))
+    let g = bsgen.nn.Graph.new(true)
+    g.frozen = true
+    for round in 0..GUIDE_ROUNDS + 1 {
+        g.clear()
+        let zi = g.input(n * F, DIM, z.clone())
+        let x = zi
+        for i in 0..STEPS {
+            let y = model.flow(mut g, v, x, Vec.filled(n, i.to_f32() / STEPS.to_f32()))
+            let part = g.scale(y, 1.0 / STEPS.to_f32())
+            x = g.add(x, part)
+        }
+        let m = g.value(x).to_vec()
+        model.placed(v, mut m)
+        if round == 0 { best = m.clone() }
+        let slope = Vec.filled(m.len(), 0.0f64)
+        let one = Vec.filled(size, 0.0f64)
+        for b in 0..n {
+            let sum: f64 = 0.0
+            for k in 0..goals.len() {
+                let miss = goals[k].miss(m.view_of()[b * size..(b + 1) * size], t, njs, mut one)
+                if round == 0 { start[b * goals.len() + k] = miss }
+                let counts = if goals[k].aim { miss } else { std.num.max(miss - start[b * goals.len() + k] - 0.05, 0.0) }
+                sum += counts
+                if counts > 0.0 { for i in 0..size { slope[b * size + i] += one[i] } }
+            }
+            if sum < least[b] {
+                least[b] = sum
+                std.slice.copy_from(mut best[b * size..(b + 1) * size], m.view_of()[b * size..(b + 1) * size])
+            }
+        }
+        if round == GUIDE_ROUNDS || least.view_of().all({ x => x <= 0.0 }) { break }
+        let wide = model.spread()
+        g.backward(model.p, x, [(slope[i] * wide[i % DIM].to_f64()).to_f32() for i in 0..slope.len()])
+        let grad = g.grad(zi).to_vec()
+        for b in 0..n {
+            let mean: f64 = 0.0
+            for i in b * size..(b + 1) * size { mean += z[i].to_f64() * z[i].to_f64() / size.to_f64() }
+            // noise has to stay about as strong as noise is
+            let pull = 10.0 * 2.0 * (mean - 1.0) * 2.0 / size.to_f64()
+            for i in b * size..(b + 1) * size { grad[i] += (pull * z[i].to_f64()).to_f32() }
+        }
+        let k = (round + 1).to_f64()
+        let (c1, c2) = (1.0 - std.f64.pow(0.9, k), 1.0 - std.f64.pow(0.999, k))
+        for i in 0..z.len() {
+            let d = grad[i].to_f64()
+            m1[i] = 0.9 * m1[i] + 0.1 * d
+            m2[i] = 0.999 * m2[i] + 0.001 * d * d
+            z[i] -= (0.05 * (m1[i] / c1) / ((m2[i] / c2).sqrt() + 1e-8)).to_f32()
+        }
+    }
+    best
+}

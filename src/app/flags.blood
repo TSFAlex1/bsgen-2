@@ -1,0 +1,74 @@
+/// What stands after the program's name: words, and options as `--name value`, `--name=value` or `--name` alone.
+namespace bsgen.flags
+
+pub struct Unclear { pub why: str }
+
+pub struct Flags { pub words: Vec<str>, named: Vec<(str, str)> }
+
+/// Reads options. `alone` are the ones that take no value, `known` the others.
+pub fn read(args: [str], known: [str], alone: [str]) -> Flags fails { Unclear } {
+    let f = Flags { words: [], named: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("--") {
+            f.words.push(a)
+            continue
+        }
+        let name = a[2..].clone()
+        let value: Option<str> = .None
+        if bsgen.words.cut(name, "=") is .Some((x, y)) {
+            value = .Some(y.clone())
+            name = x.clone()
+        }
+        if alone.any({ k => k == name }) {
+            f.named.push((name, ""))
+            continue
+        }
+        if !known.any({ k => k == name }) { fail Unclear { why: "There is no option --$name here.${if known.len() + alone.len() > 0 { " There are: ${std.text.join(["--$k" for k in both(known, alone)], ", ")}" } else { "" }}" } }
+        if value is .None {
+            if i >= args.len() { fail Unclear { why: "--$name needs a value." } }
+            value = .Some(args[i].clone())
+            i += 1
+        }
+        f.named.push((name, value ?? ""))
+    }
+    f
+}
+
+fn both(a: [str], b: [str]) -> Vec<str> {
+    let out = a.to_vec()
+    out.append_cloned(b.to_vec())
+    out
+}
+
+pub fn Flags.has(f: Flags, name: str) -> bool { f.named.view_of().any({ x => x.0 == name }) }
+
+/// Every value that was given for it.
+pub fn Flags.each(f: Flags, name: str) -> Vec<str> { [x.1.clone() for x in f.named if x.0 == name] }
+
+pub fn Flags.get(f: Flags, name: str) -> Option<str> {
+    let out: Option<str> = .None
+    for x in f.named { if x.0 == name { out = .Some(x.1.clone()) } }
+    out
+}
+
+pub fn Flags.num(f: Flags, name: str, other: f64) -> f64 fails { Unclear } {
+    let .Some(s) = f.get(name) else { return other }
+    let x: f64 = std.num.parse_f64(s) catch { _ => fail Unclear { why: "--$name needs a number, not \"$s\"." } }
+    if x < 0.0 || !(x < 1e12) { fail Unclear { why: "--$name can't be $s." } }
+    x
+}
+
+pub fn Flags.count(f: Flags, name: str, other: u64) -> u64 fails { Unclear } { f.num(name, other.to_f64())?.to_u64() }
+
+test "options are read" {
+    let f = read(["map", "--minutes", "12.5", "--resume", "--batch=4", "--batch", "6"], ["minutes", "batch"], ["resume"])?
+    assert f.words == ["map"]
+    assert f.num("minutes", 1.0)? == 12.5
+    assert f.count("batch", 1)? == 6
+    assert f.has("resume") && !f.has("minute")
+    assert f.count("accum", 3)? == 3
+    assert (try { read(["--what", "1"], ["minutes"], [])?.words.len() } catch { Unclear { why } => why.len() }) > 20
+}

@@ -1,0 +1,79 @@
+namespace bsgen.nn
+
+/// Every operation once; the result is the sum of the squares of the last value.
+priv fn everything(mut g: Graph, p: Params, x: Vec<f32>) -> Id needs { std.tasks.Tasks } {
+    let start = g.input(12, 4, x.clone())
+    let h = g.conv(p, start, 0, 1, 2, 2, 1)
+    let n = g.norm(p, h, 2, 3)
+    let w = g.depthwise(p, n, 4, 5, 2, 2, 2)
+    let u = g.add(h, w)
+    let placed = g.place(p, u, 6, 2, 1)
+    let qkv = g.linear(p, placed, 7, .Some(8))
+    let q = g.columns(qkv, 0, 8)
+    let k = g.columns(qkv, 8, 8)
+    let v = g.columns(qkv, 16, 8)
+    let rq = g.rope(q, 2, 2, 3)
+    let rk = g.rope(k, 2, 2, 3)
+    let steps = g.rows(rq) / 2
+    let hidden = Vec.filled<bool>(2 * steps, false)
+    hidden[1] = true
+    let a = g.attend(rq, rk, v, 2, 2, true, .Some(hidden))
+    let b = g.attend(q, k, v, 2, 2, false, .None)
+    let both = g.join([a, b], 2)
+    let some = g.part(both, 2, 1, 4)
+    let act = g.gelu(some)
+    let flat = g.shaped(act, 4, 16)
+    let small = g.pool(flat, 2)
+    let wide = g.repeat(small, 2)
+    let mixed = g.pick(flat, wide, [true, false, false, true])
+    let spread = g.spread(mixed, small)
+    let by = [0.5 + i.to_f32() * 0.1 for i in 0..16u64]
+    let end = g.scale_columns(spread, by)
+    g.scale(end, 0.5)
+}
+
+priv fn square_sum(xs: [f32]) -> f64 {
+    let s: f64 = 0.0
+    for x in xs { s += x.to_f64() * x.to_f64() }
+    s
+}
+
+test "gradients agree with small steps in every number" {
+    provide { std.tasks.PoolTasks } {
+        let rng = std.rand.seeded(5)
+        let shapes: Vec<Vec<u64>> = [[8, 4, 3], [8], [8], [8], [8, 1, 3], [8], [9, 8], [24, 8], [24]]
+        let p = Params.new()
+        for i in 0..shapes.len() {
+            let t = Tensor.zeros(shapes[i])
+            for j in 0..t.data.len() { t.data[j] = rng.normal_f32() * 0.7 }
+            p.add("t$i", t)
+        }
+        let x = [rng.normal_f32() for _ in 0..48u64]
+        let g = Graph.new(true)
+        let out = everything(mut g, p, x)
+        let seed = g.value(out).to_vec()
+        for i in 0..seed.len() { seed[i] *= 2.0 }
+        g.backward(p, out, seed)
+        let grads = g.take_grads()
+        let h: f32 = 0.01
+        for i in 0..shapes.len() {
+            for j in 0..std.num.min(p.all[i].data.len(), 7) {
+                let was = p.all[i].data[j]
+                p.all[i].data[j] = was + h
+                let up = square_sum_of(p, x)
+                p.all[i].data[j] = was - h
+                let down = square_sum_of(p, x)
+                p.all[i].data[j] = was
+                let want = (up - down) / (2.0 * h.to_f64())
+                let got = grads[i][j].to_f64()
+                assert (want - got).abs() < 0.02 * (1.0 + want.abs())
+            }
+        }
+    }
+}
+
+priv fn square_sum_of(p: Params, x: Vec<f32>) -> f64 needs { std.tasks.Tasks } {
+    let g = Graph.new(false)
+    let out = everything(mut g, p, x)
+    square_sum(g.value(out))
+}

@@ -1,0 +1,844 @@
+/// The Train page's other side: which steps there are, how long they take, and a run of them one after the other. A run lives in the app, not
+/// in the page, so the page can be closed. Everything about it can change while it goes on.
+namespace bsgen.training
+
+const MOST_GOES: i64 = 10
+const MOST_HOURS: f64 = 240.0
+const ORDER: [str; 9] = ["data", "replays", "rhythm", "map", "phrases", "player", "check", "fakes", "critic"]
+
+/// Which model a step trains and tests.
+fn result_of(step: str) -> str {
+    match step {
+        "rhythm" => "rhythm"
+        "map" | "phrases" => "map"
+        "player" => "player"
+        _ => ""
+    }
+}
+
+/// A step as assets/training.json describes it.
+fn step_of(page: std.json.Value, id: str) -> Option<std.json.Value> {
+    for s in bsgen.js.list(page, "steps") { if bsgen.js.text_or(s, "id", "") == id { return .Some(s.to_owned()) } }
+    .None
+}
+
+/// The rules of a run: extra goes for a model that isn't clearly better, whether to move on once one is, how many tests without a gain end a
+/// step, after how many hours to wrap up, and what a failed step does.
+pub struct Rules { pub goes: i64 = 0, pub enough: bool = false, pub patience: i64 = 0, pub hours: f64 = 0.0, pub failed: str = "stop" }
+
+pub fn Rules.set(mut r: Rules, given: std.json.Value) {
+    for k in bsgen.js.keys(given) {
+        let .Some(v) = given.get_view(k) else { continue }
+        let n = v.as_f64() ?? (if v.as_str() is .Some(s) { bsgen.js.float(s) ?? std.f64.NAN } else if v.is_null() { 0.0 } else { std.f64.NAN })
+        match k {
+            "failed" => if v.as_str() is .Some(s) && (s == "stop" || s == "retry" || s == "skip") { r.failed = s }
+            "enough" => r.enough = bsgen.js.truthy(v)
+            "goes" => if !n.is_nan() { r.goes = bsgen.num.clip(n, 0.0, MOST_GOES.to_f64()).trunc().to_i64() }
+            "patience" => if !n.is_nan() { r.patience = bsgen.num.clip(n, 0.0, 50.0).trunc().to_i64() }
+            "hours" => if !n.is_nan() { r.hours = bsgen.num.clip(n, 0.0, MOST_HOURS) }
+            _ => ()
+        }
+    }
+}
+
+pub struct Run {
+    pub state: str = "running"
+    pub steps: Vec<str>
+    pub alone: bool
+    pub rules: Rules
+    /// What comes after the running step: "on", "again" or "stop".
+    pub then: str = "on"
+    pub paused: bool = false
+    /// Who ends the running step early: "you" or "time".
+    pub ending: Option<str> = .None
+    /// Minutes the running step was given on top.
+    pub more: i64 = 0
+    pub jump: bool = false
+    pub skips: Vec<u64> = []
+    pub won: Vec<str> = []
+    pub spent: Vec<(str, f64)> = []
+    pub go: i64 = 0
+    pub missed: Vec<u64> = []
+    pub done: Vec<str> = []
+    pub now: Option<str>
+    pub began: f64
+    pub ended: Option<f64> = .None
+    pub ended_by: Option<str> = .None
+    pub error: Option<str> = .None
+    pub why: Option<str> = .None
+    /// What was set for every step.
+    pub options: Vec<(str, std.json.Value)>
+    tried: Vec<u64> = []
+}
+
+/// A step's program, from its start until something else is started.
+pub struct Step { pub id: str, pub given: std.json.Value, pub log: str, pub began: f64, pub running: bool = true, pub kill: bool = false, pub code: Option<i64> = .None }
+
+fn nothing() -> std.json.Value { bsgen.js.parse("{}") ?? std.json.Value.from_i64(0) }
+
+pub fn Run.new(steps: Vec<str>, rules: Rules, alone: bool, options: Vec<(str, std.json.Value)>, spent: Vec<(str, f64)>, now: f64) -> Run {
+    Run { steps: steps.clone(), rules: rules.clone(), alone, options: options.clone(), spent: spent.clone(), began: now, now: if steps.len() > 0 { .Some(steps[0].clone()) } else { .None } }
+}
+
+pub fn Run.going(r: Run) -> bool { r.state == "running" }
+fn Run.late(r: Run, now: f64) -> bool { r.rules.hours > 0.0 && now - r.began > r.rules.hours * 3600.0 }
+
+pub fn Run.json(r: Run) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("state", r.state)
+    o.raw("steps", bsgen.js.strings(r.steps))
+    o.flag("alone", r.alone)
+    o.raw("rules", "{\"goes\":${r.rules.goes},\"enough\":${r.rules.enough},\"patience\":${r.rules.patience},\"hours\":${bsgen.js.number(r.rules.hours)},\"failed\":${bsgen.js.quoted(r.rules.failed)}}")
+    o.text("then", r.then)
+    o.flag("paused", r.paused)
+    o.maybe_text("ending", r.ending)
+    o.int("more", r.more)
+    o.flag("jump", r.jump)
+    o.raw("skips", bsgen.js.array(["$x" for x in r.skips]))
+    o.raw("won", bsgen.js.strings(r.won))
+    o.int("go", r.go)
+    o.raw("missed", bsgen.js.array(["$x" for x in r.missed]))
+    o.raw("done", bsgen.js.strings(r.done))
+    o.maybe_text("now", r.now)
+    o.num("began", r.began)
+    if r.ended is .Some(x) { o.num("ended", x) }
+    if r.ended_by is .Some(x) { o.text("ended_by", x) }
+    if r.error is .Some(x) { o.text("error", x) }
+    if r.why is .Some(x) { o.text("why", x) }
+    o.done()
+}
+
+/// What the running step reads of what is wanted of it, see bsgen.live.
+fn Run.ask(r: Run) -> str { "{\"pause\":${r.paused},\"finish\":${!(r.ending is .None)},\"more\":${r.more},\"patience\":${r.rules.patience}}" }
+
+fn say(ask: str) needs { std.sys.Fs, std.sys.Env } {
+    std.sys.Fs.make_dir_all(bsgen.paths.runs()) ?? ()
+    bsgen.paths.write("${bsgen.paths.runs()}/ask.json", ask) ?? ()
+}
+
+fn given_for(options: [(str, std.json.Value)], id: str) -> std.json.Value {
+    for o in options { if o.0 == id { return o.1.clone() } }
+    nothing()
+}
+
+/// The same options without `drop` and with these set.
+fn changed(v: std.json.Value, drop: str, more: [(str, str)]) -> std.json.Value {
+    let o = bsgen.js.Obj.new()
+    for k in bsgen.js.keys(v) { if k != drop && !more.any({ m => m.0 == k }) && v.get_view(k) is .Some(x) { o.raw(k, x.encode()) } }
+    for m in more { o.raw(m.0, m.1) }
+    bsgen.js.parse(o.done()) ?? nothing()
+}
+
+fn put(mut options: Vec<(str, std.json.Value)>, id: str, v: std.json.Value) {
+    options.retain({ o => o.0 != id })
+    options.push((id.clone(), v.clone()))
+}
+
+fn option(o: std.json.Value, given: std.json.Value) -> i64 {
+    let n = bsgen.js.int_or(given, bsgen.js.text_or(o, "key", ""), 0)
+    bsgen.num.clip_i(if n == 0 { bsgen.js.int_or(o, "default", 0) } else { n }, bsgen.js.int_or(o, "min", 0), bsgen.js.int_or(o, "max", 0))
+}
+
+/// The numbers a step runs with.
+fn numbers(step: std.json.Value, given: std.json.Value) -> Vec<(str, i64)> { [(bsgen.js.text_or(o, "key", ""), option(o, given)) for o in bsgen.js.list(step, "options")] }
+
+fn timed(step: std.json.Value) -> bool { bsgen.js.list(step, "options").view_of().any({ o => bsgen.js.text_or(o, "key", "") == "minutes" }) }
+
+fn number_of(xs: [(str, i64)], key: str) -> i64 {
+    for x in xs { if x.0 == key { return x.1 } }
+    0
+}
+
+/// Whether "Train everything" can leave a step out because it was done before.
+fn finished(step: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let serves = bsgen.js.text(step, "serves")
+    if !bsgen.js.flag(step, "once") && serves is .None { return false }
+    let k = serves ?? bsgen.js.text_or(step, "id", "")
+    bsgen.hub.is_file(bsgen.hub.trained(k)) && !(bsgen.hub.checked(k) is .None)
+}
+
+pub fn once(page: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } { [bsgen.js.text_or(s, "id", "") for s in bsgen.js.list(page, "steps") if finished(s)] }
+
+fn once_done(page: std.json.Value, options: [(str, std.json.Value)]) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    for s in bsgen.js.list(page, "steps") {
+        let id = bsgen.js.text_or(s, "id", "")
+        if finished(s) && !bsgen.js.flag(given_for(options, bsgen.js.text(s, "serves") ?? id.clone()), "again") { out.push(id) }
+    }
+    out
+}
+
+/// The maps that pass the filters: how many there are, how many of them are here, and how many here don't pass. None without the list of all
+/// maps. And how many of the replays here pass theirs.
+pub struct Fits { pub maps: Option<[u64; 3]>, pub replays: u64 }
+
+fn fitting(data: str, f: bsgen.filters.Filters, plays: bsgen.filters.Filters) -> Fits needs { std.sys.Fs, std.sys.Env } {
+    let rows = [s for s in move bsgen.maps.index(data) if s.row.split == "train"]
+    let fit = bsgen.maps.fitting(data, f)
+    let good = 0u64
+    if bsgen.replays.listing(data).len() > 0 { good = bsgen.replays.count(bsgen.replays.usable(data, plays, bsgen.replays.rows_from(data, bsgen.maps.choose(rows, f, fit.clone())))) }
+    let .Some(ids) = fit else { return Fits { maps: .None, replays: good } }
+    let mine = bsgen.num.count(rows, { r => ids.contains(r.row.id) })
+    Fits { maps: .Some([ids.len(), mine, rows.len() - mine]), replays: good }
+}
+
+/// The same, remembered until something about it changes: the page asks after every change.
+fn fits_of(m: std.sync.Mutex<bsgen.room.Room>, page: std.json.Value, options: [(str, std.json.Value)]) -> Fits needs { std.sys.Fs, std.sys.Env } {
+    let data = bsgen.paths.data()
+    let f = bsgen.filters.check(page, "filters", part(given_for(options, "data"), "filters") ?? nothing())
+    let p = bsgen.filters.check(page, "replay_filters", part(given_for(options, "replays"), "filters") ?? nothing())
+    let key = "${f.json()} ${p.json()}"
+    for file in ["songs.jsonl", "maps.parquet", "replays/plays.jsonl"] { key.push(" ${(try { std.sys.Fs.stat("$data/$file")?.modified.ns } catch { _ => 0 })}") }
+    let old: Option<(str, Fits)> = m.with({ mut r => r.fits.clone() })
+    if old is .Some(x) && x.0 == key { return x.1.clone() }
+    let got = fitting(data, f, p)
+    m.with({ mut r => { r.fits = .Some((key.clone(), got.clone())) } })
+    got
+}
+
+/// About how many seconds every step takes.
+fn times(page: std.json.Value, options: [(str, std.json.Value)], skip: [str], fits: Option<Fits>, all_steps: bool) -> Vec<(str, f64)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, f64)> = []
+    for s in bsgen.js.list(page, "steps") {
+        let id = bsgen.js.text_or(s, "id", "")
+        let given = numbers(s, given_for(options, id))
+        let more: Option<u64> = .None
+        if fits is .Some(f) {
+            if id == "data" && f.maps is .Some(n) { more = .Some(std.num.max(std.num.min(number_of(given, "maps"), n[0].to_i64()) - n[1].to_i64(), 0).to_u64()) }
+            if id == "replays" { more = .Some(std.num.max(number_of(given, "replays") - f.replays.to_i64(), 0).to_u64()) }
+        }
+        out.push((id.clone(), if skip.any({ x => x == id }) { 0.0 } else { bsgen.num.round_to(bsgen.pace.estimate(id, given, more, all_steps), 0) }))
+    }
+    out
+}
+
+fn sum(xs: [(str, f64)]) -> f64 {
+    let s = 0.0f64
+    for x in xs { s += x.1 }
+    s
+}
+
+fn in_json(xs: [(str, f64)]) -> str {
+    let o = bsgen.js.Obj.new()
+    for x in xs { o.num(x.0, x.1) }
+    o.done()
+}
+
+fn time_of(xs: [(str, f64)], id: str) -> f64 {
+    for x in xs { if x.0 == id { return x.1 } }
+    0.0
+}
+
+/// The step that trains a model further: whole phrases for the map model, once it has been through that.
+fn again_with(kind: str) -> str needs { std.sys.Fs, std.sys.Env } { if kind == "map" && bsgen.hub.is_file("${bsgen.paths.runs()}/phrases/log.jsonl") { "phrases" } else { kind.clone() } }
+
+/// The seconds left of the running step and of the whole run, as far as they can be told.
+pub fn left_now(m: std.sync.Mutex<bsgen.room.Room>, page: std.json.Value) -> Option<(f64, Option<f64>)> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let (run, step, asked) = m.with({ mut r => (r.run.clone(), r.step.clone(), r.times.clone()) })
+    let .Some(run) = run else { return .None }
+    let .Some(id) = run.now else { return .None }
+    if !run.going() { return .None }
+    let now = bsgen.paths.now()
+    let mine: Option<Step> = if step is .Some(s) && s.running && s.id == id { .Some(s.clone()) } else { .None }
+    let began = if mine is .Some(s) { s.began } else { now }
+    let told = bsgen.pace.told(began)
+    let left = if told is .Some(t) { t.0 } else { std.num.max(time_of(asked, id) - (now - began), 5.0) }
+    let testing = if told is .Some(t) { t.1 == "check" } else { false }
+    if !(run.ending is .None) && !testing {
+        // only the test is left
+        let after = 20.0f64
+        if step_of(page, id) is .Some(s) && timed(s) && mine is .Some(x) { after = std.num.max(time_of(asked, id) - 60.0 * number_of(numbers(s, x.given), "minutes").to_f64(), 20.0) }
+        left = std.num.min(left, after)
+    }
+    let whole = left + 0.0
+    if run.then != "stop" { for k in run.done.len() + 1..run.steps.len() { if !run.skips.contains(k) { whole += time_of(asked, run.steps[k]) } } }
+    if run.then == "again" { whole += time_of(asked, id) }
+    if run.rules.hours > 0.0 { whole = std.num.min(whole, std.num.max(run.began + 3600.0 * run.rules.hours - now, if run.ending is .None { 0.0 } else { left })) }
+    .Some((left, .Some(whole)))
+}
+
+/// The running step's name and the seconds left of the run, for the page's corner.
+pub fn corner(m: std.sync.Mutex<bsgen.room.Room>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let page = bsgen.filters.page()
+    let .Some((left, whole)) = left_now(m, page) else { return .None }
+    let id: str = m.with({ mut r => if r.run is .Some(x) && x.now is .Some(n) { n.clone() } else { "" } })
+    let name = if step_of(page, id) is .Some(s) { bsgen.js.text_or(s, "name", "Training") } else { "Training" }
+    .Some("{\"name\":${bsgen.js.quoted(name)},\"left\":${bsgen.js.number(whole ?? left)}}")
+}
+
+pub fn running(r: bsgen.room.Room) -> bool { if r.run is .Some(x) && x.going() { true } else if r.step is .Some(s) { s.running } else { false } }
+
+/// How the models trained here did against the original, and how many more tries are worth it for those that didn't win.
+fn results(gone: i64, maps: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+    let out = bsgen.js.Obj.new()
+    for k in bsgen.hub.CHECKED {
+        let p = bsgen.hub.trained(k)
+        if !bsgen.hub.is_file(p) { continue }
+        let got = bsgen.hub.checked(k) ?? nothing()
+        let o = bsgen.js.Obj.new()
+        o.text("name", bsgen.kept.kind_name(k) ?? k)
+        o.flag("used", (bsgen.hub.pick(k) ?? "") == p)
+        if bsgen.advice.retries(got, std.num.max(gone, 0).to_u64(), maps) is .Some(r) { o.raw("retry", r.json()) } else { o.null("retry") }
+        o.text("step", again_with(k))
+        for x in ["verdict", "closer", "songs", "rules", "by"] { if got.get_view(x) is .Some(v) { o.raw(x, v.encode()) } }
+        out.raw(k, o.done())
+    }
+    out.done()
+}
+
+/// The last lines of a log.
+fn tail_of(path: str, n: u64) -> Vec<str> needs { std.sys.Fs } {
+    let text: str = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of()) } catch { _ => "" }
+    let all = [x.clone() for x in text.split("\n") if x.len() > 0]
+    if all.len() > n { all.drop_front(all.len() - n) }
+    all
+}
+
+/// What a training wrote about its last run, thinned out for the page.
+fn curve(path: str) -> str needs { std.sys.Fs } {
+    let lines: Vec<std.json.Value> = []
+    for x in tail_of(path, 4000) { if bsgen.js.parse(x) is .Some(v) {
+        if bsgen.js.text_or(v, "event", "") == "start" { lines.clear() }
+        lines.push(v)
+    } }
+    let n = bsgen.num.count(lines, { v => bsgen.js.text_or(v, "event", "") == "train" })
+    let every = std.num.max(n / 300, 1)
+    let keep = [v.encode() for v in lines if bsgen.js.text_or(v, "event", "") != "train"]
+    let i = 0u64
+    for v in lines {
+        if bsgen.js.text_or(v, "event", "") != "train" { continue }
+        if i % every == 0 { keep.push(v.encode()) }
+        i += 1
+    }
+    bsgen.js.array(keep)
+}
+
+fn replays_here(data: str) -> str needs { std.sys.Fs } {
+    let here = bsgen.replays.listing(data)
+    let accs = [0u64; 11]
+    let (seconds, fc) = (0.0f64, 0u64)
+    let levels: Set<str> = Set.new()
+    for p in here {
+        accs[bsgen.num.clip_i((p.acc * 100.0 + 1e-6).trunc().to_i64() - 89, 0, 10).to_u64()] += 1
+        seconds += p.seconds
+        if p.fc { fc += 1 }
+        let parts = p.file.split("_")
+        let _ = levels.insert(std.text.join([x.clone() for x in parts[..std.num.max(parts.len(), 1) - 1]], "_"))
+    }
+    "{\"count\":${here.len()},\"levels\":${levels.len()},\"hours\":${bsgen.js.number(bsgen.num.round_to(seconds / 3600.0, 1))},\"fc\":$fc,\"accs\":${bsgen.js.array(["$x" for x in accs])}}"
+}
+
+/// Everything the Train page shows.
+pub fn state(m: std.sync.Mutex<bsgen.room.Room>, free: Option<f64>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let page = bsgen.filters.page()
+    let data = bsgen.paths.data()
+    let rows = bsgen.maps.index(data)
+    let hist = [0u64; 16]
+    let (levels, notes, held, seconds) = (0u64, 0i64, 0u64, 0.0f64)
+    for s in rows {
+        seconds += s.seconds
+        if s.row.split == "test" { held += 1 }
+        for d in s.diffs {
+            levels += 1
+            notes += d.notes
+            hist[bsgen.num.clip_i(d.stars.trunc().to_i64(), 0, 15).to_u64()] += 1
+        }
+    }
+    let logs = bsgen.js.Obj.new()
+    for k in ["rhythm", "map", "phrases", "player", "critic"] {
+        let p = "${bsgen.paths.runs()}/$k/log.jsonl"
+        if bsgen.hub.is_file(p) { logs.raw(k, curve(p)) }
+    }
+    let (run, step, asked) = m.with({ mut r => (r.run.clone(), r.step.clone(), r.times.clone()) })
+    let left = left_now(m, page)
+    let going = if run is .Some(r) { r.going() } else { false }
+    let o = bsgen.js.Obj.new()
+    for (to, from) in [("steps", "steps"), ("plans", "plans"), ("replay_groups", "replay_groups"), ("filter_groups", "filter_groups")] { if page.get_view(from) is .Some(v) { o.raw(to, v.encode()) } }
+    o.raw("replays", replays_here(data))
+    o.maybe_num("step_left", if left is .Some(l) { .Some(l.0) } else { .None })
+    o.maybe_num("whole_left", if left is .Some(l) { l.1 } else { .None })
+    if asked.len() > 0 { o.raw("times", in_json(asked)) } else { o.null("times") }
+    o.count("maps", rows.len())
+    o.count("held", held)
+    o.count("levels", levels)
+    o.num("hours", bsgen.num.round_to(seconds / 3600.0, 1))
+    o.int("notes", notes)
+    o.raw("stars", bsgen.js.array(["$x" for x in hist]))
+    o.raw("logs", logs.done())
+    o.maybe_text("running", if going { if run is .Some(r) { r.now.clone() } else { .None } } else { .None })
+    if run is .Some(r) { o.raw("auto", r.json()) } else { o.null("auto") }
+    o.raw("once", bsgen.js.strings(once(page)))
+    o.raw("results", results(if run is .Some(r) { r.go } else { 0 }, rows.len()))
+    o.int("map_bytes", 2_800_000)
+    o.maybe_num("free", free)
+    if step is .Some(s) {
+        o.text("last", s.id)
+        if s.code is .Some(c) { o.int("code", c) } else { o.null("code") }
+        o.raw("tail", bsgen.js.strings(tail_of(s.log, 40)))
+        o.num("began", s.began)
+        o.maybe_text("phase", if s.running { .Some(if bsgen.pace.told(s.began) is .Some(t) { t.1 } else { "work" }) } else { .None })
+    } else {
+        o.null("last")
+        o.null("code")
+        o.raw("tail", "[]")
+        o.null("began")
+        o.null("phase")
+    }
+    o.done()
+}
+
+/// What a page asked for that can't be done, with the answer's number.
+pub struct No { pub status: u16, pub why: str }
+
+fn no(status: u16, why: str) -> No { No { status, why: why.clone() } }
+
+fn options_in(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    let .Some(o) = v.get_view("options") else { return out }
+    for k in bsgen.js.keys(o) { if o.get_view(k) is .Some(x) && x.is_object() { out.push((k.clone(), x.to_owned())) } }
+    out
+}
+
+fn skips_in(v: std.json.Value) -> Vec<str> { [(x.as_str() ?? "").clone() for x in bsgen.js.list(v, "skip")] }
+
+/// What the options and filters come to: how many maps, and about how long each step and plan takes.
+pub fn plan(m: std.sync.Mutex<bsgen.room.Room>, v: std.json.Value) -> str needs { std.sys.Fs, std.sys.Env } {
+    let page = bsgen.filters.page()
+    let options = options_in(v)
+    let skip = skips_in(v)
+    let fits = fits_of(m, page, options)
+    skip.append_cloned(once_done(page, options))
+    let o = bsgen.js.Obj.new()
+    let n: [str; 3] = if fits.maps is .Some(x) { ["${x[0]}", "${x[1]}", "${x[2]}"] } else { ["null", "null", "null"] }
+    o.raw("fit", n[0])
+    o.raw("mine", n[1])
+    o.raw("left_out", n[2])
+    o.count("replays", fits.replays)
+    o.raw("steps", in_json(times(page, options, [], .Some(fits.clone()), false)))
+    o.num("whole", sum(times(page, options, skip, .Some(fits.clone()), true)))
+    let plans = bsgen.js.Obj.new()
+    for p in bsgen.js.list(page, "plans") {
+        let with: Vec<(str, std.json.Value)> = options.clone()
+        if p.get_view("options") is .Some(all) {
+            for k in bsgen.js.keys(all) {
+                let .Some(x) = all.get_view(k) else { continue }
+                let more: Vec<(str, str)> = []
+                for key in bsgen.js.keys(x) { if x.get_view(key) is .Some(y) { more.push((key.clone(), y.encode())) } }
+                put(mut with, k, changed(given_for(options, k), "", more))
+            }
+        }
+        plans.num(bsgen.js.text_or(p, "id", ""), sum(times(page, with, skip, .Some(fits.clone()), true)))
+    }
+    o.raw("plans", plans.done())
+    o.done()
+}
+
+fn cant_train(r: bsgen.room.Room) -> Option<No> {
+    if running(r) { return .Some(no(409, "Something is already training. Stop it first.")) }
+    if r.mapping() { .Some(no(409, "A map is being made. Wait for it to finish first.")) } else { .None }
+}
+
+fn may_train(m: std.sync.Mutex<bsgen.room.Room>) fails { No } { if m.with({ mut r => cant_train(r) }) is .Some(n) { fail n.clone() } }
+
+/// Every trainer reads the filters from the training set's folder, so what doesn't pass isn't learned from even when it is here.
+fn remember(page: std.json.Value, maps: Option<std.json.Value>, plays: Option<std.json.Value>) needs { std.sys.Fs, std.sys.Env } fails { No } {
+    let data = bsgen.paths.data()
+    try {
+        std.sys.Fs.make_dir_all(data)?
+        if plays is .Some(v) { bsgen.replays.want(data, bsgen.filters.check(page, "replay_filters", v))? }
+        if maps is .Some(v) { bsgen.maps.want(data, bsgen.filters.check(page, "filters", v))? }
+    } catch { std.sys.IoError { .. } => fail no(400, "The training set's folder can't be written to.") }
+}
+
+fn part(v: std.json.Value, key: str) -> Option<std.json.Value> { if v.get_view(key) is .Some(x) && x.is_object() { .Some(x.to_owned()) } else { .None } }
+
+fn begin(m: std.sync.Mutex<bsgen.room.Room>, run: Run, asked: Vec<(str, f64)>) fails { No } {
+    let bad: Option<No> = m.with({ mut r => {
+        let why = cant_train(r)
+        if why is .None {
+            r.times = asked.clone()
+            r.run = .Some(run.clone())
+        }
+        why
+    } })
+    if bad is .Some(n) { fail n.clone() }
+}
+
+fn rules_in(v: std.json.Value) -> Rules {
+    let r = Rules {}
+    if v.get_view("rules") is .Some(x) { r.set(x) }
+    r
+}
+
+/// Every step in order, from the first map downloaded to the last check.
+pub fn train_all(m: std.sync.Mutex<bsgen.room.Room>, v: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { No } {
+    may_train(m)?
+    let page = bsgen.filters.page()
+    let options = options_in(v)
+    let skip = skips_in(v)
+    skip.append_cloned(once_done(page, options))
+    let steps: Vec<str> = [s.clone() for s in ORDER if !skip.view_of().any({ x => x == s })]
+    if steps.len() == 0 { fail no(400, "Every step is left out. Turn at least one back on.") }
+    remember(page, part(given_for(options, "data"), "filters"), part(given_for(options, "replays"), "filters"))?
+    let fits = fits_of(m, page, options)
+    let asked = times(page, options, [], .Some(fits), true)
+    // training checks its own result
+    put(mut options, "check", changed(given_for(options, "check"), "", [("missing", "true")]))
+    begin(m, Run.new(steps, rules_in(v), false, options, [], bsgen.paths.now()), asked)?
+}
+
+/// More tries for models that aren't clearly better than the original yet. A model that wins on the way gets no more.
+pub fn train_more(m: std.sync.Mutex<bsgen.room.Room>, v: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { No } {
+    may_train(m)?
+    let page = bsgen.filters.page()
+    let steps: Vec<str> = []
+    let spent: Vec<(str, f64)> = []
+    if v.get_view("tries") is .Some(t) {
+        for k in bsgen.js.keys(t) {
+            let n = bsgen.js.int_or(t, k, 0)
+            if !bsgen.hub.CHECKED.any({ x => x == k }) || n <= 0 || n > MOST_GOES { continue }
+            for _ in 0..n { steps.push(again_with(k)) }
+            // these come on top of a run that didn't win, so luck counts for less
+            spent.push((k.clone(), 0.5))
+        }
+    }
+    if steps.len() == 0 { fail no(400, "Pick a model and how many tries.") }
+    if bsgen.maps.index(bsgen.paths.data()).len() == 0 { fail no(400, "The maps to learn from aren't here any more. Get them first, with the first step.") }
+    let options = [(o.0.clone(), changed(o.1, "resume", [])) for o in options_in(v)]
+    remember(page, part(given_for(options, "data"), "filters"), part(given_for(options, "replays"), "filters"))?
+    let rules = rules_in(v)
+    rules.goes = 0
+    rules.enough = true
+    begin(m, Run.new(steps, rules, false, options, spent, bsgen.paths.now()), times(page, options, [], .None, false))?
+}
+
+/// One step by itself.
+pub fn train_one(m: std.sync.Mutex<bsgen.room.Room>, id: str, given: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { No } {
+    let page = bsgen.filters.page()
+    if step_of(page, id) is .None { fail no(404, "Not Found") }
+    may_train(m)?
+    if bsgen.js.text(given, "saved") is .Some(s) { let _ = bsgen.kept.card(s) catch { bsgen.shelf.No { why } => fail No { status: 400, why } } }
+    remember(page, part(given, "filters"), part(given, "plays"))?
+    let fits: Option<Fits> = .None
+    if id == "data" || id == "replays" {
+        let plays = if part(given, "plays") is .Some(p) { bsgen.js.parse("{\"filters\":${p.encode()}}") ?? nothing() } else { nothing() }
+        fits = .Some(fits_of(m, page, [("data", given.clone()), ("replays", plays)]))
+    }
+    let options: Vec<(str, std.json.Value)> = [(id.clone(), changed(given, "rules", []))]
+    begin(m, Run.new([id.clone()], rules_in(given), true, options.clone(), [], bsgen.paths.now()), times(page, options, [], fits, false))?
+}
+
+/// Changes the run while it goes on. "at" is the place of the step the page showed, so that nothing meant for one step hits the next.
+pub fn change(m: std.sync.Mutex<bsgen.room.Room>, v: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { No } {
+    let page = bsgen.filters.page()
+    let began: Option<f64> = m.with({ mut r => if r.step is .Some(s) && s.running { .Some(s.began) } else { .None } })
+    let testing = if began is .Some(b) && bsgen.pace.told(b) is .Some(t) { t.1 == "check" } else { false }
+    let got: Result<str, No> = m.with({ mut r => try { .Ok(changed_run(mut r, page, v, testing)?) } catch { No { status, why } => .Err(No { status, why }) } })
+    match move got {
+        .Ok(ask) => say(ask)
+        .Err(n) => fail n
+    }
+}
+
+/// Puts the changes in place; gives what the running step has to know.
+fn changed_run(mut r: bsgen.room.Room, page: std.json.Value, v: std.json.Value, testing: bool) -> str fails { No } {
+    let on = if r.step is .Some(s) { s.running } else { false }
+    let next = bsgen.js.flag(v, "next")
+    let .Some(run) = r.run.clone() else { fail no(409, "Nothing is training any more.") }
+    if !run.going() { fail no(409, "Nothing is training any more.") }
+    let at = run.done.len().to_i64()
+    let own = ["then", "finish", "more", "next"].any({ k => bsgen.js.flag(v, k) })
+    if own && bsgen.js.int_or(v, "at", -1) != at { fail no(409, "That step has just ended. Look again at what is running now.") }
+    let step = step_of(page, run.now ?? "") ?? nothing()
+    let by_time = timed(step)
+    let (finish, more) = (bsgen.js.flag(v, "finish"), bsgen.js.int_or(v, "more", 0))
+    if (finish || more != 0) && on && testing { fail no(400, "The training of this step is over. Its result is being tested now.") }
+    if bsgen.js.flag(v, "then") {
+        let t = bsgen.js.text_or(v, "then", "")
+        if !(t == "on" || t == "stop" || t == "again" && by_time) { fail no(400, "Only a step that trains a model for some minutes can be done once more.") }
+    }
+    if finish && !(bsgen.js.flag(step, "ends") && on) { fail no(400, "This step can't be ended early. You can skip or stop it.") }
+    if more != 0 && !(by_time && on) { fail no(400, "This step doesn't go by time.") }
+    if v.get_view("rules") is .Some(x) && x.is_object() { run.rules.set(x) }
+    if bsgen.js.flag(v, "then") { run.then = bsgen.js.text_or(v, "then", "on") }
+    if v.get_view("pause") is .Some(x) { run.paused = bsgen.js.truthy(x) }
+    if finish { run.ending = .Some("you") }
+    if more != 0 { run.more = std.num.min(run.more + bsgen.num.clip_i(more, 1, 1440), 7200) }
+    if bsgen.js.num(v, "leave") is .Some(x) && x > at.to_f64() && x < run.steps.len().to_f64() {
+        let k = x.trunc().to_u64()
+        run.skips.retain({ s => s != k })
+        if v.get_view("out") is .None || bsgen.js.flag(v, "out") { run.skips.push(k) }
+    }
+    if next { run.jump = true }
+    let said = run.ask()
+    r.run = .Some(run)
+    if next && r.step is .Some(s) && s.running {
+        let k = s.clone()
+        k.kill = true
+        r.step = .Some(k)
+    }
+    said
+}
+
+fn wait_for_end(m: std.sync.Mutex<bsgen.room.Room>) needs { std.sys.Clock } {
+    for _ in 0..120 {
+        if !m.with({ mut r => if r.step is .Some(s) { s.running } else { false } }) { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+pub fn stop(m: std.sync.Mutex<bsgen.room.Room>) needs { std.sys.Clock } {
+    m.with({ mut r => {
+        if r.run.clone() is .Some(run) && run.going() {
+            let x = run.clone()
+            x.state = "stopped"
+            r.run = .Some(x)
+        }
+        if r.step.clone() is .Some(s) && s.running {
+            let x = s.clone()
+            x.kill = true
+            r.step = .Some(x)
+        }
+    } })
+    wait_for_end(m)
+}
+
+/// Forgets the downloaded maps, so that a set with other filters can start from nothing. Trained models stay.
+pub fn clear(m: std.sync.Mutex<bsgen.room.Room>, what: str) needs { std.sys.Fs, std.sys.Env } fails { No } {
+    if m.with({ mut r => running(r) }) { fail no(409, "Stop the training first.") }
+    let data = bsgen.paths.data()
+    if what == "replays" {
+        std.sys.Fs.remove_tree("$data/replays") ?? ()
+        return
+    }
+    for d in ["songs", "fakes", "reading"] { std.sys.Fs.remove_tree("$data/$d") ?? () }
+    for f in ["songs.jsonl", "skipped.jsonl", "chosen.json", "plays.json"] { std.sys.Fs.remove("$data/$f") ?? () }
+}
+
+// the run itself
+
+/// How sure this step's test has to be, as one of so many looks. All tests of a model in one run share the same 5% chance of being fooled,
+/// however often the plan changes on the way, and a little always stays for goes that are added later.
+fn Run.bar(mut r: Run, at: u64) -> f64 {
+    let kind = result_of(r.steps[at])
+    let left = 0.0f64
+    for k in at..r.steps.len() { if !r.skips.contains(k) && result_of(r.steps[k]) == kind { left += 1.0 } }
+    if kind != "player" { left += std.num.max(r.rules.goes - r.go, 0).to_f64() }
+    let spent = time_of(r.spent, kind)
+    let share = (1.0 - spent) / (left + 0.25)
+    r.spent.retain({ x => x.0 != kind })
+    r.spent.push((kind, spent + share))
+    bsgen.num.round_to(1.0 / share, 3)
+}
+
+/// The steps worth another go: those of a model that isn't clearly better than the original yet.
+fn behind(steps: [str], said: [(str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for (s, kind) in [("rhythm", "rhythm"), (if steps.any({ x => x == "phrases" }) { "phrases" } else { "map" }, "map")] {
+        if steps.any({ x => x == s }) && said.any({ x => x.0 == kind && (x.1 == "same" || x.1 == "worse") }) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// What to do now.
+enum Next { Rest, Over, Start(str, std.json.Value, str) }
+
+/// Decides what comes next in the run. `said` is what the checks found so far.
+fn Run.next(mut r: Run, said: [(str, str)], now: f64) -> Next {
+    loop {
+        if r.state != "running" { return .Over }
+        let at = r.done.len()
+        if (at > 0 && r.then == "stop") || r.late(now) {
+            r.state = "done"
+            if at < r.steps.len() { r.ended_by = .Some(if r.then == "stop" && at > 0 { "you" } else { "time" }) }
+            return .Over
+        }
+        if at == r.steps.len() {
+            let more = if r.go < r.rules.goes { behind(r.steps, said) } else { [] }
+            if more.len() == 0 {
+                r.state = "done"
+                return .Over
+            }
+            r.go += 1
+            for i in more {
+                let v = changed(given_for(r.options, i), "resume", [])
+                put(mut r.options, i, v)
+                r.steps.push(i.clone())
+            }
+        }
+        let i = r.steps[at].clone()
+        let kind = result_of(i)
+        if r.rules.enough && kind.len() > 0 && r.won.view_of().any({ w => w == kind }) && !r.skips.contains(at) { r.skips.push(at) }
+        if r.skips.contains(at) {
+            r.done.push(i)
+            continue
+        }
+        r.now = .Some(i.clone())
+        if r.paused { return .Rest }
+        r.ending = .None
+        r.more = 0
+        r.jump = false
+        let given = given_for(r.options, i)
+        if kind.len() > 0 { given = changed(given, "looks", [("looks", bsgen.js.number(r.bar(at)))]) }
+        put(mut r.options, i, given)
+        return .Start(i, given, r.ask())
+    }
+}
+
+/// Takes in how the running step ended.
+fn Run.ended(mut r: Run, page: std.json.Value, code: i64, said: [(str, str)]) {
+    if r.state != "running" { return }
+    let at = r.done.len()
+    let i = r.steps[at].clone()
+    let kind = result_of(i)
+    if r.jump {
+        r.skips.push(at)
+        if r.then == "again" { r.then = "on" }
+    } else if code != 0 {
+        if r.rules.failed == "retry" && !r.tried.contains(at) {
+            r.tried.push(at)
+            return
+        }
+        let optional = if step_of(page, i) is .Some(s) { bsgen.js.flag(s, "optional") } else { false }
+        if r.rules.failed != "skip" && !optional && r.go == 0 {
+            r.state = "failed"
+            r.error = .Some(i)
+            return
+        }
+        r.missed.push(at)
+    } else if kind.len() > 0 && said.any({ x => x.0 == kind && x.1 == "better" }) && !r.won.view_of().any({ w => w == kind }) {
+        r.won.push(kind)
+    }
+    if r.then == "again" {
+        let rest: Vec<str> = r.steps.view_of()[at + 1..].to_vec()
+        r.steps.truncate(at + 1)
+        r.steps.push(i.clone())
+        for x in rest { r.steps.push(x.clone()) }
+        r.skips = [if k > at { k + 1 } else { k } for k in r.skips]
+        put(mut r.options, i, changed(given_for(r.options, i), "resume", []))
+        r.then = "on"
+    }
+    r.done.push(i)
+}
+
+fn verdicts() -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } { [(k.clone(), bsgen.hub.verdict(k)) for k in bsgen.hub.CHECKED] }
+
+/// The command for a step, without the program.
+fn command(page: std.json.Value, id: str, given: std.json.Value) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = ["train", id.clone()]
+    if step_of(page, id) is .Some(s) { for (k, v) in numbers(s, given) {
+        out.push("--$k")
+        out.push("$v")
+    } }
+    if id == "data" {
+        out.push("--filters")
+        out.push(bsgen.filters.check(page, "filters", if given.get_view("filters") is .Some(f) { f.to_owned() } else { nothing() }).json())
+    }
+    if (id == "rhythm" || id == "map") && bsgen.js.flag(given, "resume") { out.push("--resume") }
+    if id == "check" {
+        if bsgen.js.text(given, "saved") is .Some(s) {
+            out.push("--saved")
+            out.push(s)
+        } else if bsgen.js.flag(given, "missing") { out.push("--missing") }
+    }
+    out
+}
+
+/// Runs a step's program to its end and gives its number.
+fn run_step(m: std.sync.Mutex<bsgen.room.Room>, args: [str], log: str, looks: str, append: bool) -> i64 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let polite = bsgen.options.get().polite
+    let c = std.sys.command(if polite { "nice" } else { bsgen.helper.me() })
+    if polite { for a in ["-n", "10", bsgen.helper.me()] { std.sys.arg(mut c, a) } }
+    for a in args { std.sys.arg(mut c, a) }
+    let runs = bsgen.paths.runs()
+    c.env = .Some(bsgen.helper.env_list([("BSGEN2_TELL", "$runs/progress.json"), ("BSGEN2_ASK", "$runs/ask.json"), ("BSGEN2_LOOKS", looks.clone())]))
+    let to = std.sys.Stream.File { path: log.clone(), append }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: to.clone(), stderr: to, own_group: false, reset_sigpipe: true })?
+    loop {
+        let how = child.wait_within(300_000_000) catch { _ => .Some(std.sys.Exit.Unknown) }
+        if how is .Some(h) {
+            let code = match h {
+                .Code { code } => code.to_i64()
+                .Signal { number } => -number.to_i64()
+                .Unknown => 1
+            }
+            let _ = child.wait() ?? std.sys.Exit.Unknown
+            return code
+        }
+        let now = bsgen.paths.now()
+        let (kill, ask) = m.with({ mut r => {
+            let kill = if r.step is .Some(s) { s.kill } else { true }
+            let said = ""
+            if r.run.clone() is .Some(x) && x.going() && x.late(now) && x.ending is .None {
+                let y = x.clone()
+                y.ending = .Some("time")
+                said = y.ask()
+                r.run = .Some(y)
+            }
+            (kill, said)
+        } })
+        if ask.len() > 0 { say(ask) }
+        if kill {
+            child.abort()
+            return -15
+        }
+    }
+}
+
+/// Runs what the Train page asks for, for as long as the app is open.
+pub fn work(m: std.sync.Mutex<bsgen.room.Room>) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    while m.with({ mut r => !r.closing }) {
+        if !m.with({ mut r => if r.run is .Some(x) { x.going() || x.ended is .None } else { false } }) {
+            std.sys.Clock.sleep(std.time.millis(150))
+            continue
+        }
+        let page = bsgen.filters.page()
+        let said = verdicts()
+        let now = bsgen.paths.now()
+        let next: Next = m.with({ mut r => {
+            let .Some(old) = r.run.clone() else { return .Over }
+            let run = old.clone()
+            let n = run.next(said, now)
+            if n is .Over {
+                run.now = .None
+                run.ended = .Some(now)
+                run.paused = false
+            }
+            r.run = .Some(run)
+            n
+        } })
+        let .Start(id, given, ask) = next else {
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
+        say(ask)
+        let log = "${bsgen.paths.runs()}/$id.out"
+        // new training writes over the last result
+        if id == "rhythm" || id == "map" || id == "player" { bsgen.kept.keep(id) catch { _ => () } }
+        let began = bsgen.paths.now()
+        m.with({ mut r => { r.step = .Some(Step { id: id.clone(), given: given.clone(), log: log.clone(), began }) } })
+        let args = command(page, id, given)
+        let looks = if given.get_view("looks") is .Some(x) { x.encode() } else { "1" }
+        let code = run_step(m, args, log, looks, false) catch { _ => 127 }
+        // a map so odd that it brings the program down is left out when it starts again
+        let again = 0u64
+        while id == "data" && code != 0 && code != 1 && code != -15 && code != 127 && again < 40 {
+            again += 1
+            code = run_step(m, args, log, looks, true) catch { _ => 127 }
+        }
+        let after = verdicts()
+        m.with({ mut r => {
+            if r.step.clone() is .Some(s) {
+                let x = s.clone()
+                x.running = false
+                x.code = .Some(code)
+                r.step = .Some(x)
+            }
+            if r.run.clone() is .Some(old) {
+                let x = old.clone()
+                x.ended(page, code, after)
+                r.run = .Some(x)
+            }
+        } })
+    }
+}

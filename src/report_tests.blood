@@ -1,0 +1,28 @@
+/// Everything the map page shows for a map by a person, compared with what the Python version said.
+namespace bsgen.report_check
+
+/// Where two answers differ by more than a thousandth. The song's own numbers may differ a little more, because it is read at another rate.
+fn unlike(a: std.json.Value, b: std.json.Value, at: str, mut out: Vec<str>) {
+    if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) {
+        let near = if at.starts_with(".bands") || at.starts_with(".wave") || at.contains("metrics") { 0.02 } else { std.num.max(2e-3, 1e-3 * x.abs()) }
+        if (x - y).abs() > near { out.push("$at $x $y") }
+    } else if a.is_object() && b.is_object() {
+        for k in bsgen.js.keys(b) { if a.get_view(k) is .None { out.push("$at.$k is new") } }
+        for k in bsgen.js.keys(a) { if a.get_view(k) is .Some(x) && b.get_view(k) is .Some(y) { unlike(x, y, "$at.$k", mut out) } else { out.push("$at.$k is missing") } }
+    } else if a.is_array() && b.is_array() {
+        let (x, y) = (bsgen.js.items(a), bsgen.js.items(b))
+        if x.len() != y.len() { out.push("$at ${x.len()} ${y.len()} long") } else { for i in 0..x.len() { unlike(x[i], y[i], "$at[$i]", mut out) } }
+    } else if a.encode() != b.encode() { out.push("$at ${a.encode()} ${b.encode()}") }
+}
+
+test "the page of a map says what the original said" {
+    let env = std.sys.EnvMap.from([("BSGEN_MODELS", "tests/golden/base"), ("BSGEN2_ROOT", "."), ("BSGEN2_HOME", "/tmp/bsgen2_tests/report"), ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("TMPDIR", "/tmp")])?
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(env), std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, bsgen.Watch.Quiet, std.tasks.PoolTasks } {
+        let want = bsgen.paths.read("tests/golden/report.json") ?? return assert false
+        let got = bsgen.js.parse(bsgen.report.full("tests/golden/human.zip")?) ?? return assert false
+        let out: Vec<str> = []
+        unlike(want, got, "", mut out)
+        dbg(std.text.join(out, "\n"))
+        assert out.len() == 0
+    }
+}

@@ -1,0 +1,786 @@
+/// The tempo of a song: a small model hears where beats are, and a grid is fitted to that, to the last digit that can be heard.
+namespace bsgen.timing
+
+const CHUNK: u64 = 2048
+const BPM_LO: f64 = 60.0
+const BPM_HI: f64 = 400.0
+const MELS: u64 = 80
+
+/// The model that gives every moment its chance of being a beat.
+pub struct BeatNet {
+    p: bsgen.nn.Params
+    stem1: bsgen.nn.Lin
+    stem2: bsgen.nn.Lin
+    pos: u64
+    body: Vec<bsgen.nn.Block>
+    norm: bsgen.nn.Lin
+    out: bsgen.nn.Lin
+}
+
+pub fn BeatNet.build(move p: bsgen.nn.Params) -> BeatNet fails { bsgen.nn.BadModel } {
+    let .Some(at) = p.at.get_cloned_str("pos") else { fail bsgen.nn.BadModel { why: "the beat model has no positions" } }
+    let d = p.all[at].cols()
+    let layers: u64 = 0
+    while p.has("enc.layers.$layers.norm1.weight") { layers += 1 }
+    let pos = p.find("pos", [CHUNK / 2, d])?
+    let stem1 = bsgen.nn.Lin { w: p.find("stem.0.weight", [d, MELS, 5])?, b: p.find("stem.0.bias", [d])? }
+    let stem2 = bsgen.nn.Lin { w: p.find("stem.2.weight", [d, d, 4])?, b: p.find("stem.2.bias", [d])? }
+    let body = [p.torch_block("enc.layers.$i", d, false)? for i in 0..layers]
+    let norm = p.norm("norm", d)?
+    let out = p.lin("out", 2, d)?
+    BeatNet { p, stem1, stem2, pos, body, norm, out }
+}
+
+pub fn load(path: str) -> BeatNet needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } {
+    let whole = bsgen.nn.split_attention(bsgen.nn.load_safetensors(path)?)
+    whole.prepare()
+    BeatNet.build(whole)?
+}
+
+/// How much every frame of the song sounds like a beat, from 0 to 1.
+pub fn BeatNet.listen(m: BeatNet, s: bsgen.song.Mel) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = s.frames()
+    let hop = CHUNK / 2
+    let starts: Vec<u64> = [0]
+    while starts[starts.len() - 1] + hop + CHUNK <= n { starts.push(starts[starts.len() - 1] + hop) }
+    if starts[starts.len() - 1] + CHUNK < n { starts.push(n - CHUNK) }
+    let long = std.num.max(n, CHUNK)
+    let sum = Vec.filled<f32>(long, 0.0)
+    let weight = Vec.filled<f32>(long, 0.0)
+    let window: Vec<f32> = [(0.5 - 0.5 * (2.0 * std.f64.PI * (i + 1).to_f64() / (CHUNK + 1).to_f64()).cos()).to_f32() for i in 0..CHUNK]
+    let look = bsgen.nn.Look { batch: 1, heads: 4 }
+    for a in starts {
+        let g = bsgen.nn.Graph.new(false)
+        let heard: Vec<f32> = [if i < s.data.len() { s.data[i] / 40.0 + 1.0 } else { -1.0 } for i in a * MELS..(a + CHUNK) * MELS]
+        let x = g.input(CHUNK, MELS, heard)
+        x = g.conv(m.p, x, m.stem1.w, m.stem1.b, 1, 1, 2)
+        x = g.gelu(x)
+        x = g.conv(m.p, x, m.stem2.w, m.stem2.b, 1, 2, 1)
+        x = g.gelu(x)
+        x = g.place(m.p, x, m.pos, 1, 0)
+        for b in m.body { x = g.block(m.p, b, x, .None, look) }
+        x = g.norm(m.p, x, m.norm.w, m.norm.b)
+        x = g.lin(m.p, x, m.out)
+        let y = g.value(x)
+        for i in 0..CHUNK {
+            sum[a + i] += 1.0 / (1.0 + (-y[i]).exp()) * window[i]
+            weight[a + i] += window[i]
+        }
+    }
+    [sum[i] / std.num.max(weight[i], 0.000001) for i in 0..n]
+}
+
+/// The parts of a beat where other sounds usually are.
+priv fn parts_of_beat() -> Vec<f64> {
+    let out: Vec<f64> = []
+    for n in 2..9u64 { for k in 1..n { out.push(k.to_f64() / n.to_f64()) } }
+    bsgen.num.unique_f(out)
+}
+
+/// How much more there is on the beats of this length than between them, and where they start.
+priv fn score(act: [f32], period: f64, lo: u64, hi: u64, parts: [f64]) -> (f64, f64) {
+    let bins = std.num.max(bsgen.num.round_i(period * 4.0), 8).to_u64()
+    let sums = Vec.filled(bins, 0.0f64)
+    let counts = Vec.filled(bins, 0.0f64)
+    let scale = bins.to_f64()
+    for t in lo..hi {
+        let x = t.to_f64() % period
+        let k = (x / period * scale).to_u64() % bins
+        sums[k] += act[t].to_f64()
+        counts[k] += 1.0
+    }
+    let r = std.num.max(bsgen.num.round_i(scale / period), 1).to_u64()
+    let mean = [sums[i] / std.num.max(counts[i], 1.0) for i in 0..bins]
+    let share = 1.0 / (2 * r + 1).to_f64()
+    let smooth: Vec<f64> = []
+    for i in 0..bins {
+        let s: f64 = 0.0
+        for k in 0..2 * r + 1 { s += mean[(i + bins + k - r) % bins] }
+        smooth.push(s * share)
+    }
+    let best: f64 = std.f64.NEG_INFINITY
+    let at: u64 = 0
+    let shifts = [bsgen.num.round_i(f * scale).to_u64() for f in parts]
+    for i in 0..bins {
+        let off: f64 = std.f64.NEG_INFINITY
+        for s in shifts {
+            let v = smooth[(i + s) % bins]
+            if v > off { off = v }
+        }
+        if smooth[i] - off > best {
+            best = smooth[i] - off
+            at = i
+        }
+    }
+    (best, (at.to_f64() + 0.5) / scale * period)
+}
+
+const PEAK_REACH: f64 = 0.05
+
+/// The peak near every beat, to a part of a frame, and its height; 0 where there is none.
+fn peaks(act: [f32], beats: [f64], period: f64, fps: f64) -> (Vec<f64>, Vec<f64>) {
+    let r = std.num.max(std.num.min(period / 4.0, PEAK_REACH * fps).to_i64(), 1)
+    let n = act.len().to_i64()
+    let pos = beats.to_vec()
+    let height = Vec.filled(beats.len(), 0.0f64)
+    for i in 0..beats.len() {
+        let m = bsgen.num.round_i(beats[i])
+        let a = std.num.max(m - r, 0)
+        let b = std.num.min(m + r + 1, n)
+        if b - a < 3 { continue }
+        let j = a
+        for k in a..b { if act[k.to_u64()] > act[j.to_u64()] { j = k } }
+        if j == a || j == b - 1 { continue }
+        let (x, y, z) = (act[(j - 1).to_u64()].to_f64(), act[j.to_u64()].to_f64(), act[(j + 1).to_u64()].to_f64())
+        let bend = x - 2.0 * y + z
+        pos[i] = j.to_f64() + if bend < 0.0 { 0.5 * (x - z) / bend } else { 0.0 }
+        height[i] = y
+    }
+    (pos, height)
+}
+
+/// The numbers of the beats from frame `lo` to `last`.
+priv fn numbers(lo: f64, last: f64, period: f64, phase: f64) -> Vec<f64> {
+    let k = ((lo - phase) / period).ceil()
+    let end = ((last - phase) / period).floor()
+    let out: Vec<f64> = []
+    while k <= end {
+        out.push(k)
+        k += 1.0
+    }
+    out
+}
+
+priv fn refine(act: [f32], period: f64, phase: f64, lo: u64, hi: u64, fps: f64) -> (f64, f64) {
+    let (p, first) = (period, phase)
+    for _ in 0..3 {
+        let k = numbers(lo.to_f64(), hi.to_f64() - 1.0, p, first)
+        let (pos, height) = peaks(act, [first + x * p for x in k], p, fps)
+        let w = [h * h for h in height]
+        let all = bsgen.num.sum(w)
+        if all <= 0.0 || k.len() < 4 { break }
+        let mk: f64 = 0.0
+        let my: f64 = 0.0
+        for i in 0..k.len() {
+            mk += w[i] * k[i] / all
+            my += w[i] * pos[i] / all
+        }
+        let top: f64 = 0.0
+        let low: f64 = 0.0
+        for i in 0..k.len() {
+            top += w[i] * (k[i] - mk) * (pos[i] - my)
+            low += w[i] * (k[i] - mk) * (k[i] - mk)
+        }
+        if low <= 0.0 || top <= 0.0 { break }
+        p = top / low
+        first = my - p * mk
+    }
+    (p, first)
+}
+
+/// A steady tempo: beats a minute, the second of its first beat, and how clear it is.
+@derive(Copy)
+pub struct Grid {
+    pub bpm: f64
+    pub first: f64
+    pub clear: f64
+}
+
+pub const SEG_SEC: f64 = 40.0
+
+pub fn fit_grid(act: [f32], fps: f64, lo: u64, hi: u64, seg_sec: f64, steps: u64) -> Grid {
+    let parts = parts_of_beat()
+    let best: Option<(f64, Grid)> = .None
+    for f in [0.5f64, 0.25, 0.75] {
+        let (period, phase, s) = fit_from(act, fps, lo, hi, lo.to_f64() + (hi - lo).to_f64() * f, (seg_sec * fps).to_i64(), steps, parts)
+        let (all, _) = score(act, period, lo, hi, parts)
+        let better = if best is .Some(b) { all > b.0 } else { true }
+        if better { best = .Some((all, Grid { bpm: 60.0 * fps / period, first: phase / fps, clear: s })) }
+    }
+    if best is .Some(b) { b.1 } else { Grid { bpm: 120.0, first: 0.0, clear: 0.0 } }
+}
+
+priv fn fit_from(act: [f32], fps: f64, lo: u64, hi: u64, centre: f64, seg: i64, steps: u64, parts: [f64]) -> (f64, f64, f64) {
+    let mid = centre.to_i64()
+    let slo = std.num.max(lo.to_i64(), mid - seg / 2).to_u64()
+    let shi = std.num.min(hi.to_i64(), mid + seg / 2).to_u64()
+    let min_p = 60.0 * fps / BPM_HI
+    let max_p = 60.0 * fps / BPM_LO
+    let mean: f64 = 0.0
+    for i in slo..shi { mean += act[i].to_f64() }
+    mean /= std.num.max(shi - slo, 1).to_f64()
+    let x = [act[i].to_f64() - mean for i in slo..shi]
+    // how alike the song is to itself a while later
+    let alike: Vec<f64> = []
+    for lag in 0..max_p.to_u64() + 2 {
+        let s: f64 = 0.0
+        if lag < x.len() { for i in 0..x.len() - lag { s += x[i] * x[i + lag] } }
+        alike.push(s)
+    }
+    let tops: Vec<u64> = [lag for lag in std.num.max(min_p.to_u64(), 1) + 1..max_p.to_u64() if alike[lag] >= alike[lag - 1] && alike[lag] >= alike[lag + 1]]
+    tops.sort_by({ a, b => bsgen.num.cmp_f(alike[b], alike[a]) })
+    tops.truncate(6)
+    let best: (f64, f64, f64) = (std.f64.NEG_INFINITY, fps / 2.0, 0.0)
+    for p in tops {
+        for rel in bsgen.num.linspace(-0.04, 0.04, steps) {
+            let length = p.to_f64() * (1.0 + rel)
+            let (s, at) = score(act, length, slo, shi, parts)
+            if s > best.0 { best = (s, length, at) }
+        }
+    }
+    let (period, phase) = refine(act, best.1, best.2, slo, shi, fps)
+    let (a, b) = (slo, shi)
+    while a > lo || b < hi {
+        let w = std.num.max(b - a, 2)
+        a = std.num.max(lo.to_i64(), a.to_i64() - (w / 2).to_i64()).to_u64()
+        b = std.num.min(hi, b + w / 2)
+        let next = refine(act, period, phase, a, b, fps)
+        period = next.0
+        phase = next.1
+    }
+    (period, bsgen.num.fmod(phase, period), best.0)
+}
+
+/// How round a tempo may be made: the step, and how far the grid may then be off by the end of the stretch, in seconds.
+const ROUND: [(f64, f64); 5] = [(1.0, 0.010), (0.5, 0.006), (0.1, 0.004), (0.01, 0.003), (0.001, 1e9)]
+
+/// The mean of `x`, counting each as much as its weight says.
+priv fn average(x: [f64], w: [f64]) -> f64 {
+    let s: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 0..x.len() {
+        s += x[i] * w[i]
+        all += w[i]
+    }
+    s / all
+}
+
+/// The tempo to the last digit that can be heard; `clear` says how sure it is, in beats a minute.
+///
+/// Every beat of the stretch gives its own time from the peak near it, and a line through hundreds of them pins the tempo down to about a thousandth.
+/// Beats that lie far off the line (fills, breaks) are left out. Most music is made at a round tempo, so the roundest one is taken that
+/// keeps the grid within a few milliseconds to the end; anything else keeps three decimals.
+pub fn exact(act: [f32], fps: f64, bpm: f64, first_sec: f64, lo: u64, hi: u64) -> Grid {
+    let period = 60.0 * fps / bpm
+    let phase = first_sec * fps
+    let as_is = Grid { bpm: bsgen.num.round_to(bpm, 3), first: first_sec, clear: 0.0 }
+    let k = numbers(lo.to_f64(), hi.to_f64() - 1.0, period, phase)
+    if k.len() < 16 { return as_is }
+    let sure: f64 = 0.0
+    let c: f64 = 0.0
+    for _ in 0..6 {
+        let (pos, height) = peaks(act, [phase + x * period for x in k], period, fps)
+        let off = [pos[i] - phase - k[i] * period for i in 0..k.len()]
+        let w = [h * h for h in height]
+        if bsgen.num.sum(w) <= 0.0 { return as_is }
+        let mid = average(off, w)
+        let wide = std.num.max(1.5 * average([(x - mid) * (x - mid) for x in off], w).sqrt(), 0.25)
+        for i in 0..w.len() { if (off[i] - mid).abs() > wide { w[i] = 0.0 } }
+        c = average(k, w)
+        let spread: f64 = 0.0
+        let slope: f64 = 0.0
+        for i in 0..k.len() {
+            spread += w[i] * (k[i] - c) * (k[i] - c)
+            slope += w[i] * (k[i] - c) * off[i]
+        }
+        if spread <= 0.0 { return as_is }
+        slope /= spread
+        let shift = average(off, w)
+        let left = [off[i] - shift - slope * (k[i] - c) for i in 0..k.len()]
+        let sum: f64 = 0.0
+        for i in 0..k.len() { sum += w[i] * w[i] * (k[i] - c) * (k[i] - c) }
+        sure = (average([x * x for x in left], w) * sum).sqrt() / spread
+        phase += shift - slope * c
+        period += slope
+        if slope.abs() * k.len().to_f64() < 1e-3 { break }
+    }
+    let best = 60.0 * fps / period
+    sure = best * sure / period
+    let long = k.len().to_f64() * period / fps
+    let near = best
+    for (step, most) in ROUND {
+        near = bsgen.num.round_to((best / step).round_ties_even() * step, 3)
+        if near > 0.0 && (near / best - 1.0).abs() * long <= most { break }
+    }
+    // the grid turns around the middle of the beats, where the line is surest
+    let middle = phase + c * period
+    let p = 60.0 * fps / near
+    Grid { bpm: near, first: bsgen.num.fmod(middle - c * p, p) / fps, clear: sure }
+}
+
+/// The loudest of a frame and its neighbours; the edges of the song have none.
+priv fn near_top(act: [f32], i: u64) -> f64 { std.num.max(act[i - 1], std.num.max(act[i], act[i + 1])).to_f64() }
+
+/// How strong the beats are, and the places a quarter, a third, half, two thirds and three quarters of a beat later.
+priv fn marks(act: [f32], period: f64, phase: f64, lo: u64, hi: u64) -> Vec<f64> {
+    let k = numbers(lo.to_f64(), hi.to_f64() - 2.0, period, phase)
+    let out: Vec<f64> = []
+    for f in [0.0f64, 1.0 / 4.0, 1.0 / 3.0, 1.0 / 2.0, 2.0 / 3.0, 3.0 / 4.0] {
+        let all: Vec<f64> = []
+        for x in k {
+            let g = bsgen.num.round_i(phase + (x + f) * period)
+            if g >= 1 && g < act.len().to_i64() - 1 { all.push(near_top(act, g.to_u64())) }
+        }
+        out.push(bsgen.num.mean(all))
+    }
+    out
+}
+
+/// What the trees need to tell half, the same and double the tempo apart, and the beats of each.
+pub fn octave_features(act: [f32], fps: f64, bpm: f64, first_sec: f64, lo: u64, hi: u64) -> (Vec<f64>, [(f64, f64); 3]) {
+    let period = 60.0 * fps / bpm
+    let phase = first_sec * fps
+    let out: Vec<f64> = []
+    let found: [(f64, f64); 3] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    let times: [f64; 3] = [0.5, 1.0, 2.0]
+    for i in 0..3u64 {
+        let p = period / times[i]
+        let best = marks(act, p, phase, lo, hi)
+        let at = phase
+        if i == 0 {
+            let other = marks(act, p, phase + period, lo, hi)
+            if other[0] > best[0] {
+                best = other
+                at = phase + period
+            }
+        }
+        out.push((bpm * times[i]).log2())
+        out.append_copy(best)
+        out.push(best[0] - bsgen.num.max_f(best.view_of()[1..]))
+        found[i] = (bpm * times[i], bsgen.num.fmod(at, p) / fps)
+    }
+    ([x.to_f32().to_f64() for x in out], found)
+}
+
+const ZERO_NEAR: f64 = 0.010
+
+/// Where the first beat is when the tempo is known already.
+pub fn first_beat(act: [f32], fps: f64, bpm: f64) -> f64 {
+    let hi = act.len()
+    let period = 60.0 * fps / bpm
+    let seg = (SEG_SEC * fps).to_i64()
+    let mid = (hi / 2).to_i64()
+    let a = std.num.max(mid - seg / 2, 0).to_u64()
+    let b = std.num.min(mid + seg / 2, hi.to_i64()).to_u64()
+    let fit = fit_grid(act, fps, 0, hi, SEG_SEC, 401)
+    let fp = 60.0 * fps / fit.bpm
+    let phase: f64 = 0.0
+    let top: f64 = std.f64.NEG_INFINITY
+    for m in 0..(period / fp).ceil().to_u64() + 1 {
+        let p = bsgen.num.fmod(fit.first * fps + m.to_f64() * fp, period)
+        let x = marks(act, period, p, a, b)[0]
+        if x > top {
+            top = x
+            phase = p
+        }
+    }
+    loop {
+        let beats = [phase + k * period for k in numbers(a.to_f64(), b.to_f64() - 1.0, period, phase)]
+        let (pos, height) = peaks(act, beats, period, fps)
+        let w = [h * h for h in height]
+        if bsgen.num.sum(w) > 0.0 { phase += average([pos[i] - beats[i] for i in 0..beats.len()], w) }
+        if a == 0 && b >= hi { break }
+        let w2 = std.num.max(b - a, 2)
+        a = std.num.max(a.to_i64() - (w2 / 2).to_i64(), 0).to_u64()
+        b = std.num.min(hi, b + w2 / 2)
+    }
+    phase = bsgen.num.fmod(phase, period)
+    if std.num.min(phase, period - phase) <= ZERO_NEAR * fps { 0.0 } else { phase / fps }
+}
+
+/// A stretch of steady tempo: from when on, how fast, the second of its first beat, and the next best answer.
+@derive(Copy)
+pub struct Section {
+    pub start: f64
+    pub bpm: f64
+    pub first: f64
+    pub other: Option<(f64, f64)> = .None
+}
+
+const SECTION_SEC: f64 = 20.0
+const SECTION_HOP: f64 = 10.0
+const SWITCH: f64 = 0.1
+const MIN_GAIN: f64 = 0.3
+const RATIOS: [f64; 11] = [1.0, 2.0, 3.0, 4.0, 0.5, 1.0 / 3.0, 0.25, 2.0 / 3.0, 1.5, 0.75, 4.0 / 3.0]
+
+/// Whether two tempos are the same music counted differently.
+pub fn related(a: f64, b: f64, near: f64) -> bool { RATIOS.any({ r => (a / b / r - 1.0).abs() < near }) }
+
+struct Windows {
+    spans: Vec<(u64, u64)>
+    tempos: Vec<f64>
+    /// A row for every window, with how well each tempo fits it.
+    fits: Vec<Vec<f64>>
+}
+
+priv fn windows(act: [f32], fps: f64) -> Windows needs { std.tasks.Tasks } {
+    let w = (SECTION_SEC * fps).to_u64()
+    let h = (SECTION_HOP * fps).to_u64()
+    let n = act.len()
+    let starts: Vec<u64> = [0]
+    while starts[starts.len() - 1] + h + w <= n { starts.push(starts[starts.len() - 1] + h) }
+    if starts[starts.len() - 1] + w < n { starts.push(n - w) }
+    let spans: Vec<(u64, u64)> = [(a, std.num.min(a + w, n)) for a in starts]
+    let grids = Vec.filled(spans.len(), Grid { bpm: 120.0, first: 0.0, clear: 0.0 })
+    std.tasks.par_for_chunks_mut<Grid>(mut grids, 1, { i: u64, mut one: [Grid] => one[0] = fit_grid(act, fps, spans[i].0, spans[i].1, SECTION_SEC, 33) })
+    let tempos: Vec<f64> = []
+    for j in bsgen.num.argsort([-g.clear for g in grids]) {
+        if !tempos.any({ r => related(grids[j].bpm, r, 0.01) }) { tempos.push(grids[j].bpm) }
+    }
+    let parts = parts_of_beat()
+    let fits: Vec<Vec<f64>> = []
+    for i in 0..spans.len() {
+        let line: Vec<f64> = []
+        for r in tempos {
+            if related(grids[i].bpm, r, 0.01) {
+                line.push(grids[i].clear)
+                continue
+            }
+            let p = 60.0 * fps / r
+            line.push(bsgen.num.max_f([score(act, p * (1.0 + x), spans[i].0, spans[i].1, parts).0 for x in bsgen.num.linspace(-0.005, 0.005, 11)]))
+        }
+        fits.push(line)
+    }
+    Windows { spans, tempos, fits }
+}
+
+/// The best tempo for every window, where every change costs something and has to be worth it.
+pub fn path(fits: [Vec<f64>]) -> Vec<u64> {
+    let n = fits.len()
+    let m = fits[0].len()
+    let best = fits[0].clone()
+    let back: Vec<Vec<u64>> = [Vec.filled(m, 0u64)]
+    for i in 1..n {
+        let top = bsgen.num.argmax(best)
+        let move_on = best[top] - SWITCH
+        back.push([if best[k] >= move_on { k } else { top } for k in 0..m])
+        best = [std.num.max(best[k], move_on) + fits[i][k] for k in 0..m]
+    }
+    let out: Vec<u64> = Vec.filled(n, 0u64)
+    out[n - 1] = bsgen.num.argmax(best)
+    let i = n - 1
+    while i > 0 {
+        out[i - 1] = back[i][out[i]]
+        i -= 1
+    }
+    loop {
+        let runs: Vec<(u64, u64, u64)> = []
+        let a: u64 = 0
+        while a < n {
+            let b = a + 1
+            while b < n && out[b] == out[a] { b += 1 }
+            runs.push((a, b, out[a]))
+            a = b
+        }
+        // the change that gains the least
+        let weak: Option<(f64, u64, u64, u64)> = .None
+        for k in 0..runs.len() {
+            let (from, to, f) = runs[k]
+            let near: Vec<u64> = []
+            if k > 0 { near.push(runs[k - 1].2) }
+            if k + 1 < runs.len() { near.push(runs[k + 1].2) }
+            if near.len() == 0 { continue }
+            let gain: f64 = std.f64.INFINITY
+            let to_take = near[0]
+            let top: f64 = std.f64.NEG_INFINITY
+            for g in near {
+                let mine: f64 = 0.0
+                let theirs: f64 = 0.0
+                for q in from..to {
+                    mine += fits[q][f] - fits[q][g]
+                    theirs += fits[q][g]
+                }
+                gain = std.num.min(gain, mine)
+                if theirs > top {
+                    top = theirs
+                    to_take = g
+                }
+            }
+            if gain < MIN_GAIN || to - from < 2 {
+                let g = if to - from >= 2 { gain } else { std.f64.NEG_INFINITY }
+                let less = if weak is .Some(w) { g < w.0 } else { true }
+                if less { weak = .Some((g, from, to, to_take)) }
+            }
+        }
+        let .Some(w) = weak else { return out }
+        for q in w.1..w.2 { out[q] = w.3 }
+    }
+}
+
+/// How well a grid fits the second around every `step` frames.
+priv fn local(act: [f32], fps: f64, g: Section, lo: u64, hi: u64, step: u64) -> Vec<f64> {
+    let period = 60.0 * fps / g.bpm
+    let first = g.first * fps
+    let beats = [first + k * period for k in numbers(lo.to_f64() - fps, hi.to_f64() + fps, period, first)]
+    let last = act.len().to_i64() - 2
+    let peak = [near_top(act, bsgen.num.clip_i(bsgen.num.round_i(b), 1, last).to_u64()) for b in beats]
+    let parts = parts_of_beat()
+    let between: Vec<Vec<f64>> = [[near_top(act, bsgen.num.clip_i(bsgen.num.round_i(b + f * period), 1, last).to_u64()) for b in beats] for f in parts]
+    let out: Vec<f64> = []
+    let x = lo
+    while x < hi {
+        let here: Vec<u64> = [i for i in 0..beats.len() if (beats[i] - x.to_f64()).abs() <= fps]
+        out.push(if here.len() == 0 { 0.0 } else { bsgen.num.mean([peak[i] for i in here]) - bsgen.num.max_f([bsgen.num.mean([b[i] for i in here]) for b in between]) })
+        x += step
+    }
+    out
+}
+
+/// The tempo of one stretch, at the octave people would count it in.
+priv fn fit(act: [f32], fps: f64, start: f64, lo: u64, hi: u64, trees: bsgen.forest.Trees) -> Section {
+    let g = fit_grid(act, fps, lo, hi, SEG_SEC, 401)
+    let (x, found) = octave_features(act, fps, g.bpm, g.first, lo, hi)
+    let i = bsgen.num.clip_i(trees.class(x), 0, 2).to_u64()
+    let j: u64 = if i != 1 { 1 } else { 0 }
+    let pick = exact(act, fps, found[i].0, found[i].1, lo, hi)
+    let other = exact(act, fps, found[j].0, found[j].1, lo, hi)
+    Section { start, bpm: pick.bpm, first: pick.first, other: .Some((other.bpm, other.first)) }
+}
+
+const FAST_LO: f64 = 200.0
+const FAST_HI: f64 = 245.0
+
+/// The sections counted the way that was asked for, `fast` or `half`, where both are usual; and which changed, from what to what.
+pub fn choose_octave(secs: [Section], want: Option<str>) -> (Vec<Section>, Vec<(f64, f64, f64)>) {
+    let out: Vec<Section> = []
+    let changed: Vec<(f64, f64, f64)> = []
+    for s in secs {
+        let one = Section { start: s.start, bpm: s.bpm, first: s.first }
+        if want is .Some(w) && s.other is .Some(o) && (std.num.max(s.bpm, o.0) / std.num.min(s.bpm, o.0) - 2.0).abs() < 0.01 {
+            let (fast, half) = if s.bpm > o.0 { ((s.bpm, s.first), o) } else { (o, (s.bpm, s.first)) }
+            if FAST_LO <= fast.0 && fast.0 <= FAST_HI {
+                let pick = if w == "fast" { fast } else { half }
+                if pick.0 != s.bpm { changed.push((s.start, s.bpm, pick.0)) }
+                one.bpm = pick.0
+                one.first = pick.1
+            }
+        }
+        out.push(one)
+    }
+    (out, changed)
+}
+
+pub fn sections(act: [f32], fps: f64, trees: bsgen.forest.Trees) -> Vec<Section> needs { std.tasks.Tasks } {
+    let n = act.len()
+    let w = windows(act, fps)
+    let way = path(w.fits)
+    let cuts: Vec<u64> = [i for i in 1..way.len() if way[i] != way[i - 1]]
+    if cuts.len() == 0 { return [fit(act, fps, 0.0, 0, n, trees)] }
+    let zones: Vec<(u64, u64)> = [(w.spans[i].0, w.spans[i - 1].1) for i in cuts]
+    let grids: Vec<Section> = []
+    for i in 0..zones.len() + 1 {
+        let lo = if i == 0 { 0u64 } else { zones[i - 1].1 }
+        let hi = if i == zones.len() { n } else { zones[i].0 }
+        // windows that overlap can leave nothing in between
+        if hi < lo + 8 {
+            lo = if i == 0 { 0u64 } else { zones[i - 1].0 }
+            hi = if i == zones.len() { n } else { zones[i].1 }
+        }
+        grids.push(fit(act, fps, 0.0, lo, hi, trees))
+    }
+    let out: Vec<Section> = [grids[0]]
+    let step = (0.25 * fps).to_u64()
+    let more = w.spans[0].1 / 4
+    for i in 0..zones.len() {
+        let g = grids[i + 1]
+        let last = out[out.len() - 1]
+        let lo = zones[i].0 - std.num.min(more, zones[i].0)
+        let hi = std.num.min(zones[i].1 + more, n)
+        let a = local(act, fps, last, lo, hi, step)
+        let b = local(act, fps, g, lo, hi, step)
+        let sum: f64 = 0.0
+        let gain: Vec<f64> = []
+        for k in 0..a.len() {
+            sum += a[k] - b[k]
+            gain.push(sum)
+        }
+        if related(last.bpm, g.bpm, 0.002) { continue }
+        out.push(Section { start: (lo + step * bsgen.num.argmax(gain)).to_f64() / fps, bpm: g.bpm, first: g.first, other: g.other })
+    }
+    // what is left is one tempo after all
+    if out.len() == 1 { [fit(act, fps, 0.0, 0, n, trees)] } else { out }
+}
+
+/// Where the song runs ahead of its grid or behind it: seconds, and by how much.
+pub struct Warp {
+    pub at: Vec<f64>
+    pub shift: Vec<f64>
+}
+
+/// The beats of a level for these sections, and how far its first beat is from the start.
+pub fn tempo_map(secs: [Section], warp: Option<Warp>) -> (bsgen.TempoMap, f64) {
+    let bpm0 = secs[0].bpm
+    let offset = bsgen.num.fmod(secs[0].first * bpm0 / 60.0, 1.0)
+    let changes: Vec<bsgen.TempoChange> = []
+    for s in secs[1..] {
+        let tm = bsgen.TempoMap.new(bpm0, changes)
+        let p = 60.0 / s.bpm
+        let first = s.first + ((s.start - s.first) / p).ceil() * p
+        let n = (tm.to_beats(first) - 0.5 - offset).floor() + offset
+        let gap = first - tm.to_seconds(n)
+        changes.push(bsgen.TempoChange { beat: n, bpm: 60.0 / gap })
+        changes.push(bsgen.TempoChange { beat: n + 1.0, bpm: s.bpm })
+    }
+    let tm = bsgen.TempoMap.new(bpm0, changes)
+    if warp is .Some(w) { (warped(tm, offset, w), offset) } else { (tm, offset) }
+}
+
+const FOLLOW_SMOOTH: f64 = 2.0
+const FOLLOW_MIN: f64 = 0.010
+const FOLLOW_GAIN: f64 = 0.08
+const FOLLOW_EVERY: u64 = 4
+const ON_GRID: f64 = 0.015
+
+priv fn grid_beats(tm: bsgen.TempoMap, offset: f64, seconds: f64) -> Vec<f64> {
+    let n = (tm.to_beats(seconds) - offset).to_i64() + 1
+    [i.to_f64() + offset for i in 0..std.num.max(n, 0)]
+}
+
+/// Every beat of the grid in seconds, and how far off the song is there.
+fn curve(act: [f32], fps: f64, tm: bsgen.TempoMap, offset: f64) -> Warp {
+    let k = grid_beats(tm, offset, act.len().to_f64() / fps)
+    let g = [tm.to_seconds(x) for x in k]
+    let r = Vec.filled(g.len(), 0.0f64)
+    let cuts: Vec<u64> = [0]
+    let i: u64 = 2
+    while i < tm.beats.len() {
+        cuts.push(bsgen.num.clip_i(bsgen.num.round_i(tm.beats[i] - offset), 0, k.len().to_i64()).to_u64())
+        i += 2
+    }
+    cuts.push(k.len())
+    for _ in 0..4 {
+        for c in 1..cuts.len() {
+            let (a, z) = (cuts[c - 1], cuts[c])
+            if z < a + 4 { continue }
+            let t = g.view_of()[a..z]
+            let b = [(t[j] + r[a + j]) * fps for j in 0..z - a]
+            let (pos, height) = peaks(act, b, bsgen.num.median(bsgen.num.diff(t)) * fps, fps)
+            let w = [h * h for h in height]
+            let some: Vec<f64> = [x for x in w if x > 0.0]
+            if some.len() == 0 { continue }
+            let hold = 0.5 * bsgen.num.median(some)
+            for j in 0..b.len() {
+                let top: f64 = 0.0
+                let low = hold
+                for q in 0..b.len() {
+                    let far = (t[j] - t[q]) / FOLLOW_SMOOTH
+                    if far.abs() > 9.0 { continue }
+                    let near = (-0.5 * far * far).exp()
+                    top += near * w[q] * (pos[q] - b[q])
+                    low += near * w[q]
+                }
+                r[a + j] += top / low / fps
+            }
+        }
+    }
+    Warp { at: g, shift: r }
+}
+
+priv fn warped(tm: bsgen.TempoMap, offset: f64, warp: Warp) -> bsgen.TempoMap {
+    let k = grid_beats(tm, offset, warp.at[warp.at.len() - 1] + 1e-6)
+    let g = [tm.to_seconds(x) for x in k]
+    let sec = [x + bsgen.num.interp(x, warp.at, warp.shift) for x in g]
+    let from: u64 = if k.len() > 0 && k[0] > 0.05 { 0 } else { 1 }
+    if k.len() < from + FOLLOW_EVERY + 1 { return tm.clone() }
+    sec[from] = g[from]
+    let idx: Vec<i64> = [i.to_i64() for i in from..k.len() if (i - from) % FOLLOW_EVERY == 0]
+    for i in 1..tm.beats.len() { idx.push(bsgen.num.round_i(tm.beats[i] - offset)) }
+    let beats: Vec<f64> = []
+    let secs: Vec<f64> = []
+    let last: Option<f64> = .None
+    for i in bsgen.num.unique(idx) {
+        if i < from.to_i64() || i >= k.len().to_i64() { continue }
+        let s = sec[i.to_u64()]
+        let far = if last is .Some(l) { s - l > 0.05 } else { true }
+        last = .Some(s)
+        if far {
+            beats.push(k[i.to_u64()])
+            secs.push(s)
+        }
+    }
+    let n = beats.len()
+    let changes: Vec<bsgen.TempoChange> = [bsgen.TempoChange { beat: beats[i], bpm: 60.0 * (beats[i + 1] - beats[i]) / (secs[i + 1] - secs[i]) } for i in 0..n - 1]
+    let end = bsgen.num.search_right(tm.beats, beats[n - 1])
+    changes.push(bsgen.TempoChange { beat: beats[n - 1], bpm: tm.bpms[if end == 0 { 0 } else { end - 1 }] })
+    bsgen.TempoMap.new(tm.bpms[0], changes)
+}
+
+/// How many of the louder sounds are on quarters of a beat.
+fn sounds_on(a: bsgen.rhythm.Accents, tm: bsgen.TempoMap, offset: f64) -> f64 {
+    let n = (tm.to_beats(a.at[a.at.len() - 1]) * 4.0 + 8.0).ceil().to_u64()
+    let q = [tm.to_seconds(i.to_f64() / 4.0 + bsgen.num.fmod(offset, 0.25)) for i in 0..n]
+    let mid = bsgen.num.median(a.strength)
+    let on: u64 = 0
+    let all: u64 = 0
+    for i in 0..a.at.len() {
+        let t = a.at[i]
+        if a.strength[i] < mid || t <= q[1] || t >= q[n - 2] { continue }
+        let j = bsgen.num.clip_i(bsgen.num.search_left(q, t).to_i64(), 1, n.to_i64() - 1).to_u64()
+        all += 1
+        if std.num.min((q[j] - t).abs(), (t - q[j - 1]).abs()) <= ON_GRID { on += 1 }
+    }
+    if all == 0 { 0.0 } else { on.to_f64() / all.to_f64() }
+}
+
+/// How the song wanders around its tempo, when following it puts clearly more sounds on the beat.
+pub fn follow(act: [f32], mel: bsgen.song.Mel, secs: [Section]) -> Option<Warp> {
+    let (tm, offset) = tempo_map(secs, .None)
+    let c = curve(act, mel.fps, tm, offset)
+    if c.at.len() < 2 * FOLLOW_EVERY + 2 || !c.shift.any({ x => x.abs() >= FOLLOW_MIN }) { return .None }
+    let w = Warp { at: [bsgen.num.round_to(x, 5) for x in c.at], shift: [bsgen.num.round_to(x, 5) for x in c.shift] }
+    let a = bsgen.rhythm.accents(mel)
+    if a.at.len() < 40 || sounds_on(a, warped(tm, offset, w), offset) - sounds_on(a, tm, offset) < FOLLOW_GAIN { return .None }
+    .Some(w)
+}
+
+/// The tempo of a song as it was found.
+pub struct Tempo {
+    pub secs: Vec<Section>
+    pub warp: Option<Warp>
+}
+
+pub fn Tempo.json(t: Tempo) -> str {
+    let o = bsgen.js.Obj.new()
+    let rows: Vec<str> = []
+    for s in t.secs {
+        let x: Vec<f64> = [s.start, s.bpm, s.first]
+        if s.other is .Some(a) {
+            x.push(a.0)
+            x.push(a.1)
+        }
+        rows.push(bsgen.js.numbers(x))
+    }
+    o.raw("secs", bsgen.js.array(rows))
+    if t.warp is .Some(w) { o.raw("warp", bsgen.js.array([bsgen.js.numbers(w.at), bsgen.js.numbers(w.shift)])) } else { o.null("warp") }
+    o.done()
+}
+
+pub fn read_tempo(v: std.json.Value) -> Option<Tempo> {
+    let secs: Vec<Section> = []
+    for row in bsgen.js.list(v, "secs") {
+        let x = bsgen.js.nums(row)
+        if x.len() < 3 { return .None }
+        secs.push(Section { start: x[0], bpm: x[1], first: x[2], other: if x.len() >= 5 { .Some((x[3], x[4])) } else { .None } })
+    }
+    if secs.len() == 0 { return .None }
+    let w = bsgen.js.list(v, "warp")
+    let warp: Option<Warp> = if w.len() == 2 { .Some(Warp { at: bsgen.js.nums(w[0]), shift: bsgen.js.nums(w[1]) }) } else { .None }
+    .Some(Tempo { secs, warp })
+}
+
+/// Everything that finds the tempo: the model and the trees.
+pub struct Clock {
+    pub net: BeatNet
+    pub trees: bsgen.forest.Trees
+}
+
+pub fn load_clock(folder: str) -> Clock needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, bsgen.npz.BadArray } {
+    Clock { net: load("$folder/timing.safetensors")?, trees: bsgen.forest.from(bsgen.npz.load("$folder/octave.npz")?, "")? }
+}
+
+pub fn Clock.detect(c: Clock, mel: bsgen.song.Mel) -> Tempo needs { std.tasks.Tasks } {
+    let act = c.net.listen(mel)
+    let secs = sections(act, mel.fps, c.trees)
+    let warp = follow(act, mel, secs)
+    Tempo { secs, warp }
+}

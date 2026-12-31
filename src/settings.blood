@@ -1,0 +1,198 @@
+/// The settings of the Create page: what they are called and may be is in assets/settings.json, which the page is built from as well.
+namespace bsgen.settings
+
+pub enum Value { Empty, Number(f64), Flag(bool), Text(str) }
+
+/// What was asked for, checked.
+pub struct Checked { all: Vec<(str, Value)> }
+
+pub fn file() -> std.json.Value needs { std.sys.Fs, std.sys.Env } { bsgen.paths.read("${bsgen.hub.root()}/assets/settings.json") ?? std.json.Value.from_i64(0) }
+
+fn plain(v: std.json.Value) -> Value {
+    if v.as_bool() is .Some(b) { return .Flag(b) }
+    if v.as_f64() is .Some(x) { return .Number(x) }
+    if v.as_str() is .Some(s) { return .Text(s.clone()) }
+    .Empty
+}
+
+/// Drops what is unknown and forces the rest into range, since requests can hold anything.
+pub fn check(file: std.json.Value, given: std.json.Value) -> Checked fails { bsgen.shelf.No } {
+    let all: Vec<(str, Value)> = []
+    for g in bsgen.js.list(file, "groups") {
+        for f in bsgen.js.list(g, "items") {
+            let key = bsgen.js.text_or(f, "key", "")
+            let label = bsgen.js.text_or(f, "label", "")
+            let kind = bsgen.js.text_or(f, "type", "")
+            let auto = bsgen.js.flag(f, "auto")
+            let other: Value = if f.get_view("default") is .Some(d) { plain(d) } else { .Empty }
+            let v: Value = if given.get_view(key) is .Some(x) { plain(x) } else { other.clone() }
+            let open = match v {
+                .Empty => true
+                .Text(s) => s.len() == 0 || (auto && s == "auto")
+                _ => false
+            }
+            if open {
+                all.push((key, if !auto && (kind == "range" || kind == "switch" || kind == "select") { other } else { .Empty }))
+                continue
+            }
+            let out: Value = match kind {
+                "range" => .Number(bsgen.num.clip(number(v, label)?, bsgen.js.num_or(f, "min", 0.0), bsgen.js.num_or(f, "max", 0.0)))
+                "number" => .Number(number(v, label)?)
+                "switch" => .Flag(match v {
+                    .Flag(b) => b
+                    .Number(x) => x != 0.0
+                    _ => true
+                })
+                "select" => {
+                    if !bsgen.js.list(f, "options").view_of().any({ o => if o.get_view("value") is .Some(x) { same(plain(x), v) } else { false } }) { fail bsgen.shelf.No { why: "$label can't be ${told(v)}" } }
+                    v
+                }
+                _ => .Text(bsgen.words.first(told(v), 200))
+            }
+            all.push((key, out))
+        }
+    }
+    Checked { all }
+}
+
+fn told(v: Value) -> str {
+    match v {
+        .Empty => ""
+        .Number(x) => bsgen.js.number(x)
+        .Flag(b) => if b { "true" } else { "false" }
+        .Text(s) => s.clone()
+    }
+}
+
+fn same(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Number(x), .Number(y)) => x == y
+        (.Flag(x), .Flag(y)) => x == y
+        (.Text(x), .Text(y)) => x == y
+        _ => false
+    }
+}
+
+fn number(v: Value, label: str) -> f64 fails { bsgen.shelf.No } {
+    let x: Option<f64> = match v {
+        .Number(x) => .Some(x)
+        .Text(s) => bsgen.js.float(s.trim())
+        .Flag(b) => .Some(if b { 1.0 } else { 0.0 })
+        .Empty => .None
+    }
+    if x is .Some(y) && y == y && y.abs() < 1e300 { return y }
+    fail bsgen.shelf.No { why: "$label should be a number" }
+}
+
+pub fn Checked.maybe(c: Checked, key: str) -> Option<f64> {
+    for (k, v) in c.all { if k == key && v is .Number(x) { return .Some(x) } }
+    .None
+}
+
+pub fn Checked.num(c: Checked, key: str) -> f64 { c.maybe(key) ?? 0.0 }
+pub fn Checked.count(c: Checked, key: str) -> Option<u64> { if c.maybe(key) is .Some(x) { .Some(std.num.max(x, 0.0).trunc().to_u64()) } else { .None } }
+
+pub fn Checked.on(c: Checked, key: str) -> bool {
+    for (k, v) in c.all { if k == key && v is .Flag(x) { return x } }
+    false
+}
+
+pub fn Checked.text(c: Checked, key: str) -> str {
+    for (k, v) in c.all { if k == key && v is .Text(x) { return x.clone() } }
+    ""
+}
+
+fn stars_of(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) {
+        if x.as_f64() is .Some(n) { return .Some(n) }
+        if x.as_str() is .Some(s) { return bsgen.js.float(s) }
+    }
+    .None
+}
+
+/// The order for one request from the page.
+pub fn order(file: std.json.Value, given: std.json.Value, levels: [view std.json.Value], source: bsgen.Source) -> bsgen.Order fails { bsgen.shelf.No } {
+    let s = check(file, given)?
+    if levels.len() == 0 { fail bsgen.shelf.No { why: "Turn on at least one difficulty." } }
+    let o = bsgen.Order { source: source.clone() }
+    for lv in levels {
+        let name = bsgen.js.text_or(lv, "name", "")
+        if o.names.len() == 5 || !bsgen.shelf.LEVELS.any({ x => x == name }) { continue }
+        o.names.push(name)
+        o.stars.push(if stars_of(lv, "stars") is .Some(x) { .Some(bsgen.num.clip(x, 0.5, 16.0)) } else { .None })
+        o.njs.push(if stars_of(lv, "njs") is .Some(x) && x != 0.0 { .Some(x) } else { .None })
+        o.jump.push(stars_of(lv, "offset"))
+    }
+    if o.names.len() == 0 { fail bsgen.shelf.No { why: "Turn on at least one difficulty." } }
+    for k in bsgen.tokens.STYLES {
+        let x = s.num("style_$k") / 100.0
+        if x > 0.0 { o.styles.push((k.clone(), x)) }
+    }
+    let mapper = s.text("mapper")
+    o.mapper = if mapper.len() > 0 { .Some(mapper) } else { .None }
+    for i in 0..4u64 {
+        let kind = ["wall", "bomb", "arc", "chain"][i].clone()
+        let v = s.text("${kind}_amount")
+        for a in 0..bsgen.tokens.AMOUNTS.len() { if bsgen.tokens.AMOUNTS[a] == v { o.amounts[i] = .Some(a) } }
+        if v == "none" {
+            match kind {
+                "wall" => o.no_walls = true
+                "bomb" => o.no_bombs = true
+                "arc" => o.no_arcs = true
+                _ => ()
+            }
+        }
+    }
+    o.walls = s.maybe("walls")
+    o.arc_boost = s.num("arc_boost")
+    o.candidates = s.count("candidates")
+    o.playtest = s.num("playtest")
+    o.critic = s.num("critic")
+    o.star_tries = s.count("star_tries")
+    o.star_climb = s.num("star_climb")
+    o.rhythm_tries = s.count("rhythm_tries") ?? 16
+    o.nps = s.maybe("nps")
+    o.song_aim = s.on("song_aim")
+    o.rhythm_temp = s.maybe("rhythm_temp")
+    o.rhythm_top_p = s.maybe("rhythm_top_p")
+    o.rhythm_cfg = s.maybe("rhythm_cfg")
+    o.rhythm = !s.on("no_rhythm")
+    o.off_grid = s.num("off_grid")
+    o.cfg = s.num("cfg")
+    o.temp = s.maybe("temp")
+    o.top_p = s.maybe("top_p")
+    o.min_p = s.num("min_p")
+    o.xtc = s.num("xtc")
+    o.copy = s.num("copy")
+    o.repeat = s.num("repeat")
+    o.dry = s.num("dry")
+    o.max_loop = s.num("max_loop").trunc().to_i64()
+    o.music_fit = s.on("music_fit")
+    o.pass_rating = s.maybe("pass_rating")
+    o.acc_rating = s.maybe("acc_rating")
+    o.tech_rating = s.maybe("tech_rating")
+    o.bpm = s.maybe("bpm")
+    if o.bpm is .Some(b) && (b < 30.0 || b > 500.0) { fail bsgen.shelf.No { why: "BPM should be between 30 and 500." } }
+    o.offset_ms = s.maybe("offset_ms")
+    o.follow = !s.on("no_follow")
+    o.environment = s.text("environment")
+    o.title = s.text("title")
+    o.artist = s.text("artist")
+    o.format3 = s.text("format") == "v3"
+    o.replay = s.on("replay")
+    o.parallel = s.count("parallel")
+    o.turn = s.num("turn")
+    o.hold = s.num("hold")
+    o.ranked_spread = s.on("ranked_spread")
+    let ranked = s.text("ranked")
+    o.lights = s.text("lights")
+    if ranked != "off" {
+        if o.lights == "none" { fail bsgen.shelf.No { why: "Ranked maps need lights. Pick a light show, or turn the ranked rules off." } }
+        o.ranked = .Some(ranked.clone())
+        if ranked == "scoresaber" { o.amounts[3] = .Some(0) }
+    }
+    o.surprise_resets = !s.on("bomb_resets")
+    o.lookup = s.on("lookup")
+    o.seed = if s.maybe("seed") is .Some(x) { .Some((x.trunc().to_i64() % 2147483648 + 2147483648).to_u64() % 2147483648) } else { .None }
+    o
+}

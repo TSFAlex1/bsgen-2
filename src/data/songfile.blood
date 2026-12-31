@@ -1,0 +1,137 @@
+/// One downloaded map as training needs it: how the song sounds, and every difficulty with its notes, swings and timing. The file is a line of
+/// JSON that says how much of everything there is, then the numbers.
+namespace bsgen.songfile
+
+pub struct BadSong { pub why: str }
+
+pub struct Level {
+    pub name: str
+    pub notes: Vec<bsgen.Note> = []
+    pub bombs: Vec<bsgen.Bomb> = []
+    pub walls: Vec<bsgen.Wall> = []
+    pub arcs: Vec<bsgen.Arc> = []
+    pub chains: Vec<bsgen.Chain> = []
+    /// Which swing cuts each note.
+    pub owner: Vec<i64> = []
+    pub swings: Vec<bsgen.tokens.Swing> = []
+    /// The second of every beat.
+    pub beats: Vec<f64> = []
+    /// From which beat on how many of them are in a minute.
+    pub tempo: Vec<(f64, f64)> = []
+}
+
+pub struct SongFile { pub mel: bsgen.song.Mel, pub levels: Vec<Level> }
+
+const PARTS: [(str, u64); 9] = [("notes", 7), ("bombs", 4), ("walls", 8), ("arcs", 12), ("chains", 10), ("owner", 1), ("swings", 3), ("beats", 1), ("tempo", 2)]
+
+fn i(x: i64) -> f64 { x.to_f64() }
+
+pub fn Level.rows(l: Level, part: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    match part {
+        0 => for n in l.notes { out.append_copy([n.beat, n.time, i(n.line), i(n.layer), i(n.color), i(n.dir), i(n.angle)]) }
+        1 => for b in l.bombs { out.append_copy([b.beat, b.time, i(b.line), i(b.layer)]) }
+        2 => for w in l.walls { out.append_copy([w.beat, w.time, w.duration, i(w.line), i(w.layer), i(w.width), i(w.height), w.end]) }
+        3 => for a in l.arcs { out.append_copy([a.beat, i(a.color), i(a.line), i(a.layer), i(a.dir), a.mult, a.tail_beat, i(a.tail_line), i(a.tail_layer), i(a.tail_dir), a.tail_mult, i(a.mid)]) }
+        4 => for c in l.chains { out.append_copy([c.beat, i(c.color), i(c.line), i(c.layer), i(c.dir), c.tail_beat, i(c.tail_line), i(c.tail_layer), i(c.slices), c.squish]) }
+        5 => for o in l.owner { out.push(i(o)) }
+        6 => for s in l.swings { out.append_copy([i(s.hand), if s.forehand { 1.0 } else { 0.0 }, s.beat]) }
+        7 => out = l.beats.clone()
+        _ => for t in l.tempo { out.append_copy([t.0, t.1]) }
+    }
+    out
+}
+
+fn n(x: f64) -> i64 { x.to_i64() }
+
+fn Level.fill(mut l: Level, part: u64, d: Vec<f64>) {
+    let w = PARTS[part].1
+    for k in 0..d.len() / w {
+        let r = d.view_of()[k * w..k * w + w]
+        match part {
+            0 => l.notes.push(bsgen.Note { beat: r[0], time: r[1], line: n(r[2]), layer: n(r[3]), color: n(r[4]), dir: n(r[5]), angle: n(r[6]) })
+            1 => l.bombs.push(bsgen.Bomb { beat: r[0], time: r[1], line: n(r[2]), layer: n(r[3]) })
+            2 => l.walls.push(bsgen.Wall { beat: r[0], time: r[1], duration: r[2], line: n(r[3]), layer: n(r[4]), width: n(r[5]), height: n(r[6]), end: r[7] })
+            3 => l.arcs.push(bsgen.Arc { beat: r[0], color: n(r[1]), line: n(r[2]), layer: n(r[3]), dir: n(r[4]), mult: r[5], tail_beat: r[6], tail_line: n(r[7]), tail_layer: n(r[8]), tail_dir: n(r[9]), tail_mult: r[10], mid: n(r[11]) })
+            4 => l.chains.push(bsgen.Chain { beat: r[0], color: n(r[1]), line: n(r[2]), layer: n(r[3]), dir: n(r[4]), tail_beat: r[5], tail_line: n(r[6]), tail_layer: n(r[7]), slices: n(r[8]), squish: r[9] })
+            5 => l.owner.push(n(r[0]))
+            6 => l.swings.push(bsgen.tokens.Swing { hand: n(r[0]), forehand: r[1] == 1.0, beat: r[2] })
+            7 => l.beats.push(r[0])
+            _ => l.tempo.push((r[0], r[1]))
+        }
+    }
+}
+
+pub fn SongFile.pack(s: SongFile) -> Vec<u8> {
+    let levels: Vec<str> = []
+    let nums: Vec<f64> = []
+    for l in s.levels {
+        let o = bsgen.js.Obj.new()
+        o.text("name", l.name)
+        for p in 0..9u64 {
+            let r = l.rows(p)
+            o.count(PARTS[p].0, r.len())
+            nums.append_copy(r)
+        }
+        levels.push(o.done())
+    }
+    let o = bsgen.js.Obj.new()
+    o.count("song", 1)
+    o.num("fps", s.mel.fps)
+    o.count("bands", s.mel.bands)
+    o.count("mel", s.mel.data.len())
+    o.raw("levels", bsgen.js.array(levels))
+    let out = std.bytes.of_str("${o.done()}\n")
+    out.reserve(s.mel.data.len() * 2 + nums.len() * 8)
+    for x in s.mel.data {
+        let h = bsgen.nn.to_half(x)
+        out.push((h % 256).to_u8())
+        out.push((h / 256).to_u8())
+    }
+    for x in nums { out.push_u64_le(x.to_bits()) }
+    out
+}
+
+fn count(v: std.json.Value, k: str) -> u64 { std.num.max(bsgen.js.int_or(v, k, 0), 0).to_u64() }
+
+/// Reads one, or only one of its difficulties.
+pub fn parse(d: [u8], only: Option<str>) -> SongFile fails { BadSong } {
+    let end = 0u64
+    while end < d.len() && d[end] != 10 { end += 1 }
+    let .Some(v) = bsgen.js.parse_bytes(d[..end]) else { fail BadSong { why: "a downloaded song is damaged" } }
+    let at = end + 1
+    let len = count(v, "mel")
+    let bands = count(v, "bands")
+    if bands == 0 || at + len * 2 > d.len() { fail BadSong { why: "a downloaded song is cut off" } }
+    let data: Vec<f32> = []
+    data.reserve(len)
+    for i in 0..len { data.push(bsgen.nn.half(d[at + 2 * i].to_u16() + d[at + 2 * i + 1].to_u16() * 256)) }
+    at += len * 2
+    let levels: Vec<Level> = []
+    for x in bsgen.js.list(v, "levels") {
+        let l = Level { name: bsgen.js.text_or(x, "name", "") }
+        let want = if only is .Some(o) { o == l.name } else { true }
+        for p in 0..9u64 {
+            let n = count(x, PARTS[p].0)
+            if at + n * 8 > d.len() { fail BadSong { why: "a downloaded song is cut off" } }
+            if want {
+                let nums: Vec<f64> = []
+                nums.reserve(n)
+                for i in 0..n {
+                    let w = 0u64
+                    for k in 0..8u64 { w = w | d[at + 8 * i + k].to_u64() << (8 * k) }
+                    nums.push(f64.from_bits(w))
+                }
+                l.fill(p, nums)
+            }
+            at += n * 8
+        }
+        if want { levels.push(l) }
+    }
+    SongFile { mel: bsgen.song.Mel { bands, fps: bsgen.js.num_or(v, "fps", 0.0), data }, levels }
+}
+
+pub fn load(path: str, only: Option<str>) -> SongFile needs { std.sys.Fs } fails { std.sys.IoError, BadSong } { parse(std.sys.Fs.read(path)?, only)? }
+
+/// How this difficulty's beats run.
+pub fn Level.time_of(l: Level) -> bsgen.TempoMap { bsgen.TempoMap.new(if l.tempo.len() > 0 { l.tempo[0].1 } else { 120.0 }, [bsgen.TempoChange { beat: t.0, bpm: t.1 } for t in l.tempo]) }

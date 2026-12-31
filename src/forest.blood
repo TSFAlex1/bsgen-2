@@ -1,0 +1,66 @@
+/// Decision forests that were trained elsewhere: they add up what many small trees say.
+namespace bsgen.forest
+
+/// All trees in one table; a node that is a leaf has a value, the others say where to go on.
+pub struct Trees {
+    baseline: Vec<f64>
+    roots: Vec<u64>
+    cls: Vec<u64>
+    leaf: Vec<bool>
+    feature: Vec<u64>
+    threshold: Vec<f64>
+    missing_left: Vec<bool>
+    left: Vec<u64>
+    right: Vec<u64>
+    value: Vec<f64>
+    pub classes: Vec<i64>
+}
+
+priv fn places(a: bsgen.npz.Arrays, name: str) -> Vec<u64> fails { bsgen.npz.BadArray } { [if x > 0.0 { x.to_u64() } else { 0u64 } for x in a.nums(name)?] }
+
+/// The forest whose arrays all start with `name/`, or the only one of the file when that is empty.
+pub fn from(a: bsgen.npz.Arrays, name: str) -> Trees fails { bsgen.npz.BadArray } {
+    let p = if name.len() == 0 { "" } else { "$name/" }
+    let t = Trees {
+        baseline: a.nums("${p}baseline")?, roots: places(a, "${p}roots")?, cls: places(a, "${p}cls")?
+        leaf: [x != 0.0 for x in a.nums("${p}leaf")?], feature: places(a, "${p}feature")?, threshold: a.nums("${p}threshold")?
+        missing_left: [x != 0.0 for x in a.nums("${p}missing_left")?], left: places(a, "${p}left")?, right: places(a, "${p}right")?
+        value: a.nums("${p}value")?
+        classes: if a.all.contains_str("${p}classes") { [x.to_i64() for x in a.nums("${p}classes")?] } else { [] }
+    }
+    let n = t.leaf.len()
+    let sound = t.feature.len() == n && t.threshold.len() == n && t.missing_left.len() == n && t.left.len() == n && t.right.len() == n && t.value.len() == n && t.cls.len() == t.roots.len()
+    if !sound || !t.roots.all({ i => i < n }) || !t.left.all({ i => i < n }) || !t.right.all({ i => i < n }) || !t.cls.all({ i => i < t.baseline.len() }) {
+        fail bsgen.npz.BadArray { why: "the trees of $name don't fit together" }
+    }
+    t
+}
+
+/// Which forests a file holds.
+pub fn names(a: bsgen.npz.Arrays) -> Vec<str> {
+    [k[0..k.len() - 9].clone() for k in a.all.keys() if k.ends_with("/baseline")]
+}
+
+/// What the trees add up to for every class.
+pub fn Trees.raw(t: Trees, x: [f64]) -> Vec<f64> {
+    let out = t.baseline.clone()
+    for k in 0..t.roots.len() {
+        let i = t.roots[k]
+        let steps: u64 = 0
+        while !t.leaf[i] && steps < t.leaf.len() {
+            let f = t.feature[i]
+            let v = if f < x.len() { x[f] } else { std.f64.NAN }
+            let left = if v != v { t.missing_left[i] } else { v <= t.threshold[i] }
+            i = if left { t.left[i] } else { t.right[i] }
+            steps += 1
+        }
+        out[t.cls[k]] += t.value[i]
+    }
+    out
+}
+
+/// The class the trees go for.
+pub fn Trees.class(t: Trees, x: [f64]) -> i64 {
+    let i = bsgen.num.argmax(t.raw(x))
+    if i < t.classes.len() { t.classes[i] } else { i.to_i64() }
+}

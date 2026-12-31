@@ -1,0 +1,321 @@
+/// A small web server for this computer: one question, one answer, then the connection ends. Every question gets a thread of its own, so an
+/// answer may take its time.
+namespace bsgen.wire
+
+/// The most a question can bring along: a song, a map or a model.
+pub const BIGGEST: u64 = 1_073_741_824
+const HEAD: u64 = 65_536
+const IDLE_NS: u64 = 15_000_000_000
+const PIECE: u64 = 1_048_576
+
+pub struct Ask {
+    pub method: str
+    /// The path as it was asked for.
+    pub path: str
+    /// Its parts, read back from their %-codes.
+    pub parts: Vec<str>
+    pub query: Vec<(str, str)>
+    pub host: str = ""
+    pub origin: Option<str> = .None
+    pub range: str = ""
+    pub kind: str = ""
+    pub body: Vec<u8> = []
+    /// Whether it comes from this computer.
+    pub here: bool = true
+}
+
+pub fn Ask.new(method: str, target: str) -> Ask {
+    let path = target.clone()
+    let query = ""
+    if bsgen.words.cut(target, "?") is .Some((a, b)) {
+        path = a.clone()
+        query = b.clone()
+    }
+    let parts: Vec<str> = []
+    for p in path.split("/") {
+        if p.len() == 0 { continue }
+        let out = ""
+        std.url.decode_segment(p, mut out) ?? { out = p.clone() }
+        parts.push(out)
+    }
+    let pairs: Vec<(str, str)> = []
+    let at = 0u64
+    loop {
+        let p: Option<std.url.Param> = try { .Some(std.url.next_param(query, mut at)?) } catch { _ => .None }
+        let .Some(p) = p else { break }
+        pairs.push((p.key.clone(), p.value.clone()))
+    }
+    Ask { method: method.clone(), path, parts, query: pairs }
+}
+
+/// The value of `key` in the address.
+pub fn Ask.asked(a: Ask, key: str) -> Option<str> {
+    for q in a.query { if q.0 == key { return .Some(q.1.clone()) } }
+    .None
+}
+
+/// What came along, as JSON; an empty object when it isn't any.
+pub fn Ask.json(a: Ask) -> std.json.Value {
+    let text: Option<str> = try { .Some(std.text.from_utf8(a.body)?) } catch { _ => .None }
+    if text is .Some(t) && bsgen.js.parse(t) is .Some(v) { return v.clone() }
+    bsgen.js.parse("{}") ?? std.json.Value.from_i64(0)
+}
+
+pub enum Body {
+    Bytes(Vec<u8>)
+    /// `len` bytes of a file from `from` on; `once` means that the file was only made for this answer.
+    File { path: str, from: u64, len: u64, once: bool }
+}
+
+pub struct Reply {
+    pub status: u16 = 200
+    pub kind: str = "application/json"
+    pub heads: Vec<(str, str)> = []
+    pub body: Body = .Bytes([])
+}
+
+pub fn Reply.text(status: u16, kind: str, text: str) -> Reply { Reply { status, kind: kind.clone(), body: .Bytes(std.bytes.of_str(text)) } }
+
+pub fn Reply.json(s: str) -> Reply { Reply.text(200, "application/json", s) }
+
+pub fn Reply.ok() -> Reply { Reply.json("{\"ok\":true}") }
+
+/// An answer that says what is wrong.
+pub fn Reply.no(status: u16, why: str) -> Reply {
+    let o = bsgen.js.Obj.new()
+    o.text("detail", why)
+    Reply.text(status, "application/json", o.done())
+}
+
+pub fn Reply.bytes(kind: str, move b: Vec<u8>) -> Reply { Reply { kind: kind.clone(), body: .Bytes(b) } }
+
+pub fn Reply.with(move r: Reply, name: str, value: str) -> Reply {
+    r.heads.push((name.clone(), value.clone()))
+    r
+}
+
+pub fn Reply.has(r: Reply, name: str) -> bool { r.heads.view_of().any({ h => std.text.eq_ignore_ascii_case(h.0, name) }) }
+
+/// The part of something `size` long that "bytes=…" asks for, as from and to (without the last).
+pub fn part(range: str, size: u64) -> Option<(u64, u64)> {
+    if !range.starts_with("bytes=") { return .None }
+    let .Some((a, b)) = bsgen.words.cut(range[6..].clone(), "-") else { return .None }
+    let .Some(from) = bsgen.js.whole(a) else { return .None }
+    if from >= size { return .None }
+    let last = if bsgen.js.whole(b) is .Some(t) && t >= from { std.num.min(t + 1, size) } else { size }
+    .Some((from, last))
+}
+
+/// A file, or the part of it that was asked for. `name` is what it is saved as.
+pub fn Reply.file(path: str, a: Ask, name: Option<str>) -> Reply needs { std.sys.Fs } {
+    let size: Option<u64> = try {
+        let s = std.sys.Fs.stat(path)?
+        if s.kind is .File { .Some(s.len) } else { .None }
+    } catch { _ => .None }
+    let .Some(size) = size else { return Reply.no(404, "Not Found") }
+    let r = Reply { kind: kind_of(path), body: .File { path: path.clone(), from: 0, len: size, once: false } }.with("Accept-Ranges", "bytes")
+    if part(a.range, size) is .Some(p) {
+        r.status = 206
+        r.body = .File { path: path.clone(), from: p.0, len: p.1 - p.0, once: false }
+        r = r.with("Content-Range", "bytes ${p.0}-${p.1 - 1}/$size")
+    }
+    if name is .Some(n) { r = r.with("Content-Disposition", saved_as(n)) }
+    r
+}
+
+/// For a file that is to be saved under a name with any letters.
+pub fn saved_as(name: str) -> str {
+    let s = "attachment; filename*=UTF-8''"
+    std.url.encode_component(mut s, name)
+    s
+}
+
+pub fn kind_of(path: str) -> str {
+    let end = std.text.ascii_lower_str(path)
+    for k in [(".js", "text/javascript"), (".mjs", "text/javascript"), (".wasm", "application/wasm"), (".css", "text/css"), (".html", "text/html; charset=utf-8"), (".json", "application/json"), (".svg", "image/svg+xml"), (".zip", "application/zip"), (".egg", "audio/ogg"), (".ogg", "audio/ogg"), (".woff2", "font/woff2"), (".ico", "image/x-icon")] {
+        if end.ends_with(k.0) { return k.1.clone() }
+    }
+    std.mime.from_path(path) ?? "application/octet-stream"
+}
+
+/// What is under `folder` for the address, never anything outside it.
+pub fn static(folder: str, a: Ask) -> Reply needs { std.sys.Fs } {
+    if !(a.method == "GET" || a.method == "HEAD") { return Reply.no(405, "Method Not Allowed") }
+    let p = folder.clone()
+    for x in a.parts {
+        if x == ".." || x == "." || std.text.contains(x, "/") || std.text.contains(x, "\\") || std.text.contains(x, "\0") { return Reply.no(404, "Not Found") }
+        p = "$p/$x"
+    }
+    if folder_there(p) { p = "$p/index.html" }
+    Reply.file(p, a, .None)
+}
+
+pub fn folder_there(p: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(p)?.kind is .Dir } catch { _ => false }
+}
+
+fn reason(status: u16) -> str {
+    match status {
+        200 => "OK"
+        206 => "Partial Content"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        413 => "Content Too Large"
+        500 => "Internal Server Error"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        _ => "Error"
+    }
+}
+
+fn head_end(rx: [u8]) -> Option<u64> {
+    let i = 0u64
+    while i + 3 < rx.len() {
+        if rx[i] == 13 && rx[i + 1] == 10 && rx[i + 2] == 13 && rx[i + 3] == 10 { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}
+
+fn header(head: str, name: str) -> Option<str> {
+    for line in head.split("\r\n") {
+        if bsgen.words.cut(line, ":") is .Some((a, b)) && std.text.eq_ignore_ascii_case(a, name) { return .Some(b.trim().clone()) }
+    }
+    .None
+}
+
+/// Reads one question; `.None` when the other side said nothing or something else than HTTP.
+fn read(fd: std.os.Fd, here: bool) -> Option<Ask> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    let rx = std.bytes.Bytes.new()
+    let end = 0u64
+    loop {
+        if head_end(rx.view_of()) is .Some(e) {
+            end = e
+            break
+        }
+        if rx.len() > HEAD { return .None }
+        ready.clear()
+        if std.sys.Poll.wait(mut p, mut ready, .Some(IDLE_NS))? == 0 { return .None }
+        if std.sys.Net.recv(fd, mut rx)? == 0 { return .None }
+    }
+    let head: Option<str> = try { .Some(rx.to_str_range(0, end)?) } catch { _ => .None }
+    let .Some(head) = head else { return .None }
+    let first = head.split("\r\n")[0].split(" ")
+    if first.len() < 3 { return .None }
+    let a = Ask.new(first[0], first[1])
+    a.here = here
+    a.host = header(head, "host") ?? ""
+    a.origin = header(head, "origin")
+    a.range = header(head, "range") ?? ""
+    a.kind = header(head, "content-type") ?? ""
+    let .Some(len) = bsgen.js.whole(header(head, "content-length") ?? "0") else { return .None }
+    let want = len
+    if want > 0 && (header(head, "expect") ?? "").len() > 0 { std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n"))? }
+    rx.consume(end)
+    if want <= BIGGEST { rx.reserve(if want > rx.len() { want - rx.len() } else { 0 }) }
+    let got = rx.len()
+    while got < want {
+        ready.clear()
+        if std.sys.Poll.wait(mut p, mut ready, .Some(IDLE_NS * 4))? == 0 { return .None }
+        if want > BIGGEST { rx.clear() }
+        let n = std.sys.Net.recv_upto(fd, mut rx, std.num.min(want - got, PIECE))?
+        if n == 0 { return .None }
+        got += n
+    }
+    if want > BIGGEST {
+        a.method = "TOO BIG"
+        return .Some(a)
+    }
+    rx.truncate(want)
+    a.body = rx.into_vec()
+    .Some(a)
+}
+
+fn write(fd: std.os.Fd, a: Ask, r: Reply) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    let size = match r.body {
+        .Bytes(b) => b.len()
+        .File { len, .. } => len
+    }
+    let head = "HTTP/1.1 ${r.status} ${reason(r.status)}\r\nContent-Type: ${r.kind}\r\nContent-Length: $size\r\nConnection: close\r\n"
+    for h in r.heads { head.push("${h.0}: ${std.text.replace(std.text.replace(h.1, "\r", " "), "\n", " ")}\r\n") }
+    head.push("\r\n")
+    std.sys.Net.send(fd, std.bytes.of_str(head))?
+    if a.method != "HEAD" {
+        match r.body {
+            .Bytes(b) => std.sys.Net.send(fd, b)?
+            .File { path, from, len, .. } => {
+                let f = std.sys.Fs.open(path, .Read)?
+                defer { std.sys.Fs.close_quiet(move f) }
+                let at = 0u64
+                while at < len {
+                    let piece = std.sys.Fs.read_exact_at(f, from + at, std.num.min(len - at, PIECE))?
+                    std.sys.Net.send(fd, piece)?
+                    at += piece.len()
+                }
+            }
+        }
+    }
+    std.sys.Net.shutdown_write(fd)?
+}
+
+/// One connection from beginning to end.
+pub fn talk(move fd: std.os.Fd, here: bool, answer: |Ask| -> Reply) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } {
+    try {
+        if read(fd, here)? is .Some(a) {
+            let r = if a.method == "TOO BIG" { Reply.no(413, "That file is too big.") } else { answer(a) }
+            write(fd, a, r) ?? ()
+            if r.body is .File { path, once, .. } && once { std.sys.Fs.remove(path) ?? () }
+        }
+    } catch { _ => () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn listen(host: [u8; 4], port: u16, shared: bool) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.from_octets(host), port }, std.sys.ListenOptions { reuse_port: shared })?
+}
+
+/// The files and words of a form that was sent with files.
+pub struct Part { pub name: str, pub file: Option<str>, pub data: Vec<u8> }
+
+fn find(hay: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + needle.len() <= hay.len() {
+        if hay[i] == needle[0] && hay[i..i + needle.len()] == needle { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn quoted(line: str, key: str) -> Option<str> {
+    let .Some((_, after)) = bsgen.words.cut(line, "$key=\"") else { return .None }
+    let .Some((word, _)) = bsgen.words.cut(after, "\"") else { return .None }
+    let s = std.text.replace(std.text.replace(std.text.replace(word, "%22", "\""), "%0D", ""), "%0A", "")
+    .Some(s)
+}
+
+pub fn Ask.form(a: Ask) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let .Some((_, mark)) = bsgen.words.cut(a.kind, "boundary=") else { return out }
+    let mark: Vec<u8> = std.bytes.of_str("--${std.text.replace(mark, "\"", "").split(";")[0].trim()}")
+    let body = a.body.view_of()
+    let .Some(at) = find(body, mark, 0) else { return out }
+    loop {
+        let from = at + mark.len() + 2
+        if from >= body.len() || body[from - 2] == 45 { break }
+        let .Some(h) = head_end(body[from..]) else { break }
+        let head: Option<str> = try { .Some(std.text.from_utf8_slice(body[from..from + h])?) } catch { _ => .None }
+        let .Some(head) = head else { break }
+        let .Some(end) = find(body, mark, from + h) else { break }
+        let line = header(head, "content-disposition") ?? ""
+        out.push(Part { name: quoted(std.text.replace(line, "filename=", "file="), " name") ?? "", file: quoted(line, "filename"), data: body[from + h..if end >= from + h + 2 { end - 2 } else { from + h }].to_vec() })
+        at = end
+    }
+    out
+}

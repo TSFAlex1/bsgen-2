@@ -1,0 +1,149 @@
+/// Reads and writes the array files of numpy (.npz), which hold the tables that ship with the app.
+namespace bsgen.npz
+
+pub struct BadArray { pub why: str }
+
+/// One array, row after row. Whole numbers are kept as floats, which hold them exactly up to 2^53.
+pub struct Array {
+    pub shape: Vec<u64>
+    pub data: Vec<f64>
+}
+
+pub struct Arrays { pub all: Map<str, Array>, pub texts: Map<str, Vec<str>> }
+
+pub fn Arrays.new() -> Arrays { Arrays { all: Map.new(), texts: Map.new() } }
+
+pub fn Arrays.get(a: Arrays, name: str) -> Array fails { BadArray } {
+    if a.all.get_view(name) is .Some(x) { return x.to_owned() }
+    fail BadArray { why: "there is no array called $name" }
+}
+
+/// Just the numbers of an array.
+pub fn Arrays.nums(a: Arrays, name: str) -> Vec<f64> fails { BadArray } { a.get(name)?.data }
+
+priv const CAPS: zip.Options = zip.Options { max_archive_bytes: 2_147_483_648, max_entry_bytes: 2_147_483_648, max_inflated_bytes: 4_294_967_296, max_inflate_bytes: 2_147_483_648 }
+
+pub fn load(path: str) -> Arrays needs { std.sys.Fs } fails { std.sys.IoError, BadArray } { parse(std.sys.Fs.read(path)?)? }
+
+pub fn parse(bytes: [u8]) -> Arrays fails { BadArray } {
+    let out = Arrays.new()
+    try {
+        let z = zip.Archive.from_bytes_with(bytes, CAPS)?
+        for i in 0..z.entries().len() {
+            let name = z.entries()[i].path.clone()
+            let key = if name.ends_with(".npy") { name[0..name.len() - 4].clone() } else { name.clone() }
+            read_npy(z.bytes_at(i, CAPS)?, key, mut out)?
+        }
+    } catch {
+        BadArray { why } => fail BadArray { why }
+        _ => fail BadArray { why: "this is not an npz file, or it is damaged" }
+    }
+    out
+}
+
+/// The value of a key in the header of an array, which is written like a Python dict.
+priv fn header_value(h: str, key: str) -> str fails { BadArray } {
+    let at = std.text.find(h, "'$key':") catch { NotFound => fail BadArray { why: "an array without $key" } }
+    let from = at + key.len() + 3
+    while from < h.len() && h.byte(from) == ' ' { from += 1 }
+    let close: u8 = if from < h.len() && h.byte(from) == '(' { ')' } else if from < h.len() && h.byte(from) == '\'' { '\'' } else { ',' }
+    let to = from + 1
+    while to < h.len() && h.byte(to) != close { to += 1 }
+    let start = if close == ',' { from } else { from + 1 }
+    h[start..to].clone()
+}
+
+priv fn word(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n { v |= d[at + k].to_u64() << 8 * k }
+    v
+}
+
+priv fn read_npy(d: [u8], key: str, mut out: Arrays) fails { BadArray } {
+    if d.len() < 12 || d[0] != 147 || d[1] != 78 { fail BadArray { why: "$key is not an array" } }
+    let (from, n) = if d[6] == 1 { (10u64, word(d, 8, 2)) } else { (12u64, word(d, 8, 4)) }
+    if from + n > d.len() { fail BadArray { why: "$key ends too early" } }
+    let h = std.text.from_utf8_lossy(d[from..from + n])
+    let kind = header_value(h, "descr")?
+    if header_value(h, "fortran_order")? == "True" { fail BadArray { why: "$key is written column by column" } }
+    let shape: Vec<u64> = []
+    let count: u64 = 1
+    for part in header_value(h, "shape")?.split(",") {
+        let t = std.text.trim(part)
+        if t.len() == 0 { continue }
+        let m = std.text.parse_u64(t) catch { _ => fail BadArray { why: "$key has a strange shape" } }
+        shape.push(m)
+        count *= m
+    }
+    let at = from + n
+    if kind.starts_with("<U") {
+        let width = std.text.parse_u64(kind[2..].clone()) catch { _ => fail BadArray { why: "$key has strange texts" } }
+        if at + count * width * 4 > d.len() { fail BadArray { why: "$key ends too early" } }
+        let rows: Vec<str> = []
+        for i in 0..count {
+            let s = ""
+            for c in 0..width {
+                let x = word(d, at + (i * width + c) * 4, 4)
+                if x != 0 { s.push_scalar(x.to_u32()) }
+            }
+            rows.push(s)
+        }
+        out.texts.insert(key.clone(), rows)
+        return
+    }
+    let size: u64 = match kind { "<f8" => 8, "<i8" => 8, "<u8" => 8, "<f4" => 4, "<i4" => 4, "<u4" => 4, "<f2" => 2, "<i2" => 2, "<u2" => 2, "|i1" => 1, "|u1" => 1, "|b1" => 1, _ => 0 }
+    if size == 0 { fail BadArray { why: "$key holds $kind, which this app doesn't read" } }
+    if at + count * size > d.len() { fail BadArray { why: "$key ends too early" } }
+    let data: Vec<f64> = Vec.with_capacity<f64>(count)
+    for i in 0..count {
+        let w = word(d, at + i * size, size)
+        data.push(match kind {
+            "<f8" => f64.from_bits(w)
+            "<f4" => f32.from_bits(w.to_u32()).to_f64()
+            "<f2" => bsgen.nn.half(w.to_u16()).to_f64()
+            "<i8" => if w >= 1u64 << 63 { -((~w).to_f64() + 1.0) } else { w.to_f64() }
+            "<i4" => if w >= 1u64 << 31 { w.to_f64() - 4294967296.0 } else { w.to_f64() }
+            "<i2" => if w >= 1u64 << 15 { w.to_f64() - 65536.0 } else { w.to_f64() }
+            "|i1" => if w >= 128 { w.to_f64() - 256.0 } else { w.to_f64() }
+            _ => w.to_f64()
+        })
+    }
+    out.all.insert(key.clone(), Array { shape, data })
+}
+
+/// The bytes of an npz file with these arrays as doubles, or as whole numbers of 4 bytes for the names in `whole`.
+pub fn write(a: Arrays, whole: [str]) -> Vec<u8> fails { BadArray } {
+    let z = zip.Archive.new()
+    for name in a.all.keys() {
+        let x = a.get(name)?
+        let int = whole.any({ w => w == name })
+        let dims = std.text.join(["$n" for n in x.shape], ", ")
+        let kind = if int { "<i4" } else { "<f8" }
+        let h = "{'descr': '$kind', 'fortran_order': False, 'shape': ($dims${if x.shape.len() == 1 { "," } else { "" }}), }"
+        while (h.len() + 11) % 64 != 0 { h.push(" ") }
+        h.push("\n")
+        let d: Vec<u8> = [147, 78, 85, 77, 80, 89, 1, 0, (h.len() % 256).to_u8(), (h.len() / 256).to_u8()]
+        d.append_copy(std.bytes.of_str(h))
+        for v in x.data { if int { d.push_u32_le(v.to_i64().to_u32()) } else { d.push_u64_le(v.to_bits()) } }
+        z.put("$name.npy", d, .Deflated) catch { _ => fail BadArray { why: "$name could not be stored" } }
+    }
+    z.to_bytes()
+}
+
+test "the counts of hand moves are read" {
+    let a = provide { std.sys.SystemFs } { load("assets/moves.npz")? }
+    let one = a.get("one")?
+    assert one.shape == [5, 12, 9, 12, 9]
+    assert one.data.len() == 5 * 12 * 9 * 12 * 9
+    assert one.data.all({ x => x >= 0.0 && x == x.trunc() })
+}
+
+test "written and read back" {
+    let a = Arrays.new()
+    a.all.insert("x", Array { shape: [2, 2], data: [0.5, -1.25, 3.0, 1e300] })
+    a.all.insert("n", Array { shape: [3], data: [1.0, -2.0, 70000.0] })
+    let b = parse(write(a, ["n"])?)?
+    assert b.get("x")?.shape == [2, 2]
+    assert b.nums("x")? == a.nums("x")?
+    assert b.nums("n")? == a.nums("n")?
+}

@@ -1,0 +1,236 @@
+/// The light model that hears the whole song and then writes the show beat by beat: when something happens, what, and how it all moves.
+namespace bsgen.lightseq
+
+pub const PER_BEAT: u64 = 12
+pub const N_IN: u64 = 83
+const TPB: u64 = bsgen.show.TPB
+pub const WHEN: u64 = 0
+pub const WHAT: u64 = 1
+pub const MOTION: u64 = 2
+
+
+/// What the model's words mean.
+pub struct Vocab {
+    pub when: Vec<Vec<u64>>
+    pub what: Vec<[(u8, u8); 5]>
+    pub motion: Vec<[i64; 4]>
+}
+
+/// The first and the last-but-one word of a kind.
+pub fn Vocab.range(v: Vocab, kind: u64) -> (u64, u64) {
+    let a = v.when.len()
+    let b = a + v.what.len()
+    if kind == WHEN { (0, a) } else if kind == WHAT { (a, b) } else { (b, b + v.motion.len()) }
+}
+
+pub fn Vocab.start(v: Vocab) -> u64 { v.when.len() + v.what.len() + v.motion.len() }
+
+pub struct LightSeq {
+    pub p: bsgen.nn.Params
+    pub words: Vocab
+    pub d: u64
+    pub heads: u64
+    pub tags: bool
+    pub whole: bool
+    stem1: bsgen.nn.Lin
+    stem2: bsgen.nn.Lin
+    beat_in: bsgen.nn.Lin
+    sec: bsgen.nn.Lin
+    kind1: bsgen.nn.Lin
+    kind2: bsgen.nn.Lin
+    no_busy: u64
+    no_fade: u64
+    no_audio: u64
+    phase: u64
+    made: Option<u64>
+    liked: Option<u64>
+    enc: Vec<bsgen.nn.Block>
+    enc_norm: bsgen.nn.Lin
+    tok: u64
+    slot: u64
+    note_at: u64
+    pub dec: Vec<bsgen.nn.Block>
+    norm: bsgen.nn.Lin
+    out: bsgen.nn.Lin
+}
+
+priv fn read_words(v: std.json.Value) -> Vocab fails { bsgen.nn.BadModel } {
+    let bad = bsgen.nn.BadModel { why: "the words of the light model are damaged" }
+    let when: Vec<Vec<u64>> = []
+    for w in bsgen.js.list(v, "when") {
+        let ticks: Vec<u64> = [x.to_u64() for x in bsgen.js.nums(w) if x >= 0.0 && x < TPB.to_f64()]
+        when.push(ticks)
+    }
+    let what: Vec<[(u8, u8); 5]> = []
+    for w in bsgen.js.list(v, "what") {
+        let look: [(u8, u8); 5] = [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+        let parts = bsgen.js.items(w)
+        if parts.len() != 5 { fail bad }
+        for p in 0..5u64 {
+            let x = bsgen.js.nums(parts[p])
+            if x.len() != 2 || !x.all({ y => y >= 0.0 && y <= 5.0 }) { fail bad }
+            look[p] = (x[0].to_u8(), x[1].to_u8())
+        }
+        what.push(look)
+    }
+    let motion: Vec<[i64; 4]> = []
+    for w in bsgen.js.list(v, "motion") {
+        let x = bsgen.js.nums(w)
+        if x.len() != 4 || !x.all({ y => y >= -1.0 && y <= 100.0 }) { fail bad }
+        motion.push([x[0].to_i64(), x[1].to_i64(), x[2].to_i64(), x[3].to_i64()])
+    }
+    if when.len() == 0 || what.len() == 0 || motion.len() == 0 { fail bad }
+    Vocab { when, what, motion }
+}
+
+pub fn LightSeq.build(move p: bsgen.nn.Params, about: std.json.Value) -> LightSeq fails { bsgen.nn.BadModel } {
+    let bad = bsgen.nn.BadModel { why: "this light model has a shape this app doesn't know" }
+    let .Some(c) = about.get_view("config") else { fail bad }
+    // the words are JSON inside the JSON
+    let .Some(inner) = bsgen.js.parse(bsgen.js.text_or(about, "vocab", "")) else { fail bad }
+    let words = read_words(inner)?
+    let n = words.start() + 1
+    let d = bsgen.js.int_or(c, "d", 256).to_u64()
+    let heads = bsgen.js.int_or(c, "heads", 4).to_u64()
+    let stem = bsgen.js.int_or(c, "stem", 64).to_u64()
+    let enc_layers = bsgen.js.int_or(c, "enc_layers", 4).to_u64()
+    let dec_layers = bsgen.js.int_or(c, "dec_layers", 4).to_u64()
+    let tags = bsgen.js.flag(c, "tags")
+    if bsgen.js.int_or(c, "n_vocab", 0).to_u64() != n || d == 0 || heads == 0 || d % heads != 0 || enc_layers > 200 || dec_layers > 200 { fail bad }
+    let stem1 = bsgen.nn.Lin { w: p.find("stem.0.weight", [stem, N_IN, 3])?, b: p.find("stem.0.bias", [stem])? }
+    let stem2 = bsgen.nn.Lin { w: p.find("stem.2.weight", [stem, stem, 3])?, b: p.find("stem.2.bias", [stem])? }
+    let beat_in = p.lin("beat_in", d, PER_BEAT * stem + TPB * 2)?
+    let sec = p.lin("sec", d, 1)?
+    let kind1 = p.lin("kind_in.0", d, 2)?
+    let kind2 = p.lin("kind_in.2", d, d)?
+    let no_busy = p.find("no_busy", [d])?
+    let no_fade = p.find("no_fade", [d])?
+    let no_audio = p.find("no_audio", [d])?
+    let phase = p.find("phase.weight", [4, d])?
+    let made: Option<u64> = if tags { .Some(p.find("made.weight", [4, d])?) } else { .None }
+    let liked: Option<u64> = if tags { .Some(p.find("liked.weight", [3, d])?) } else { .None }
+    let enc = [p.rope_block("enc.$i", d, false)? for i in 0..enc_layers]
+    let enc_norm = p.norm("enc_norm", d)?
+    let tok = p.find("tok.weight", [n, d])?
+    let slot = p.find("slot.weight", [3 * TPB, d])?
+    let note_at = p.find("note_at.weight", [4, d])?
+    let dec = [p.rope_block("dec.$i", d, true)? for i in 0..dec_layers]
+    let norm = p.norm("norm", d)?
+    let out = p.lin("out", n - 1, d)?
+    LightSeq { p, words, d, heads, tags, whole: bsgen.js.flag(c, "whole"), stem1, stem2, beat_in, sec, kind1, kind2, no_busy, no_fade, no_audio, phase, made, liked, enc, enc_norm, tok, slot, note_at, dec, norm, out }
+}
+
+pub fn load(path: str) -> LightSeq needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+    let (p, about) = bsgen.nn.open_model(path)?
+    p.prepare()
+    LightSeq.build(p, about)?
+}
+
+/// What the show should be like.
+@derive(Copy)
+pub struct Kind {
+    pub busy: Option<f64> = .None
+    pub fade: Option<f64> = .None
+    /// Who made it: 0 unknown, 1 a tool, 2 copied from the notes, 3 by hand.
+    pub made: u64 = 3
+    /// 1 if people didn't like it, 2 if they did.
+    pub liked: u64 = 2
+}
+
+/// What the model makes of the song: a row for every beat. `notes` has a row of 24 steps for every beat, with 1 for red and 2 for blue.
+pub fn LightSeq.hear(m: LightSeq, frames: [f32], notes: [u8], sec: [f32], k: Kind, deaf: bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    let g = bsgen.nn.Graph.new(false)
+    let t = sec.len()
+    let x = g.input(t * PER_BEAT, N_IN, frames.to_vec())
+    x = g.conv(m.p, x, m.stem1.w, m.stem1.b, 1, 1, 1)
+    x = g.gelu(x)
+    x = g.conv(m.p, x, m.stem2.w, m.stem2.b, 1, 1, 1)
+    x = g.gelu(x)
+    let y = g.value(x).to_vec()
+    let wide = y.len() / t
+    let both: Vec<f32> = Vec.with_capacity<f32>(t * (wide + 2 * TPB))
+    for b in 0..t {
+        for v in y.view_of()[b * wide..(b + 1) * wide] { both.push(if deaf { 0.0 } else { v }) }
+        for i in 0..TPB {
+            both.push((notes[b * TPB + i] & 1).to_f32())
+            both.push((notes[b * TPB + i] >> 1 & 1).to_f32())
+        }
+    }
+    let beats = g.input(t, wide + 2 * TPB, both)
+    let h = g.lin(m.p, beats, m.beat_in)
+    let s = g.input(t, 1, sec.to_vec())
+    let ls = g.lin(m.p, s, m.sec)
+    h = g.add(h, ls)
+    let kind = g.input(1, 2, [(k.busy ?? 0.0).to_f32(), (k.fade ?? 0.0).to_f32()])
+    kind = g.lin(m.p, kind, m.kind1)
+    kind = g.gelu(kind)
+    kind = g.lin(m.p, kind, m.kind2)
+    let more = g.value(kind).to_vec()
+    if k.busy is .None { bsgen.nn.add(mut more, m.p.all[m.no_busy].data) }
+    if k.fade is .None { bsgen.nn.add(mut more, m.p.all[m.no_fade].data) }
+    if deaf { bsgen.nn.add(mut more, m.p.all[m.no_audio].data) }
+    if m.made is .Some(a) { bsgen.nn.add(mut more, m.p.all[a].data.view_of()[k.made * m.d..(k.made + 1) * m.d]) }
+    if m.liked is .Some(a) { bsgen.nn.add(mut more, m.p.all[a].data.view_of()[k.liked * m.d..(k.liked + 1) * m.d]) }
+    let all = g.input(1, m.d, more)
+    h = g.spread(h, all)
+    h = g.embed_add(m.p, h, m.phase, [(i % 4).to_u32() for i in 0..t])
+    let look = bsgen.nn.Look { batch: 1, heads: m.heads, rope: true }
+    for b in m.enc { h = g.block(m.p, b, h, .None, look) }
+    h = g.norm(m.p, h, m.enc_norm.w, m.enc_norm.b)
+    g.value(h).to_vec()
+}
+
+/// Where a row is in its show: the word before, and the kind, beat, step and note of the next one.
+@derive(Copy)
+pub struct Place {
+    pub prev: u64
+    pub kind: u64 = 0
+    pub beat: u64 = 0
+    pub tick: u64 = 0
+    pub note: u64 = 0
+}
+
+/// Writes several shows at once, a word at a time.
+pub struct Writer {
+    s: bsgen.nn.Stepper
+    /// What each row hears, by its place in `heard`.
+    of: Vec<u64>
+    heard: Vec<Vec<f32>>
+}
+
+/// `each` rows for every song in `heard`.
+pub fn LightSeq.write(m: LightSeq, move heard: Vec<Vec<f32>>, each: u64, keep: u64) -> Writer needs { std.tasks.Tasks } {
+    let s = bsgen.nn.Stepper.new(m.dec.len(), each * heard.len(), m.d, m.heads, keep, true)
+    s.ring = true
+    let of: Vec<u64> = []
+    for i in 0..heard.len() {
+        s.look_at(m.p, m.dec, heard[i], i * each, (i + 1) * each)
+        for _ in 0..each { of.push(i) }
+    }
+    Writer { s, of, heard }
+}
+
+/// The scores of every word at these places, a row for each.
+pub fn LightSeq.next(m: LightSeq, mut w: Writer, at: [Place]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let d = m.d
+    let x: Vec<f32> = Vec.with_capacity<f32>(at.len() * d)
+    let tok = m.p.all[m.tok].data.view_of()
+    let slot = m.p.all[m.slot].data.view_of()
+    let note = m.p.all[m.note_at].data.view_of()
+    w.s.at = [a.beat.to_f64() + a.tick.to_f64() / TPB.to_f64() for a in at]
+    for r in 0..at.len() {
+        let a = at[r]
+        let heard = w.heard[w.of[r]].view_of()
+        let b = std.num.min(a.beat, heard.len() / d - 1)
+        let s = a.kind * TPB + a.tick
+        for i in 0..d { x.push(tok[a.prev * d + i] + slot[s * d + i] + note[a.note * d + i] + heard[b * d + i]) }
+    }
+    w.s.step(m.p, m.dec, mut x)
+    let normed = Vec.filled<f32>(x.len(), 0.0)
+    bsgen.nn.layer_norm(x, m.p.all[m.norm.w].data, m.p.all[m.norm.b].data, mut normed)
+    let n = m.words.start()
+    let out = Vec.filled<f32>(at.len() * n, 0.0)
+    bsgen.nn.times_matrix(at.len(), normed, m.p, m.out.w, mut out)
+    bsgen.nn.add_row(mut out, m.p.all[m.out.b].data)
+    out
+}

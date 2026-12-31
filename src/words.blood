@@ -1,0 +1,165 @@
+/// Comparing and tidying up names.
+namespace bsgen.words
+
+fn matcher(pattern: str) -> Option<regex.Matcher> { try { .Some(regex.Matcher.compile(pattern, regex.CompileOptions {})?) } catch { _ => .None } }
+
+pub fn has(pattern: str, s: str) -> bool {
+    let .Some(m) = matcher(pattern) else { return false }
+    m.captures(s) is .Some(_)
+}
+
+/// The groups of the first place a pattern fits; the first of them is all of it.
+pub fn groups(pattern: str, s: str) -> Option<Vec<Option<str>>> {
+    let .Some(m) = matcher(pattern) else { return .None }
+    let .Some(c) = m.captures(s) else { return .None }
+    .Some([c.text(s, i) for i in 0..c.len()])
+}
+
+/// Puts `with` wherever a pattern fits.
+pub fn swap(pattern: str, s: str, with: str) -> str {
+    let .Some(m) = matcher(pattern) else { return s.clone() }
+    let out = ""
+    let from: u64 = 0
+    for c in m.captures_all(s) {
+        let .Some((lo, hi)) = c.group(0) else { continue }
+        out.push(s[from..lo])
+        out.push(with)
+        from = hi
+    }
+    out.push(s[from..])
+    out
+}
+
+/// So many letters from the start.
+pub fn first(s: str, n: u64) -> str {
+    let out = ""
+    let k: u64 = 0
+    for c in std.text.chars(s) {
+        if k == n { break }
+        std.text.push_char(mut out, c)
+        k += 1
+    }
+    out
+}
+
+/// One space between words and none around them.
+pub fn tidy(s: str) -> str { std.text.join(std.text.split_whitespace(s), " ") }
+
+/// Without spaces and dashes at the ends.
+pub fn bare_ends(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    let lo: u64 = 0
+    let hi = b.len()
+    while lo < hi && (b[lo] == ' ' || b[lo] == '-') { lo += 1 }
+    while hi > lo && (b[hi - 1] == ' ' || b[hi - 1] == '-') { hi -= 1 }
+    s[lo..hi].clone()
+}
+
+/// What some letters are made of, where Unicode's own table only says so for looks.
+fn simple(c: u32) -> str {
+    match c {
+        0xdf => "ss"
+        0x3c2 => "\u{3c3}"
+        0xfb01 => "fi"
+        0xfb02 => "fl"
+        0xa0 | 0x3000 => " "
+        0xb2 => "2"
+        0xb3 => "3"
+        0xb9 => "1"
+        _ => ""
+    }
+}
+
+fn whole(c: u32) -> std.text.Char { if c < 1114112 && (c < 55296 || c > 57343) { std.text.Char(c) } else { std.text.Char(32) } }
+
+/// Small letters without marks, and only words.
+pub fn plain(s: str) -> str {
+    let out = ""
+    for given in std.text.chars(s.lower()) {
+        let c: u32 = given + 0
+        if c >= 0xff01 && c <= 0xff5e { c -= 0xfee0 } // wide letters
+        let easy = simple(c)
+        if easy.len() > 0 {
+            out.push(easy)
+            continue
+        }
+        let marked = false
+        loop {
+            let .Some(d) = std.text.decompose(whole(c)) else { break }
+            match d {
+                .Single(a) => c = a + 0
+                .Pair(a, _) => {
+                    c = a + 0
+                    marked = true
+                }
+            }
+        }
+        if c >= 0x300 && c <= 0x36f { out.push(" ") } else { std.text.push_scalar(mut out, c) }
+        // the mark would stand between letters and end the word
+        if marked { out.push(" ") }
+    }
+    let .Some(m) = matcher("\\w+") else { return out }
+    let words: Vec<str> = []
+    for c in m.captures_all(out) { if c.text(out, 0) is .Some(w) { words.push(w) } }
+    std.text.join(words, " ")
+}
+
+/// The longest stretch that both have, the first one of those: where it starts in each, and how long it is.
+fn shared(a: [u32], b: [u32]) -> (u64, u64, u64) {
+    let best: (u64, u64, u64) = (0, 0, 0)
+    let before = Vec.filled(b.len() + 1, 0u64)
+    for i in 0..a.len() {
+        let now = Vec.filled(b.len() + 1, 0u64)
+        for j in 0..b.len() {
+            if a[i] != b[j] { continue }
+            now[j + 1] = before[j] + 1
+            if now[j + 1] > best.2 { best = (i + 1 - now[j + 1], j + 1 - now[j + 1], now[j + 1]) }
+        }
+        before = now
+    }
+    best
+}
+
+fn same(a: [u32], b: [u32]) -> u64 {
+    let (i, j, n) = shared(a, b)
+    if n == 0 { return 0 }
+    n + same(a[..i], b[..j]) + same(a[i + n..], b[j + n..])
+}
+
+/// How alike two names are, from 0 to 1.
+pub fn alike(a: str, b: str) -> f64 {
+    let x: Vec<u32> = [c + 0 for c in std.text.chars(plain(a))]
+    let y: Vec<u32> = [c + 0 for c in std.text.chars(plain(b))]
+    if x.len() + y.len() == 0 { return 1.0 }
+    2.0 * same(x, y).to_f64() / (x.len() + y.len()).to_f64()
+}
+
+test "names are compared without marks and capitals" {
+    assert plain("  Beyoncé - HALO ") == "beyonce halo"
+    assert alike("abcd", "bcde") == 0.75
+    assert swap("(?i)\\(official (?:audio|video)\\)", "Song (Official Video) x", "") == "Song  x"
+    assert tidy(" a   b ") == "a b"
+    assert bare_ends(" - a - ") == "a"
+}
+
+/// What stands before the first `sep`; everything when there is none.
+pub fn before(s: str, sep: str) -> str { if cut(s, sep) is .Some((a, _)) { a.clone() } else { s.clone() } }
+
+/// What is before and after the first `sep`.
+pub fn cut(s: str, sep: str) -> Option<(str, str)> {
+    try {
+        let x = s.split_once(sep)?
+        .Some((x.before.clone(), x.after.clone()))
+    } catch { _ => .None }
+}
+
+/// Without the number in front that `pattern` describes ("03 - "), but only the number's own spaces go when another number comes next.
+pub fn unnumbered(pattern: str, s: str) -> str {
+    let .Some(g) = groups("$pattern(\\s*)([0-9])?", s) else { return s.clone() }
+    let whole = long(g[0])
+    if g[g.len() - 1] is .None { return s[whole..].clone() }
+    if long(g[g.len() - 2]) == 0 { return s.clone() }
+    s[whole - 1..].trim().clone()
+}
+
+fn long(s: Option<str>) -> u64 { if s is .Some(x) { x.len() } else { 0 } }

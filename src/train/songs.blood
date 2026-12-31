@@ -1,0 +1,119 @@
+/// Whole songs with the hits a person chose, as the rhythm model learns from them.
+namespace bsgen.train
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const PER_BEAT: u64 = bsgen.rhythm_model.PER_BEAT
+
+/// The ticks something is hit at.
+pub fn hit_ticks(notes: [bsgen.Note], offset: f64) -> Vec<i64> { bsgen.num.unique([bsgen.tokens.tick_at(n.beat, offset) for n in notes]) }
+
+/// To the nearest third or quarter of an eighth.
+fn snap(t: i64) -> i64 {
+    let a = bsgen.num.round_i(t.to_f64() / 3.0) * 3
+    let b = bsgen.num.round_i(t.to_f64() / 4.0) * 4
+    if (a - t).abs() <= (b - t).abs() { a } else { b }
+}
+
+/// The hit positions inside each beat, which is what the rhythm model predicts.
+pub fn beat_patterns(ticks: [i64], n_beats: i64) -> Vec<Vec<i64>> {
+    let out: Vec<Vec<i64>> = [[] for _ in 0..n_beats]
+    for t in bsgen.num.unique([snap(x) for x in ticks]) { if t >= 0 && t < n_beats * TICKS { out[(t / TICKS).to_u64()].push(t % TICKS) } }
+    out
+}
+
+/// The words of a rhythm model: each stands for a set of hits inside a beat.
+pub struct Words { all: Vec<Vec<i64>>, at: Map<str, u32> }
+
+fn key(p: [i64]) -> str { std.text.join(["$x" for x in p], " ") }
+
+pub fn Words.new(patterns: Vec<Vec<i64>>) -> Words {
+    let at: Map<str, u32> = Map.new()
+    for i in 0..patterns.len() { let _ = at.insert(key(patterns[i]), i.to_u32()) }
+    Words { all: patterns.clone(), at }
+}
+
+/// The sign for the start of a song.
+pub fn Words.start(w: Words) -> u32 { w.all.len().to_u32() }
+
+/// How many of `a` have nothing of `b` within three ticks.
+fn alone(a: [i64], b: [i64]) -> u64 { bsgen.num.count(a, { x => !b.any({ y => (x - y).abs() <= 3 }) }) }
+
+pub fn Words.id(w: Words, p: [i64]) -> u32 {
+    if w.at.get_cloned_str(key(p)) is .Some(i) { return i }
+    let best = 0u64
+    let least = 1_000_000u64
+    for i in 0..w.all.len() {
+        let r: [i64] = w.all[i]
+        let cost = if p.len() == 0 || r.len() == 0 { p.len() + r.len() } else { alone(p, r) + alone(r, p) }
+        if cost < least {
+            best = i
+            least = cost
+        }
+    }
+    best.to_u32()
+}
+
+/// A song, or a stretch of one, with what a person did in every beat.
+pub struct Beats {
+    pub wish: bsgen.rhythm_model.Wish
+    pub prev: Vec<u32>
+    pub target: Vec<u32>
+    pub weight: Vec<f32>
+}
+
+/// Reads one. While training a stretch of `crop` beats is cut from anywhere, the song gets a little louder or quieter, and things the model is
+/// told are left out now and then.
+pub fn beats_of(move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, w: Words, train: bool, crop: i64, detail: bool, mut rng: std.rand.Rng) -> Beats {
+    let l: view bsgen.songfile.Level = file.levels[0]
+    let ids: Vec<u32> = [w.id(p) for p in beat_patterns(hit_ticks(l.notes, d.offset), d.n_beats)]
+    let ticks = hit_ticks(l.notes, d.offset)
+    let first = bsgen.num.floor_div(ticks[0], TICKS)
+    let last = std.num.min(bsgen.num.floor_div(ticks[ticks.len() - 1], TICKS) + 1, d.n_beats)
+    let lo = 0i64
+    let hi = d.n_beats
+    if d.n_beats > crop {
+        if train { lo = rng.range_i64(0, d.n_beats - crop + 1) }
+        hi = lo + crop
+    }
+    let mel = file.mel
+    if train {
+        let gain = rng.range_f32(-4.0, 4.0)
+        for x in mut mel.data { x = std.num.max(x + gain, -80.0) }
+    }
+    // beats lo to hi only, by moving the start of the grid
+    let s = bsgen.song.Song { mel, beats: l.beats.clone(), offset: d.offset + lo.to_f64() }
+    let n = (hi - lo).to_u64()
+    let sound = bsgen.rhythm.song_frames(s, n)
+    if detail {
+        let more = bsgen.rhythm.song_detail(s, n)
+        let both = Vec.with_capacity<f32>(sound.len() + more.len())
+        let (a, b) = (bsgen.rhythm_model.N_IN, bsgen.rhythm.DETAIL_DIM)
+        for i in 0..n * PER_BEAT {
+            bsgen.nn.append(mut both, sound.view_of()[i * a..(i + 1) * a])
+            bsgen.nn.append(mut both, more.view_of()[i * b..(i + 1) * b])
+        }
+        sound = both
+    }
+    let nan = std.f32.NAN
+    let stars = d.stars.to_f32()
+    let level = std.num.max(d.hps, 0.1).ln().to_f32()
+    let ratings: Vec<f32> = [d.tech.to_f32(), d.pass.to_f32()]
+    if train {
+        let all = rng.unit() < 0.1
+        stars = if all || rng.unit() < 0.15 { nan } else { stars + 0.15 * rng.normal_f32() }
+        if all || rng.unit() < 0.3 { level = nan }
+        if all || rng.unit() < 0.3 { ratings = [nan, nan] }
+    }
+    let prev: Vec<u32> = [if lo == 0 { w.start() } else { ids[lo.to_u64() - 1] }]
+    for i in lo..hi - 1 { prev.push(ids[i.to_u64()]) }
+    Beats {
+        wish: bsgen.rhythm_model.Wish { frames: sound, sec: bsgen.rhythm.beat_seconds(s, n), stars: [stars], style: [bsgen.tokens.STYLES.len().to_u32()], level: [level], ratings, deaf: [] }
+        prev, target: ids.view_of()[lo.to_u64()..hi.to_u64()].to_vec(), weight: [if b >= first - 8 && b < last + 8 { 1.0 } else { 0.0 } for b in lo..hi]
+    }
+}
+
+/// The song of a difficulty, from the maps that were downloaded.
+pub fn song_of(data: str, d: bsgen.maps.Diff) -> Option<bsgen.songfile.SongFile> needs { std.sys.Fs } {
+    let s = bsgen.songfile.load(bsgen.maps.song_file(data, d.id), .Some(d.name.clone())) catch { _ => return .None }
+    if s.levels.len() == 1 && s.levels[0].notes.len() > 0 { .Some(s) } else { .None }
+}

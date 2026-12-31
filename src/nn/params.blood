@@ -1,0 +1,71 @@
+/// The learned numbers of a model, by name, as a safetensors file stores them.
+namespace bsgen.nn
+
+/// One array of numbers with its shape.
+pub struct Tensor {
+    pub shape: Vec<u64>
+    pub data: Vec<f32>
+}
+
+pub fn Tensor.zeros(shape: Vec<u64>) -> Tensor {
+    let n: u64 = 1
+    for s in shape { n *= s }
+    Tensor { shape: shape.clone(), data: Vec.filled(n, 0.0) }
+}
+
+/// Values in one row: everything after the first dimension.
+pub fn Tensor.cols(t: Tensor) -> u64 {
+    let n: u64 = 1
+    for i in 1..t.shape.len() { n *= t.shape[i] }
+    n
+}
+
+pub struct Params {
+    pub names: Vec<str>
+    pub at: Map<str, u64>
+    pub all: Vec<Tensor>
+    /// Weights laid out for products, filled in by `prepare` for models that are only read.
+    pub packed: Vec<Option<Packed>>
+}
+
+pub struct BadModel { pub why: str }
+
+pub fn Params.new() -> Params { Params { names: [], at: Map.new(), all: [], packed: [] } }
+
+pub fn Params.add(mut p: Params, name: str, move t: Tensor) {
+    if p.at.get_view_str(name) is .Some(i) {
+        p.all[i] = t
+        return
+    }
+    p.at.insert(name.clone(), p.all.len())
+    p.names.push(name.clone())
+    p.all.push(t)
+    p.packed.push(.None)
+}
+
+pub fn Params.has(p: Params, name: str) -> bool { p.at.contains_str(name) }
+
+/// Where a tensor is, checked against the shape the model needs.
+pub fn Params.find(p: Params, name: str, shape: Vec<u64>) -> u64 fails { BadModel } {
+    let .Some(i) = p.at.get_view_str(name) else { fail BadModel { why: "the model has no $name" } }
+    let same = p.all[i].shape.len() == shape.len()
+    if same { for k in 0..shape.len() { if p.all[i].shape[k] != shape[k] { same = false } } }
+    if !same { fail BadModel { why: "$name has the wrong size" } }
+    i
+}
+
+pub fn Params.count(p: Params) -> u64 {
+    let n: u64 = 0
+    for t in p.all { n += t.data.len() }
+    n
+}
+
+/// Lays out every matrix once, for a model that will not change any more.
+pub fn Params.prepare(mut p: Params) {
+    for i in 0..p.all.len() {
+        let t: Tensor = p.all[i].clone()
+        if t.shape.len() == 2 && p.names[i].ends_with("weight") {
+            p.packed[i] = .Some(Packed.from_cols(t.data, t.shape[1], t.shape[0]))
+        }
+    }
+}

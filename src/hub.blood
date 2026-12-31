@@ -1,0 +1,167 @@
+/// Finds the weights: ones you trained yourself first, then the ones shipped with this project, then bsgen 1.5's.
+namespace bsgen.hub
+
+const REPO: str = "cata121/bsgen-1.0"
+const REVISION: str = "v1.5"
+
+/// The kinds of model that can be trained here. These are only used by themselves once they wrote better than the original.
+pub const CHECKED: [str; 3] = ["rhythm", "map", "player"]
+
+/// Everything a folder of bsgen 1.5's weights holds.
+pub const FILES: [str; 15] = [
+    "map.safetensors", "map.json", "rhythm.safetensors", "rhythm.json", "player.safetensors", "player.json", "labeler.safetensors", "lights.safetensors", "lights.json", "lightseq.safetensors"
+    "lightseq.json", "rating.npz", "song_stars.npz", "pattern_plan.npz", "timing.safetensors"
+]
+
+/// Where the program's own files are.
+pub fn root() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("BSGEN2_ROOT") ?? "." }
+
+/// Where everything this app makes and learns is kept.
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("BSGEN2_HOME") ?? "${root()}/workspace" }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { _ => return false }
+    s.kind is .File
+}
+
+/// The folder Hugging Face's own program would have put the weights in, when it has been used before.
+priv fn older(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let at = std.sys.Env.var_non_empty("HF_HOME")
+    for name in ["HOME", "USERPROFILE"] { if at is .None && std.sys.Env.var_non_empty(name) is .Some(h) { at = .Some("$h/.cache/huggingface") } }
+    let .Some(base) = at else { return .None }
+    let model = "$base/hub/models--cata121--bsgen-1.0"
+    // the commit that the version points to
+    let commit = std.sys.Fs.read_text("$model/refs/$REVISION") catch { _ => return .None }
+    let path = "$model/snapshots/${commit.trim()}/$name"
+    if is_file(path) { .Some(path) } else { .None }
+}
+
+/// A file of bsgen 1.5: from `BSGEN_MODELS` when that is set, from an earlier download, or from Hugging Face.
+pub fn fetch(name: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    if std.sys.Env.var_non_empty("BSGEN_MODELS") is .Some(folder) { return "$folder/$name" }
+    let to = "${home()}/models/bsgen-1.5/$name"
+    if is_file(to) { return to }
+    if older(name) is .Some(p) { return p }
+    std.sys.Fs.make_dir_all("${home()}/models/bsgen-1.5")?
+    bsgen.Watch.say("downloading $name of bsgen 1.5, once")
+    bsgen.save("https://huggingface.co/$REPO/resolve/$REVISION/$name", to, name)?
+    to
+}
+
+/// Which bytes a file has now: its size, and when it was written.
+pub fn stamp(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    "[${s.len},${s.modified.ns}]"
+}
+
+fn read(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return .None }
+    bsgen.js.parse(text)
+}
+
+/// What the app's Models page was told to use: "auto", "base" (bsgen 1.5 as released) or a path.
+pub fn choice(kind: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var_non_empty("BSGEN2_${kind.upper()}") is .Some(x) { return x }
+    let .Some(v) = read("${home()}/models.json") else { return "auto" }
+    bsgen.js.text_or(v, kind, "auto")
+}
+
+pub fn trained(kind: str) -> str needs { std.sys.Env } { "${home()}/runs/$kind/best.safetensors" }
+
+/// What the check found about the model trained here, or nothing when that model has not been checked.
+pub fn checked(kind: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(v) = read("${home()}/runs/$kind/check.json") else { return .None }
+    let now = stamp(trained(kind)) catch { _ => return .None }
+    let .Some(then) = v.get_view("stamp") else { return .None }
+    if then.encode() == now { .Some(v) } else { .None }
+}
+
+/// What the check said: "better", "same", "worse", or nothing.
+pub fn verdict(kind: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let .Some(v) = checked(kind) else { return "" }
+    bsgen.js.text_or(v, "verdict", "")
+}
+
+/// The models of a kind that are here, the one trained here first.
+pub fn options(kind: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    let mine = trained(kind)
+    if is_file(mine) { out.push(("trained", mine)) }
+    let shipped = "${root()}/weights/$kind.safetensors"
+    if is_file(shipped) { out.push(("shipped", shipped)) }
+    out
+}
+
+/// Whether a name is only letters and digits, so that it can't lead anywhere else.
+pub fn is_plain(s: str) -> bool { s.len() > 0 && std.bytes.of_str(s).all({ c => c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }) }
+
+/// The weights of a model saved under Models.
+pub fn kept(kind: str, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let p = "${home()}/models/$id/$kind.safetensors"
+    if is_plain(id) && is_file(p) { .Some(p) } else { .None }
+}
+
+/// The weights to use instead of bsgen 1.5's.
+pub fn pick(kind: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let want = choice(kind)
+    let have = options(kind)
+    if want.starts_with("saved:") {
+        if kept(kind, want[6..]) is .Some(p) { return .Some(p) }
+        want = "auto"
+    }
+    if want == "base" { return .None }
+    if want != "auto" {
+        for (name, p) in have { if want == name { return .Some(p.clone()) } }
+        if is_file(want) { return .Some(want) }
+    }
+    let sure = !CHECKED.any({ k => k == kind }) || verdict(kind) == "better"
+    for (name, p) in have { if sure || name != "trained" { return .Some(p.clone()) } }
+    .None
+}
+
+/// bsgen 1.5's own model, with its description beside it.
+pub fn base(kind: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    let _ = fetch("$kind.json")?
+    fetch("$kind.safetensors")?
+}
+
+/// The map, rhythm or player model to use.
+pub fn model(kind: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    if pick(kind) is .Some(p) { return p }
+    base(kind)?
+}
+
+/// Where more training goes on from: the model trained here once it is ahead, even if that isn't certain yet.
+pub fn start(kind: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    if choice(kind) == "auto" && checked(kind) is .Some(v) {
+        let said = bsgen.js.text_or(v, "verdict", "")
+        if v.get_view("change") is .Some(c) { if (said == "better" || said == "same") && bsgen.js.num_or(c, "mean", 0.0) < 0.0 { return trained(kind) } }
+    }
+    model(kind)?
+}
+
+/// The folder with the model that hears beats and the trees that choose how to count them.
+pub fn timing() -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    let p = fetch("timing.safetensors")?
+    let _ = fetch("octave.npz")?
+    p[..p.len() - 19].clone()
+}
+
+test "the model trained here is only used once it wrote better" {
+    provide { std.sys.MemFs(), std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_HOME", "/w"), ("BSGEN2_ROOT", "/app"), ("BSGEN_MODELS", "/base")])?), bsgen.Web.Off, bsgen.Watch.Quiet } {
+        assert model("map")? == "/base/map.safetensors"
+        std.sys.Fs.make_dir_all("/w/runs/map")?
+        std.sys.Fs.write(trained("map"), [1, 2, 3])?
+        assert pick("map") == .None
+        std.sys.Fs.write("/w/runs/map/check.json", std.bytes.of_str("{\"verdict\":\"better\",\"stamp\":${stamp(trained("map"))?},\"change\":{\"mean\":-0.1}}"))?
+        assert pick("map") == .Some("/w/runs/map/best.safetensors")
+        std.sys.Fs.write("/w/models.json", std.bytes.of_str("{\"map\":\"base\"}"))?
+        assert pick("map") == .None
+        assert model("map")? == "/base/map.safetensors"
+        // other bytes than the ones that were checked
+        std.sys.Fs.write("/w/models.json", std.bytes.of_str("{}"))?
+        std.sys.Fs.write(trained("map"), [1, 2, 3, 4])?
+        assert pick("map") == .None
+        assert !is_plain("../x")
+    }
+}

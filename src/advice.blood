@@ -1,0 +1,44 @@
+/// How many more tries to give a model that isn't clearly better than the original yet. A try that came out ahead is where the next one
+/// starts, and each is taken to bring about 0.6 of what the one before did. That is a rule of thumb, not a promise.
+namespace bsgen.advice
+
+const FADES: f64 = 0.6
+/// Tests of extra tries are harder to pass.
+const MARGIN: f64 = 1.2
+const MOST: u64 = 5
+
+/// `near` is the part of the way to a clear win, from 0 to 1.
+pub struct Retry { pub tries: u64, pub near: Option<f64>, pub why: str, pub tip: Option<str> }
+
+pub fn Retry.json(r: Retry) -> str {
+    let o = bsgen.js.Obj.new()
+    o.count("tries", r.tries)
+    o.maybe_num("near", r.near)
+    o.text("why", r.why)
+    o.maybe_text("tip", r.tip)
+    o.done()
+}
+
+/// `got` is what the check found, `gone` how many extra tries the last run already made, `maps` how many there are to learn from.
+pub fn retries(got: std.json.Value, gone: u64, maps: u64) -> Option<Retry> {
+    let word = bsgen.js.text_or(got, "verdict", "")
+    if !(word == "same" || word == "worse" || word == "unsure") { return .None }
+    let tip = if maps < 3000 { "maps" } else { "longer" }
+    let change = got.get_view("change")
+    let .Some(c) = change else { return .Some(Retry { tries: 0, near: .None, why: "unsure", tip: .Some("maps") }) }
+    if word == "unsure" { return .Some(Retry { tries: 0, near: .None, why: "unsure", tip: .Some("maps") }) }
+    let mean = bsgen.js.num_or(c, "mean", 0.0)
+    let needed = bsgen.js.num_or(c, "high", 0.0) - mean
+    let near = if needed > 0.0 { std.num.max(std.num.min(-mean / needed, 0.99), 0.0) } else { 0.0 }
+    // the next try starts from the original again, so more of the same is just another throw
+    if word == "worse" || near <= 0.0 { return .Some(Retry { tries: 1, near: .Some(0.0), why: if word == "worse" { word } else { "level" }, tip: .Some(tip) }) }
+    let total = near + 0.0
+    let tries = 0u64
+    while total < MARGIN && tries < MOST {
+        tries += 1
+        total += near * FADES.pow(tries.to_f64())
+    }
+    let n = bsgen.num.round_to(near, 2)
+    if total < MARGIN { return .Some(Retry { tries: if gone < 3 { 2 } else { 1 }, near: .Some(n), why: "far", tip: .Some(tip) }) }
+    .Some(Retry { tries: if gone < 3 { tries } else { std.num.min(tries, 2) }, near: .Some(n), why: "close", tip: .None })
+}

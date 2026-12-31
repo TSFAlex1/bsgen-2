@@ -1,0 +1,303 @@
+/// Models you keep: save a trained one under a name, rename it, take it to another computer or share it, and bring one in. A shared file
+/// (.bsmodel) is a zip of plain numbers and text, so opening one from someone else can't run anything.
+namespace bsgen.kept
+
+pub const KINDS: [(str, str); 4] = [("map", "Map model"), ("rhythm", "Rhythm model"), ("player", "Replay model"), ("critic", "Critic")]
+const FORMAT: i64 = 1
+pub const BIGGEST: u64 = 1_073_741_824
+const TAKE: zip.Options = zip.Options { max_archive_bytes: BIGGEST, max_entry_bytes: BIGGEST, max_inflated_bytes: BIGGEST, max_inflate_bytes: BIGGEST }
+
+fn no(why: str) -> bsgen.shelf.No { bsgen.shelf.No { why: why.clone() } }
+
+pub fn kind_name(kind: str) -> Option<str> {
+    for (k, n) in KINDS { if k == kind { return .Some(n.clone()) } }
+    .None
+}
+
+fn a(kind: str) -> str { std.text.ascii_lower_str(kind_name(kind) ?? "model") }
+
+pub fn folder() -> str needs { std.sys.Env } { "${bsgen.hub.home()}/models" }
+
+/// What a model is for, by what is told about it.
+fn kind_of(about: std.json.Value) -> Option<str> {
+    if !(about.get_view("args") is .None) && !(about.get_view("mappers") is .None) { return .Some("map") }
+    let .Some(c) = about.get_view("config") else { return .None }
+    if !(c.get_view("conds") is .None) { return .Some("player") }
+    .Some(if about.get_view("patterns") is .None { "critic" } else { "rhythm" })
+}
+
+/// Opens it the way the app would, so that a broken or foreign file is refused now and not in the middle of a map.
+fn try_out(kind: str, path: str) -> bool needs { std.sys.Fs } {
+    try {
+        match kind {
+            "map" => { let _ = bsgen.map_model.load(path)? }
+            "rhythm" => { let _ = bsgen.rhythm.load(path)? }
+            "player" => { let _ = bsgen.player_model.load(path)? }
+            _ => { let _ = bsgen.critic_model.load(path)? }
+        }
+        true
+    } catch { _ => false }
+}
+
+fn clean(name: str) -> str { bsgen.words.first(bsgen.words.tidy(bsgen.words.swap("[\\x00-\\x1f\\x7f]", name, "")), 60) }
+
+/// "30 Dec 2026", and the time of day with it.
+pub fn today(ns: i64) -> (str, str) needs { std.sys.Clock } {
+    let t: std.time.DateTime = std.time.local(std.time.Timestamp { ns }) catch { _ => std.time.utc(std.time.Timestamp { ns }) }
+    (std.time.format_civil(t, "%d %b %Y"), std.time.format_civil(t, "%H:%M"))
+}
+
+fn name_for(name: str, kind: str) -> str needs { std.sys.Clock } {
+    let n = clean(name)
+    if n.len() > 0 { n } else { "${kind_name(kind) ?? "Model"}, ${today(std.sys.Clock.wall().ns).0}" }
+}
+
+/// A saved model as its card.json says.
+pub struct Card {
+    pub id: str
+    pub name: str
+    pub kind: str
+    pub saved: f64
+    pub facts: str = "{}"
+    pub check: str = "null"
+    /// Which file it is a copy of.
+    pub of: str = ""
+    pub claim: str = ""
+    pub brought: bool = false
+    pub size: u64 = 0
+}
+
+fn Card.json(c: Card) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("name", c.name)
+    o.text("kind", c.kind)
+    o.num("saved", c.saved)
+    o.raw("facts", c.facts)
+    o.raw("check", c.check)
+    if c.of.len() > 0 { o.text("of", c.of) }
+    if c.claim.len() > 0 { o.text("claim", c.claim) }
+    if c.brought { o.flag("brought", true) }
+    o.done()
+}
+
+fn part(v: std.json.Value, key: str, other: str) -> str { if v.get_view(key) is .Some(x) { x.encode() } else { other.clone() } }
+
+fn card_of(id: str, v: std.json.Value) -> Card {
+    Card { id: id.clone(), name: bsgen.js.text_or(v, "name", ""), kind: bsgen.js.text_or(v, "kind", ""), saved: bsgen.js.num_or(v, "saved", 0.0), facts: part(v, "facts", "{}"), check: part(v, "check", "null"), of: bsgen.js.text_or(v, "of", ""), claim: bsgen.js.text_or(v, "claim", ""), brought: bsgen.js.flag(v, "brought") }
+}
+
+pub fn card(id: str) -> Card needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No } {
+    if bsgen.words.has("^[0-9a-f]{10}$", id) && bsgen.paths.read("${folder()}/$id/card.json") is .Some(v) { return card_of(id, v) }
+    fail no("That saved model isn't there any more.")
+}
+
+pub fn weights(c: Card) -> str needs { std.sys.Env } { "${folder()}/${c.id}/${c.kind}.safetensors" }
+
+/// Notes how a saved model did next to the original.
+pub fn set_check(id: str, check: str) needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No, std.sys.IoError } {
+    let c = card(id)?
+    c.check = check.clone()
+    bsgen.paths.write("${folder()}/$id/card.json", c.json())?
+}
+
+/// What a saved model is for.
+pub fn kind_kept(id: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } { try { .Some(card(id)?.kind) } catch { _ => .None } }
+
+pub fn saved(kind: Option<str>) -> Vec<Card> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Card> = []
+    for f in bsgen.paths.files(folder()) {
+        let c = card(f.name) catch { _ => continue }
+        if kind is .Some(k) && k != c.kind { continue }
+        c.size = (std.sys.Fs.stat(weights(c)) catch { _ => continue }).len
+        out.push(c)
+    }
+    out.sort_by({ x, y => bsgen.num.cmp_f(y.saved, x.saved) })
+    out
+}
+
+fn new_id() -> str needs { std.sys.Clock } { std.enc.hex_str(std.crypto.sha1(std.bytes.of_str("model ${std.sys.Clock.wall().ns}")))[..10].clone() }
+
+/// Writes a new saved model completely or not at all.
+fn put(move c: Card, about: str, tensors: [u8], trial: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    c.id = new_id()
+    c.saved = bsgen.paths.now()
+    let tmp = "${folder()}/.${c.id}"
+    std.sys.Fs.make_dir_all(tmp)?
+    errdefer { std.sys.Fs.remove_tree(tmp) ?? () }
+    std.sys.Fs.write("$tmp/${c.kind}.json", std.bytes.of_str(about))?
+    std.sys.Fs.write("$tmp/${c.kind}.safetensors", tensors.to_vec())?
+    if trial && !try_out(c.kind, "$tmp/${c.kind}.safetensors") { fail no("This ${a(c.kind)} doesn't fit this version of the app.") }
+    std.sys.Fs.write("$tmp/card.json", std.bytes.of_str(c.json()))?
+    std.sys.Fs.rename(tmp, "${folder()}/${c.id}")?
+    c.id.clone()
+}
+
+fn facts_of(kind: str) -> str needs { std.sys.Fs, std.sys.Env } { if bsgen.paths.read("${bsgen.paths.runs()}/$kind/result.json") is .Some(v) { v.encode() } else { "{}" } }
+fn check_of(kind: str) -> str needs { std.sys.Fs, std.sys.Env } { if bsgen.hub.checked(kind) is .Some(v) { v.encode() } else { "null" } }
+
+fn side(path: str) -> str { "${path[..path.len() - 12]}.json" }
+
+/// Keeps a copy of the model trained here, so that later training can't replace it.
+pub fn save(kind: str, name: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let p = bsgen.hub.trained(kind)
+    if kind_name(kind) is .None || !bsgen.hub.is_file(p) { fail no("There is no trained model to save yet.") }
+    let about: str = std.sys.Fs.read_text(side(p)) catch { _ => fail no("The trained model can't be read.") }
+    put(Card { id: "", name: name_for(name, kind), kind: kind.clone(), saved: 0.0, facts: facts_of(kind), check: check_of(kind), of: bsgen.hub.stamp(p)? }, about, std.sys.Fs.read(p)?, false)?
+}
+
+/// Before new training starts: a model that proved itself, or that is in use by choice, is saved unless it already is.
+pub fn keep(kind: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let p = bsgen.hub.trained(kind)
+    if !bsgen.hub.is_file(p) || !(bsgen.hub.verdict(kind) == "better" || bsgen.hub.choice(kind) == "trained") { return }
+    let now = bsgen.hub.stamp(p)?
+    if saved(.Some(kind.clone())).view_of().any({ c => c.of == now }) { return }
+    let (day, hour) = today(std.sys.Clock.wall().ns)
+    let _ = save(kind, "${kind_name(kind) ?? "Model"} before $day, $hour")?
+}
+
+/// Makes a finished model the one trained here.
+pub fn promote(kind: str, path: str, facts: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    keep(kind)?
+    let p = bsgen.hub.trained(kind)
+    std.sys.Fs.make_dir_all("${bsgen.paths.runs()}/$kind")?
+    std.sys.Fs.write_atomic(side(p), std.sys.Fs.read(side(path))?)?
+    std.sys.Fs.write_atomic(p, std.sys.Fs.read(path)?)?
+    std.sys.Fs.remove("${bsgen.paths.runs()}/$kind/check.json") ?? ()
+    bsgen.paths.write("${bsgen.paths.runs()}/$kind/result.json", facts)?
+}
+
+pub fn rename(id: str, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let c = card(id)?
+    c.name = name_for(name, c.kind)
+    bsgen.paths.write("${folder()}/$id/card.json", c.json())?
+}
+
+pub fn remove(id: str) needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No, std.sys.IoError } {
+    let c = card(id)?
+    std.sys.Fs.remove_tree("${folder()}/${c.id}")?
+}
+
+fn file_name(name: str) -> str { "${bsgen.words.bare_ends(bsgen.words.swap("[\\\\/:*?\"<>|]+", name, " "))}.bsmodel" }
+
+fn add(mut z: zip.Archive, name: str, data: [u8]) fails { bsgen.shelf.No } { z.put(name, data, .Stored) catch { _ => fail no("The model couldn't be packed.") } }
+
+/// One model as three files of the zip, under the folder `at`.
+fn pack(mut z: zip.Archive, at: str, c: Card, about: [u8], tensors: [u8]) fails { bsgen.shelf.No } {
+    let o = bsgen.js.Obj.new()
+    o.text("name", c.name)
+    o.text("kind", c.kind)
+    o.num("saved", c.saved)
+    o.raw("facts", c.facts)
+    if bsgen.js.parse(c.check) is .Some(v) && v.is_object() {
+        let k = bsgen.js.Obj.new()
+        for x in bsgen.js.keys(v) { if x != "stamp" { k.raw(x, part(v, x, "null")) } }
+        o.raw("check", k.done())
+    }
+    o.int("format", FORMAT)
+    add(mut z, "${at}card.json", std.bytes.of_str(o.done()))?
+    add(mut z, "${at}model.json", about)?
+    add(mut z, "${at}model.safetensors", tensors)?
+}
+
+/// The .bsmodel file of a saved model, and the name to give it.
+pub fn export(id: str) -> (str, Vec<u8>) needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No, std.sys.IoError } {
+    let c = card(id)?
+    let z = zip.Archive.new()
+    pack(mut z, "", c, std.sys.Fs.read(side(weights(c)))?, std.sys.Fs.read(weights(c))?)?
+    (file_name(c.name), z.to_bytes())
+}
+
+/// All kinds of models in one file. `want` says which version of each: "trained", "saved:<id>", "shipped" or "base"; anything else leaves the
+/// kind out. Models everybody has with the app are only noted, not copied.
+pub fn export_set(want: [(str, str)], name: str) -> (str, Vec<u8>) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let use: Vec<(str, str)> = [w.clone() for w in want if !(kind_name(w.0) is .None) && (w.1 == "trained" || w.1 == "shipped" || w.1 == "base" || w.1.starts_with("saved:"))]
+    if !use.view_of().any({ w => w.1 == "trained" || w.1.starts_with("saved:") }) { fail no("Pick at least one model you trained, saved or imported. The ones that come with the app are on every computer that has it.") }
+    let called = clean(name)
+    if called.len() == 0 { called = "My models, ${today(std.sys.Clock.wall().ns).0}" }
+    let z = zip.Archive.new()
+    let models = bsgen.js.Obj.new()
+    for (kind, v) in use {
+        if v.starts_with("saved:") {
+            let c = card(v[6..].clone())?
+            if c.kind != kind { fail no("That isn't a ${a(kind)}.") }
+            pack(mut z, "$kind/", c, std.sys.Fs.read(side(weights(c)))?, std.sys.Fs.read(weights(c))?)?
+        } else if v == "trained" {
+            let p = bsgen.hub.trained(kind)
+            if !bsgen.hub.is_file(p) { fail no("There is no ${a(kind)} trained here.") }
+            pack(mut z, "$kind/", Card { id: "", name: name_for(called, kind), kind: kind.clone(), saved: bsgen.paths.now(), facts: facts_of(kind), check: check_of(kind) }, std.sys.Fs.read(side(p))?, std.sys.Fs.read(p)?)?
+        }
+        models.text(kind, if v == "base" || v == "shipped" { v } else { "here" })
+    }
+    let o = bsgen.js.Obj.new()
+    o.int("format", FORMAT)
+    o.text("name", called)
+    o.raw("models", models.done())
+    add(mut z, "set.json", std.bytes.of_str(o.done()))?
+    (file_name(called), z.to_bytes())
+}
+
+fn take(z: zip.Archive, name: str) -> Vec<u8> fails { bsgen.shelf.No } { z.bytes(name, TAKE) catch { _ => fail no("This model file is damaged.") } }
+
+/// Adds one model of an open .bsmodel zip.
+fn unpack(z: zip.Archive, at: str, stem: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let .Some(c) = bsgen.js.parse_bytes(take(z, "${at}card.json")?) else { fail no("This model file is damaged.") }
+    let .Some(about) = bsgen.js.parse_bytes(take(z, "${at}model.json")?) else { fail no("This model file is damaged.") }
+    if bsgen.js.int_or(c, "format", 0) > FORMAT { fail no("This model was saved by a newer version of the app. Update first.") }
+    let .Some(kind) = kind_of(about) else { fail no("This isn't a map, rhythm, replay or critic model.") }
+    let facts = bsgen.js.Obj.new()
+    if c.get_view("facts") is .Some(f) { for k in bsgen.js.keys(f) { if f.get_view(k) is .Some(v) && (v.is_number() || v.is_str() || v.is_bool()) { facts.raw(bsgen.words.first(k, 40), v.encode()) } } }
+    let claim = if c.get_view("check") is .Some(k) { bsgen.js.text_or(k, "verdict", "") } else { "" }
+    if !["better", "same", "worse", "unsure"].any({ x => x == claim }) { claim = "" }
+    let name = bsgen.js.text_or(c, "name", "")
+    put(Card { id: "", name: name_for(if name.len() > 0 { name } else { stem }, kind), kind, saved: 0.0, facts: facts.done(), claim, brought: true }, about.encode(), take(z, "${at}model.safetensors")?, true)?
+}
+
+pub enum Brought {
+    One(str)
+    /// The name of a set and what to choose to use it as it was: kind, choice, name.
+    Set(str, Vec<(str, str, Option<str>)>)
+}
+
+/// Adds the model or the set of models in a .bsmodel file.
+pub fn bring_in(data: [u8], name: str) -> Brought needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { bsgen.shelf.No, std.sys.IoError } {
+    let z = zip.Archive.from_bytes_with(data, TAKE) catch { _ => fail no("This isn't a model this app knows. It opens .bsmodel files.") }
+    if z.find("set.json") is .None {
+        if z.find("card.json") is .None || z.find("model.json") is .None || z.find("model.safetensors") is .None { fail no("This isn't a model this app knows. It opens .bsmodel files.") }
+        return .One(unpack(z, "", bsgen.paths.stem(name))?)
+    }
+    let .Some(c) = bsgen.js.parse_bytes(take(z, "set.json")?) else { fail no("This set of models is damaged.") }
+    if bsgen.js.int_or(c, "format", 0) > FORMAT { fail no("These models were saved by a newer version of the app. Update first.") }
+    let .Some(models) = c.get_view("models") else { fail no("This set of models is damaged.") }
+    let use: Vec<(str, str, Option<str>)> = []
+    let new: Vec<str> = []
+    for (kind, _) in KINDS {
+        let v = bsgen.js.text_or(models, kind, "")
+        if v == "here" {
+            let made: Result<str, str> = try {
+                let i = unpack(z, "$kind/", kind)?
+                if card(i)?.kind != kind {
+                    remove(i)?
+                    fail no("This set of models is damaged.")
+                }
+                .Ok(i)
+            } catch {
+                bsgen.shelf.No { why } => .Err(why)
+                std.sys.IoError { .. } => .Err("The models couldn't be written. Is the disk full?")
+            }
+            match made {
+                .Ok(i) => {
+                    new.push(i.clone())
+                    use.push((kind.clone(), "saved:$i", .Some(card(i)?.name)))
+                }
+                .Err(why) => {
+                    // all of them or none
+                    for i in new { remove(i) ?? () }
+                    fail no(why)
+                }
+            }
+        } else if v == "base" || (v == "shipped" && bsgen.hub.is_file("${bsgen.paths.weights()}/$kind.safetensors")) { use.push((kind.clone(), v, .None)) }
+    }
+    if new.len() == 0 { fail no("There are no models in this file.") }
+    let called = clean(bsgen.js.text_or(c, "name", "Models"))
+    .Set(if called.len() > 0 { called } else { "Models" }, use)
+}

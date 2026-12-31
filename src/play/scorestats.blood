@@ -1,0 +1,535 @@
+/// What a replay did, and the pp it would earn if a person had set it.
+///
+/// The statistics are the ones BeatLeader shows, worked out as its ReplayDecoder does (https://github.com/BeatLeader/ReplayDecoder), and the
+/// pp follow its website (https://github.com/BeatLeader/beatleader-website). ScoreSaber's curve is the one the site and its tools use.
+namespace bsgen.scorestats
+
+/// By scoring type: most for the centre, least and most before the cut, least and most after it, or a fixed number.
+const TYPES: [[i64; 6]; 13] = [
+    [15, 0, 70, 0, 30, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [15, 0, 70, 0, 30, 0], [15, 0, 70, 30, 30, 0], [15, 70, 70, 0, 30, 0], [15, 0, 70, 0, 0, 0]
+    [0, 0, 0, 0, 0, 20], [15, 70, 70, 30, 30, 0], [15, 70, 70, 30, 30, 0], [0, 0, 0, 0, 0, 20], [15, 0, 70, 30, 30, 0], [15, 70, 70, 30, 30, 0]
+]
+
+const BL_X: [f64; 32] = [
+    0.0, 0.6, 0.65, 0.7, 0.75, 0.8, 0.825, 0.85, 0.875, 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.955, 0.96, 0.965, 0.97, 0.9725, 0.975, 0.9775, 0.98, 0.9825, 0.985, 0.9875, 0.99, 0.9925, 0.995
+    0.9975, 0.999, 1.0
+]
+const BL_Y: [f64; 32] = [
+    0.0, 0.256, 0.296, 0.345, 0.404, 0.473, 0.522, 0.581, 0.65, 0.729, 0.768, 0.813, 0.867, 0.931, 1.0, 1.039, 1.094, 1.167, 1.256, 1.315, 1.392, 1.49, 1.618, 1.786, 2.007, 2.303, 2.7
+    3.241, 4.01, 5.158, 6.241, 7.424
+]
+const SS_X: [f64; 37] = [
+    0.0, 0.6, 0.65, 0.7, 0.75, 0.8, 0.825, 0.85, 0.875, 0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.955, 0.96, 0.965, 0.97, 0.9725, 0.975, 0.9775, 0.98, 0.9825, 0.985, 0.9875, 0.99, 0.99125, 0.9925
+    0.99375, 0.995, 0.99625, 0.9975, 0.99825, 0.999, 0.9995, 1.0
+]
+const SS_Y: [f64; 37] = [
+    0.0, 0.18223233667439062, 0.5866010012767576, 0.6125565959114954, 0.6451808210101443, 0.6872268862950283, 0.7150465663454271, 0.7462290664143185, 0.7816934560296046, 0.825756123560842
+    0.8488375988124467, 0.8728710341448851, 0.9039994071865736, 0.9417362980580238, 1.0, 1.0388633331418984, 1.0871883573850478, 1.1552120359501035, 1.2485807759957321, 1.3090333065057616
+    1.3807102743105126, 1.4664726399289512, 1.5702410055532239, 1.697536248647543, 1.8563887693647105, 2.058947159052738, 2.324506282149922, 2.4902905794106913, 2.685667856592722
+    2.9190155639254955, 3.2022017597337955, 3.5526145337555373, 3.996793606763322, 4.325027383589547, 4.715470646416203, 5.019543595874787, 5.367394282890631
+]
+const SS_STAR: f64 = 42.117208413
+
+fn ease(t: f64) -> f64 {
+    let x = bsgen.num.clip(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// What a map brings to BeatLeader's formula.
+@derive(Copy)
+pub struct Rated {
+    pub acc: f64
+    pub pass: f64
+    pub tech: f64
+    pub stars: f64
+    /// The accuracy its model expects; 0 when unknown.
+    pub predicted: f64
+    /// The share of sliders.
+    pub sliders: f64
+    pub notes: f64
+    /// Seconds of notes. Maps that BeatLeader hasn't rated anew yet have none.
+    pub span: Option<f64>
+}
+
+/// Accuracy and what it is worth. BeatLeader's current formula, from its website (src/utils/beatleader/rebalanced-pp.js, GPL-3.0).
+struct Curve {
+    x: Vec<f64>
+    y: Vec<f64>
+}
+
+fn Curve.at(c: Curve, x: f64) -> f64 { bsgen.num.interp(x, c.x, c.y) }
+
+fn new_curve() -> Curve {
+    let y = BL_Y.to_vec()
+    let first: [f64; 14] = [0.0, 0.297, 0.343, 0.4, 0.469, 0.549, 0.584, 0.627, 0.675, 0.727, 0.76, 0.804, 0.861, 0.926]
+    for i in 0..14u64 { y[i] = first[i] }
+    y[31] = 7.2
+    Curve { x: BL_X.to_vec(), y }
+}
+
+const PLAIN: [f64; 6] = [1.0, 1.0, 4.86, 0.6, 2.88, 2.46]
+const SHAPE_AT: [f64; 9] = [0.955, 0.96, 0.965, 0.97, 0.975, 0.98, 0.985, 0.99, 0.995]
+const SHAPES: [[f64; 9]; 6] = [
+    [1.0, 0.99, 0.988, 0.986, 0.983, 0.983, 0.985, 0.99, 0.99], [-5.3, -3.0, -2.4, -2.2, 0.0, 0.0, -0.6, 0.0, 0.0], [4.86, 4.3, 4.5, 4.7, 4.86, 4.86, 4.86, 4.86, 4.86]
+    [0.6, 0.66, 0.64, 0.62, 0.6, 0.6, 0.6, 0.6, 0.6], [2.88, 4.8, 4.5, 4.2, 3.8, 3.35, 2.88, 2.88, 2.88], [2.46, 1.85, 1.95, 2.05, 2.15, 2.3, 2.46, 2.46, 2.46]
+]
+
+/// How steep the curve is at each of its points.
+fn slopes(c: Curve) -> Vec<f64> {
+    let h = bsgen.num.diff(c.x)
+    let d = [(c.y[i + 1] - c.y[i]) / h[i] for i in 0..h.len()]
+    let out: Vec<f64> = [d[0]]
+    for i in 1..h.len() {
+        let (w1, w2) = (2.0 * h[i] + h[i - 1], h[i] + 2.0 * h[i - 1])
+        out.push((w1 + w2) / (w1 / d[i - 1] + w2 / d[i]))
+    }
+    out.push(d[d.len() - 1])
+    out
+}
+
+/// The curve without corners.
+fn Curve.smooth(c: Curve, slope: Vec<f64>, x: f64) -> f64 {
+    let i = bsgen.num.clip_i(bsgen.num.search_right(c.x, x).to_i64() - 1, 0, c.x.len().to_i64() - 2).to_u64()
+    let h = c.x[i + 1] - c.x[i]
+    let t = (x - c.x[i]) / h
+    let u = 1.0 - t
+    (1.0 + 2.0 * t) * u * u * c.y[i] + t * u * u * h * slope[i] + t * t * (3.0 - 2.0 * t) * c.y[i + 1] - t * t * u * h * slope[i + 1]
+}
+
+/// The family of curves BeatLeader bends to each map: a gentle part up to 95%, a steep one, and a straight or bending end after a.
+fn shaped(s: [f64; 6], x: f64) -> f64 {
+    let (a, c, k, w, k2, p2) = (s[0], s[1], s[2], s[3], s[4], s[5])
+    let rise = 0.744 / 0.35 * (1.0 - w + w * k * k.exp() / (k.exp() - 1.0))
+    if x <= 0.6 { return 0.256 / 0.6 * x }
+    if x <= 0.95 {
+        let u = (x - 0.6) / 0.35
+        return 0.256 + 0.744 * ((1.0 - w) * u + w * ((k * u).exp() - 1.0) / (k.exp() - 1.0))
+    }
+    if x <= a { return steep(x, rise, k2, p2) }
+    let u = (a - 0.95) / 0.05
+    let slope = rise + (6.424 - 0.05 * rise) * (k2 * std.f64.pow(u, p2)).exp() / (k2.exp() - 1.0) * k2 * p2 / 0.05 * std.f64.pow(u, p2 - 1.0)
+    let first = slope * (1.0 - c)
+    let bend = if a < 1.0 - 1e-9 { (slope - first) * (1.0 - a) * (1.0 - (-(x - a) / (1.0 - a)).exp()) } else { 0.0 }
+    steep(a, rise, k2, p2) + first * (x - a) + bend
+}
+
+fn steep(v: f64, rise: f64, k2: f64, p2: f64) -> f64 {
+    1.0 + rise * (v - 0.95) + (6.424 - 0.05 * rise) * ((k2 * std.f64.pow(std.num.max(v - 0.95, 0.0) / 0.05, p2)).exp() - 1.0) / (k2.exp() - 1.0)
+}
+
+/// Short maps and maps with few notes are worth a little less.
+fn fewer(value: f64, start: f64, least: f64, at: f64) -> f64 {
+    if !(value > 0.0 && value < start) { return 1.0 }
+    bsgen.num.clip(1.0 - (1.0 - at) * (start / value).ln() / (start / least).ln(), at, 1.0)
+}
+
+/// What a movement is worth on this map with the plain curve bent back.
+fn factor(c: Curve, slope: Vec<f64>, v: f64) -> f64 {
+    let plain = shaped(PLAIN, v)
+    if plain > 0.0 { c.smooth(slope, v) / plain } else { 0.0 }
+}
+
+/// The accuracy curve of one map.
+fn map_curve(m: Rated) -> Curve {
+    let less = fewer(m.notes, 115.0, 20.0, 0.8031) * fewer(m.span ?? 0.0, 75.0, 12.0, 0.9)
+    let c = new_curve()
+    if !(m.predicted > 0.6 && m.predicted < 0.9995) { return Curve { x: c.x.clone(), y: [y * less for y in c.y] } }
+    let shape: [f64; 6] = [0.0; 6]
+    for i in 0..6u64 { shape[i] = bsgen.num.interp(m.predicted, SHAPE_AT, SHAPES[i]) }
+    let a = bsgen.num.clip(shape[0], 0.951, 1.0)
+    shape[0] = a
+    let slope = slopes(c)
+    let tilt = 0.2 * m.sliders
+    let at = c.x.clone()
+    for i in 0..71u64 { at.push(0.6 + i.to_f64() * 0.005) }
+    for i in 0..101u64 { at.push(0.95 + i.to_f64() * 0.0005) }
+    at.push(a)
+    let x = [v for v in bsgen.num.unique_f([(v * 1000000.0).round_ties_even() / 1000000.0 for v in at]) if v <= 1.0]
+    let end = factor(c, slope, a)
+    let step = 1e-5
+    let lean = (end - factor(c, slope, a - step)) / step
+    let out: Vec<f64> = []
+    for v in x {
+        let f = if a < 0.9995 && v > a { end + lean * (v - a) } else { factor(c, slope, v) }
+        let base = c.smooth(slope, v)
+        let y = if f > 0.0 { std.num.min(base, shaped(shape, v) * f) } else { base }
+        out.push(y * (tilt * bsgen.num.clip(v - m.predicted, -0.015, 0.015) * 100.0).exp() * less)
+    }
+    Curve { x, y: out }
+}
+
+fn knee(v: f64, at: f64, slope: f64) -> f64 { if v <= at { v } else { at + (v - at) * slope } }
+
+/// The pp for getting through, for accuracy and for technique, before they are put together.
+fn new_parts(acc: f64, m: Rated, c: Curve, stars: Option<f64>) -> [f64; 3] {
+    let through = std.num.max(12.3 * (0.85966 * std.f64.pow(knee(std.num.max(m.pass, 0.0), 13.0, 0.5), 1.0 / 2.62)).exp() - 30.0, 0.0)
+    if m.predicted > 0.0 { through *= bsgen.num.clip((6.0 * (acc - (2.0 * m.predicted - 1.0))).exp(), 0.8, 3.0) }
+    let power = 0.9
+    if stars is .Some(s) { power = bsgen.num.interp(s, [3.478, 5.3718, 7.1529, 9.6894], [1.08, 1.0, 1.0, 0.9]) }
+    let (value, usual) = (c.at(acc), c.at(0.96))
+    if value > 0.0 && usual > 0.0 { value = usual * std.f64.pow(value / usual, power) }
+    [through, value * 34.519 * std.num.max(m.acc, 0.0), 5.7887 * knee(std.num.max(m.tech, 0.0), 6.2754, 0.7)]
+}
+
+fn boost(stars: f64) -> f64 { 1.0 + 0.007593 * std.f64.pow(std.num.max(8.8584 - std.num.max(stars, 0.0), 0.0), 1.98) }
+
+fn total(p: [f64; 3]) -> f64 { p[0] + p[1] + p[2] }
+
+fn stars_of(m: Rated, c: Curve) -> f64 {
+    let raw = total(new_parts(0.96, m, c, .None)) / 52.0
+    if !(raw > 0.0 && raw < 8.8584) { return raw }
+    let (lo, hi) = (0.0f64, 8.8584f64)
+    for _ in 0..80 {
+        let s = (lo + hi) / 2.0
+        if raw * boost(s) - s > 0.0 { lo = s } else { hi = s }
+    }
+    (lo + hi) / 2.0
+}
+
+/// BeatLeader's stars from the three ratings: the pp at 96%, with easy maps lifted a little.
+pub fn new_stars(m: Rated) -> f64 { stars_of(m, map_curve(m)) }
+
+@derive(Copy, Default)
+pub struct Pp {
+    pub total: f64
+    pub pass: f64
+    pub acc: f64
+    pub tech: f64
+}
+
+/// The pp BeatLeader gives for this accuracy (0 to 1).
+pub fn beatleader(acc: f64, m: Rated) -> Pp {
+    if !(acc > 0.0 && acc <= 1.0) { return Pp { total: 0.0, pass: 0.0, acc: 0.0, tech: 0.0 } }
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    let all: f64 = 0.0
+    if m.span is .None {
+        // not rated anew yet, so the formula from before
+        p = [std.num.max(15.2 * std.f64.pow(std.num.max(m.pass, 0.0), 1.0 / 2.62).exp() - 30.0, 0.0), bsgen.num.interp(acc, BL_X, BL_Y) * m.acc * 34.0, (1.9 * acc).exp() * 1.08 * m.tech]
+        all = 650.0 * std.f64.pow(total(p) / 650.0, 1.3)
+    } else {
+        let c = map_curve(m)
+        let stars = stars_of(m, c)
+        p = new_parts(acc, m, c, .Some(stars))
+        let near = m.predicted - 0.03
+        if m.predicted > 0.0 && acc > near && stars > 4.2508 && stars < 10.5 {
+            let bump = std.num.min(ease((stars - 4.2508) / 2.1254), ease((10.5 - stars) / 2.5))
+            p[1] *= 1.0 + 0.05 * bump * ease((acc - near) / 0.03)
+        }
+        all = 1.0128 * total(p) * boost(stars)
+    }
+    let share = if total(p) != 0.0 { all / total(p) } else { 0.0 }
+    Pp { total: all, pass: p[0] * share, acc: p[1] * share, tech: p[2] * share }
+}
+
+pub fn scoresaber(acc: f64, stars: f64) -> f64 { if acc > 0.0 { bsgen.num.interp(acc, SS_X, SS_Y) * stars * SS_STAR } else { 0.0 } }
+
+pub fn grade(acc: f64) -> str {
+    if acc >= 0.9 { "SS" } else if acc >= 0.8 { "S" } else if acc >= 0.65 { "A" } else if acc >= 0.5 { "B" } else if acc >= 0.35 { "C" } else if acc >= 0.2 { "D" } else { "E" }
+}
+
+/// A cut with its points.
+@derive(Copy)
+struct Cut {
+    before: i64
+    after: i64
+    centre: i64
+    /// All of them for a good cut, -1 for anything else.
+    pts: i64
+    /// The same, with what can't be earned, as at a chain's head, given.
+    of115: i64
+    most: [i64; 6]
+    link: bool
+}
+
+fn known(x: f64, other: f64) -> f64 { if x.is_nan() { other } else { x } }
+
+fn Cut.of(n: bsgen.bsor.Hit) -> Cut {
+    let most = TYPES[bsgen.num.clip_i(n.scoring, 0, 12).to_u64()]
+    let before = bsgen.num.clip_i(bsgen.num.round_i(most[2].to_f64() * known(n.before, 0.0)), most[1], most[2])
+    let after = bsgen.num.clip_i(bsgen.num.round_i(most[4].to_f64() * known(n.after, 0.0)), most[3], most[4])
+    let centre = if most[5] > 0 { most[5] } else { bsgen.num.round_i(most[0].to_f64() * (1.0 - bsgen.num.clip(known(n.dist, 0.3) / 0.3, 0.0, 1.0))) }
+    let pts = if n.kind == bsgen.bsor.GOOD { before + after + centre } else { -1 }
+    Cut { before, after, centre, pts, of115: pts + (if most[2] == 0 { 70 } else { 0 }) + (if most[4] == 0 { 30 } else { 0 }), most, link: n.scoring == 7 || n.scoring == 10 }
+}
+
+/// The game's multiplier: twice as much after every few good cuts, half after a slip.
+@derive(Copy)
+struct Multiplier {
+    now: i64 = 1
+    got: i64 = 0
+}
+
+fn Multiplier.up(mut m: Multiplier) {
+    if m.now >= 8 { return }
+    m.got += 1
+    if m.got >= m.now * 2 {
+        m.now *= 2
+        m.got = 0
+    }
+}
+
+fn Multiplier.down(mut m: Multiplier) {
+    m.now = std.num.max(m.now / 2, 1)
+    m.got = 0
+}
+
+fn mean(xs: Vec<f64>) -> str { if xs.len() == 0 { "null" } else { bsgen.js.number(bsgen.num.mean(xs)) } }
+
+fn hand(notes: Vec<bsgen.bsor.Hit>, cuts: Vec<Cut>, hand: i64) -> str {
+    let (all, good, missed, bad, bombs) = (0i64, 0i64, 0i64, 0i64, 0i64)
+    let score: Vec<f64> = []
+    let before: Vec<f64> = []
+    let after: Vec<f64> = []
+    let centre: Vec<f64> = []
+    let pre: Vec<f64> = []
+    let post: Vec<f64> = []
+    let depth: Vec<f64> = []
+    let dev: Vec<f64> = []
+    let speed: Vec<f64> = []
+    let dist: Vec<f64> = []
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let c = cuts[i]
+        let (mine, by) = (n.color == hand, n.saber == hand)
+        if by && n.kind == bsgen.bsor.BAD { bad += 1 }
+        if by && n.kind == bsgen.bsor.GOOD && n.speed.is_finite() { speed.push(n.speed) }
+        if !mine { continue }
+        if n.kind == bsgen.bsor.BOMB { bombs += 1 } else { all += 1 }
+        if n.kind == bsgen.bsor.MISS { missed += 1 }
+        if n.kind != bsgen.bsor.GOOD { continue }
+        good += 1
+        if n.time_dev.is_finite() { dev.push(n.time_dev) }
+        if c.pts <= 0 { continue }
+        if c.most[0] > 0 {
+            score.push(c.of115.to_f64())
+            centre.push(c.centre.to_f64())
+            depth.push(n.normal[2].abs())
+            dist.push(n.dist)
+        }
+        if c.most[1] < c.most[2] && n.before < 5.0 {
+            before.push(c.before.to_f64())
+            pre.push(n.before)
+        }
+        if c.most[3] < c.most[4] && n.after < 5.0 {
+            after.push(c.after.to_f64())
+            post.push(n.after)
+        }
+    }
+    let o = bsgen.js.Obj.new()
+    o.int("notes", all)
+    o.int("good", good)
+    o.int("missed", missed)
+    o.int("bad", bad)
+    o.int("bombs", bombs)
+    o.raw("score", mean(score))
+    o.raw("before", mean(before))
+    o.raw("after", mean(after))
+    o.raw("centre", mean(centre))
+    o.raw("pre_swing", mean(pre))
+    o.raw("post_swing", mean(post))
+    o.raw("time_dependence", mean(depth))
+    o.raw("timing", mean(dev))
+    o.raw("timing_spread", if dev.len() > 0 { bsgen.js.number(bsgen.num.std_dev(dev)) } else { "null" })
+    o.raw("off_beat", mean([x.abs() for x in dev]))
+    o.raw("speed", mean(speed))
+    o.raw("off_centre", mean(dist))
+    o.done()
+}
+
+/// The accuracy so far, at one note.
+@derive(Copy)
+struct Point {
+    time: f64
+    acc: f64
+    /// Not there for links, which have no 115 to reach.
+    cut: Option<f64>
+    combo: i64
+}
+
+/// The accuracy through the song, once a stretch: time, accuracy so far, average cut of the stretch, combo.
+fn thin(line: Vec<Point>) -> str {
+    if line.len() == 0 { return "[]" }
+    let time = [p.time for p in line]
+    let at = bsgen.num.linspace(time[0], time[time.len() - 1] + 1e-3, std.num.min(240, line.len()) + 1)
+    let out: Vec<str> = []
+    for i in 0..at.len() - 1 {
+        let (a, b) = (bsgen.num.search_left(time, at[i]), bsgen.num.search_left(time, at[i + 1]))
+        if b <= a { continue }
+        let cuts: Vec<f64> = []
+        for k in a..b { if line[k].cut is .Some(x) { cuts.push(x) } }
+        let p = line[b - 1]
+        let cut = if cuts.len() > 0 { bsgen.js.number(bsgen.num.round_to(bsgen.num.mean(cuts), 1)) } else { "null" }
+        out.push("[${bsgen.js.number(bsgen.num.round_to(p.time, 2))},${bsgen.js.number(bsgen.num.round_to(p.acc, 5))},$cut,${p.combo}]")
+    }
+    bsgen.js.array(out)
+}
+
+/// What the page needs to know of a replay besides its numbers.
+pub struct Stats {
+    pub acc: f64
+    /// The accuracy without the slips.
+    pub fc_acc: f64
+    pub score: i64
+    pub most: i64
+    pub json: str
+}
+
+/// Everything BeatLeader's score page says about a replay, and a little more.
+pub fn statistics(r: bsgen.bsor.Replay) -> Stats {
+    let notes: view Vec<bsgen.bsor.Hit> = r.notes
+    let cuts = [Cut.of(n) for n in notes]
+    // notes and walls in the order they happened
+    let rows: Vec<(f64, bool, u64)> = [(notes[i].time, false, i) for i in 0..notes.len()]
+    for i in 0..r.walls.len() { rows.push((std.num.max(r.walls[i].time, r.walls[i].spawn), true, i)) }
+    rows.sort_by({ a, b => bsgen.num.cmp_f(a.0, b.0) })
+    let mine = Multiplier {}
+    let best = Multiplier {}
+    let (score, top, perfect, combo, longest, streak, streaks) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
+    let (energy, fc, lowest) = (0.5f64, 1.0f64, 0.5f64)
+    let line: Vec<Point> = []
+    let slips: Vec<str> = []
+    for (t, wall, i) in rows {
+        if wall {
+            mine.down()
+            combo = 0
+            energy = std.num.min(energy, r.walls[i].energy)
+            slips.push(slip(t, "wall", -1))
+            lowest = std.num.min(lowest, energy)
+            fc = if top > 0 { perfect.to_f64() / top.to_f64() } else { 1.0 }
+            continue
+        }
+        let n = notes[i]
+        let c = cuts[i]
+        let block = n.kind != bsgen.bsor.BOMB
+        let ok = c.pts > 0
+        let worth = c.most[0] + c.most[2] + c.most[4] + c.most[5]
+        if block {
+            best.up()
+            top += best.now * worth
+        }
+        if ok {
+            mine.up()
+            combo += 1
+            score += mine.now * c.pts
+            perfect += best.now * c.pts
+            energy = std.num.min(energy + if c.link { 0.002 } else { 0.01 }, 1.0)
+        } else {
+            mine.down()
+            combo = 0
+            if block { perfect += bsgen.num.round_i((best.now * worth).to_f64() * fc) }
+            energy -= if n.kind == bsgen.bsor.BAD { if c.link { 0.025 } else { 0.1 } } else if c.link { 0.03 } else { 0.15 }
+            slips.push(slip(t, if n.kind == bsgen.bsor.BAD { "bad" } else if n.kind == bsgen.bsor.BOMB { "bomb" } else { "missed" }, n.color))
+        }
+        lowest = std.num.min(lowest, energy)
+        longest = std.num.max(longest, combo)
+        if !c.link {
+            if c.pts == 115 {
+                streak += 1
+                streaks = std.num.max(streaks, streak)
+            } else if block {
+                streak = 0
+            }
+        }
+        fc = if top > 0 { perfect.to_f64() / top.to_f64() } else { 1.0 }
+        if block { line.push(Point { time: t, acc: score.to_f64() / top.to_f64(), cut: if ok && c.link { .None } else if ok { .Some(c.of115.to_f64()) } else { .Some(0.0) }, combo }) }
+    }
+    let acc = if top > 0 { score.to_f64() / top.to_f64() } else { 0.0 }
+    // by where the notes are, and by which way they are cut
+    let grid: Vec<Vec<f64>> = [[] for _ in 0..12]
+    let ways: Vec<Vec<f64>> = [[] for _ in 0..18]
+    let full: Vec<f64> = []
+    let dev: Vec<f64> = []
+    let kinds: [i64; 4] = [0, 0, 0, 0]
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let c = cuts[i]
+        if n.kind >= 0 && n.kind < 4 { kinds[n.kind.to_u64()] += 1 }
+        if n.kind != bsgen.bsor.GOOD { continue }
+        if n.time_dev.is_finite() { dev.push(1000.0 * n.time_dev) }
+        if c.most[0] == 0 { continue }
+        grid[((2 - bsgen.num.clip_i(n.layer, 0, 2)) * 4 + bsgen.num.clip_i(n.line, 0, 3)).to_u64()].push(c.of115.to_f64())
+        if c.most[0] + c.most[2] + c.most[4] + c.most[5] != 115 { continue }
+        full.push(c.pts.to_f64())
+        if n.color >= 0 && n.color < 2 && n.dir >= 0 && n.dir < 9 { ways[(n.color * 9 + n.dir).to_u64()].push(c.pts.to_f64()) }
+    }
+    let last = if notes.len() > 0 { notes[notes.len() - 1].time } else { 0.0 }
+    let o = bsgen.js.Obj.new()
+    o.int("score", score)
+    o.int("most", top)
+    o.num("acc", acc)
+    o.num("fc_acc", fc)
+    o.text("rank", grade(acc))
+    o.int("notes", notes.len().to_i64() - kinds[3])
+    o.int("good", kinds[0])
+    o.int("missed", kinds[2])
+    o.int("bad", kinds[1])
+    o.int("bombs", kinds[3])
+    o.count("walls", r.walls.len())
+    o.int("max_combo", longest)
+    o.flag("full_combo", slips.len() == 0)
+    o.int("perfect_streak", streaks)
+    o.count("perfect", bsgen.num.count(full, { x => x == 115.0 }))
+    o.raw("average", mean(full))
+    o.flag("failed", lowest <= 0.0)
+    o.num("lowest_energy", std.num.max(lowest, 0.0))
+    o.num("seconds", if r.frames.len() > 0 { r.frames[r.frames.len() - 1].time } else { 0.0 })
+    o.count("pauses", bsgen.num.count(r.pauses, { p => p.1 >= 0.0 && p.1 <= last }))
+    o.raw("hands", bsgen.js.array([hand(r.notes, cuts, 0), hand(r.notes, cuts, 1)]))
+    o.raw("grid", bsgen.js.array([bsgen.js.array([mean(grid[y * 4 + x]) for x in 0..4u64]) for y in 0..3u64]))
+    o.raw("grid_count", bsgen.js.array([bsgen.js.array(["${grid[y * 4 + x].len()}" for x in 0..4u64]) for y in 0..3u64]))
+    o.raw("ways", bsgen.js.array([bsgen.js.array([mean(ways[h * 9 + d]) for d in 0..9u64]) for h in 0..2u64]))
+    o.raw("spread", if full.len() > 0 { bsgen.js.numbers(bsgen.num.histogram(full, [69.5 + i.to_f64() for i in 0..47u64])) } else { "[]" })
+    o.count("below", bsgen.num.count(full, { x => x < 70.0 }))
+    o.raw("timing", bsgen.js.numbers(bsgen.num.histogram(dev, [-82.5 + 5.0 * i.to_f64() for i in 0..34u64])))
+    o.raw("line", thin(line))
+    slips.truncate(200)
+    o.raw("slips", bsgen.js.array(slips))
+    o.raw("body", body(r))
+    Stats { acc, fc_acc: fc, score, most: top, json: o.done() }
+}
+
+fn slip(t: f64, kind: str, color: i64) -> str {
+    let o = bsgen.js.Obj.new()
+    o.num("time", bsgen.num.round_to(t, 2))
+    o.text("kind", kind)
+    if color == 0 || color == 1 { o.int("hand", color) } else { o.null("hand") }
+    o.done()
+}
+
+/// How the player moved.
+fn body(r: bsgen.bsor.Replay) -> str {
+    let n = r.frames.len()
+    let head = [[f.pose[0][k] for f in r.frames] for k in 0..3u64]
+    let distance: Vec<f64> = []
+    let fastest: Vec<str> = []
+    for h in 1..3u64 {
+        let path: Vec<f64> = []
+        let speed: Vec<f64> = []
+        for i in 1..n {
+            let (a, b) = (r.frames[i - 1], r.frames[i])
+            let d = bsgen.space.long([b.pose[h][0] - a.pose[h][0], b.pose[h][1] - a.pose[h][1], b.pose[h][2] - a.pose[h][2]])
+            path.push(d)
+            speed.push(d / std.num.max(b.time - a.time, 1e-3))
+        }
+        distance.push(bsgen.num.sum(path))
+        fastest.push(if speed.len() > 0 { bsgen.js.number(bsgen.num.percentile(speed, 99.9)) } else { "null" })
+    }
+    let o = bsgen.js.Obj.new()
+    o.num("height", if r.heights.len() > 0 { bsgen.num.mean([h.0 for h in r.heights]) } else { r.about.height })
+    o.raw("head", bsgen.js.array([mean(h) for h in head]))
+    if n == 0 {
+        o.null("sway")
+    } else {
+        o.num("sway", bsgen.num.std_dev(head[0]))
+    }
+    o.raw("distance", bsgen.js.numbers(distance))
+    o.raw("fastest", bsgen.js.array(fastest))
+    if n == 0 {
+        o.null("lean")
+        o.null("lowest")
+    } else {
+        o.num("lean", bsgen.num.max_f([x.abs() for x in head[0]]))
+        o.num("lowest", bsgen.num.min_f(head[1]))
+    }
+    o.done()
+}

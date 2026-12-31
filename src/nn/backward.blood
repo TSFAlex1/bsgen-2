@@ -1,0 +1,288 @@
+/// Following a calculation backwards: how much every number in it, and every learned number, moved the result.
+namespace bsgen.nn
+
+/// Adds the gradient of everything `x` was made from, given that of `x`. Gradients of learned numbers add up until `take_grads`.
+pub fn Graph.backward(mut g: Graph, p: Params, x: Id, move seed: Vec<f32>) needs { std.tasks.Tasks } {
+    while g.param_grads.len() < p.all.len() { g.param_grads.push([]) }
+    g.grads = [[] for _ in 0..g.vals.len()]
+    assert seed.len() == g.vals[x.at.to_u64()].len()
+    g.grads[x.at.to_u64()] = seed
+    let i = x.at.to_u64() + 1
+    while i > 0 {
+        i -= 1
+        if g.grads[i].len() == 0 { continue }
+        let node: view Node = g.nodes[i]
+        if node.op is .Input { continue }
+        let dy = std.mem.take(mut g.grads[i])
+        back(node.op, node.rows, node.cols, dy, g.nodes, g.vals, p, g.frozen, mut g.grads, mut g.param_grads)
+    }
+}
+
+/// The gradients of all learned numbers since the last call; empty where nothing used them.
+pub fn Graph.take_grads(mut g: Graph) -> Vec<Vec<f32>> { std.mem.take(mut g.param_grads) }
+
+/// Adds `more` to a gradient that may still be empty.
+priv fn gather(mut to: Vec<f32>, more: [f32]) {
+    if to.len() == 0 {
+        append(mut to, more)
+    } else {
+        add(mut to, more)
+    }
+}
+
+priv fn room(mut to: Vec<f32>, n: u64) { if to.len() == 0 { to = Vec.filled(n, 0.0) } }
+
+/// `to += aT * b` for `a` of `rows x n` and `b` of `rows x k`.
+priv fn add_outer(rows: u64, a: [f32], n: u64, b: [f32], k: u64, mut to: Vec<f32>) needs { std.tasks.Tasks } {
+    let out = Vec.filled<f32>(n * k, 0.0)
+    let m = Packed.from_rows(b, rows, k, k)
+    mul(n, turned(a, rows, n), m, mut out)
+    gather(mut to, out)
+}
+
+priv fn sum_rows(x: [f32], d: u64, mut to: Vec<f32>) {
+    room(mut to, d)
+    for r in 0..x.len() / d { add(mut to, x[r * d..(r + 1) * d]) }
+}
+
+priv fn back(op: Op, rows: u64, cols: u64, dy: Vec<f32>, nodes: Vec<Node>, vals: Vec<Vec<f32>>, p: Params, frozen: bool,
+             mut grads: Vec<Vec<f32>>, mut pg: Vec<Vec<f32>>) needs { std.tasks.Tasks } {
+    match op {
+        .Input => {}
+        .Linear { x, w, b } => {
+            let xi = x.to_u64()
+            let k = nodes[xi].cols
+            let dx = Vec.filled<f32>(rows * k, 0.0)
+            mul(rows, dy, Packed.from_rows(p.all[w].data, cols, k, k), mut dx)
+            gather(mut grads[xi], dx)
+            if frozen { return }
+            add_outer(rows, dy, cols, vals[xi], k, mut pg[w])
+            if b is .Some(bi) { sum_rows(dy, cols, mut pg[bi]) }
+        }
+        .Embed { x, w, rows: at } => {
+            gather(mut grads[x.to_u64()], dy)
+            if frozen { return }
+            let size = p.all[w].data.len()
+            room(mut pg[w], size)
+            for i in 0..rows {
+                let r = at[i].to_u64()
+                if (r + 1) * cols <= size { add(mut pg[w][r * cols..(r + 1) * cols], dy[i * cols..(i + 1) * cols]) }
+            }
+        }
+        .Add { a, b } => {
+            gather(mut grads[a.to_u64()], dy)
+            gather(mut grads[b.to_u64()], dy)
+        }
+        .Spread { a, b, t } => {
+            gather(mut grads[a.to_u64()], dy)
+            let bi = b.to_u64()
+            room(mut grads[bi], rows / t * cols)
+            for i in 0..rows { add(mut grads[bi][i / t * cols..(i / t + 1) * cols], dy[i * cols..(i + 1) * cols]) }
+        }
+        .Scale { x, by } => {
+            let d = dy.clone()
+            scale(mut d, by)
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Columns { x, by } => {
+            let d = dy.clone()
+            for i in 0..d.len() { d[i] *= by[i % cols] }
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Mask { x, by } => {
+            let d = dy.clone()
+            for i in 0..d.len() { d[i] *= by[i] }
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Gelu { x } => {
+            let d = vals[x.to_u64()].clone()
+            gelu_slopes(mut d)
+            for i in 0..d.len() { d[i] *= dy[i] }
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Norm { x, w, b } => {
+            let d = norm_back(vals[x.to_u64()], dy, p.all[w].data, cols, mut pg[w])
+            if !frozen { sum_rows(dy, cols, mut pg[b]) }
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Conv { x, w, b, batch, stride, pad } => {
+            let xi = x.to_u64()
+            let c = nodes[xi].cols
+            let t = nodes[xi].rows / batch
+            let k = p.all[w].shape[2]
+            let steps = rows / batch
+            let seen = windows(vals[xi], batch, t, c, k, stride, pad, steps)
+            add_outer(rows, dy, cols, seen, c * k, mut pg[w])
+            sum_rows(dy, cols, mut pg[b])
+            let dw = Vec.filled<f32>(rows * c * k, 0.0)
+            mul(rows, dy, Packed.from_rows(p.all[w].data, cols, c * k, c * k), mut dw)
+            room(mut grads[xi], batch * t * c)
+            unwindow(dw, batch, t, c, k, stride, pad, steps, mut grads[xi])
+        }
+        .Depthwise { x, w, b, batch, pad, dilation } => {
+            let xi = x.to_u64()
+            let k = p.all[w].shape[2]
+            let across = turned(p.all[w].data, cols, k)
+            let dw = Vec.filled<f32>(cols * k, 0.0)
+            let t = rows / batch
+            room(mut grads[xi], rows * cols)
+            for s in 0..rows {
+                let step = s % t
+                for j in 0..k {
+                    let at = step + j * dilation
+                    if at < pad || at - pad >= t { continue }
+                    let r = (s - step + at - pad) * cols
+                    let d: [f32] = dy[s * cols..(s + 1) * cols]
+                    add_product(mut grads[xi][r..r + cols], d, across[j * cols..(j + 1) * cols])
+                    add_product(mut dw[j * cols..(j + 1) * cols], d, vals[xi][r..r + cols])
+                }
+            }
+            gather(mut pg[w], turned(dw, k, cols))
+            sum_rows(dy, cols, mut pg[b])
+        }
+        .Attend { q, k, v, batch, heads, share } => {
+            attend_back(dy, vals[q.to_u64()], vals[k.to_u64()], vals[v.to_u64()], share, batch, heads, cols, q.to_u64(), k.to_u64(), v.to_u64(), mut grads)
+        }
+        .Rope { x, batch, heads, start } => {
+            let d = dy.clone()
+            turn_all(mut d, rows / batch, cols, heads, start, true)
+            gather(mut grads[x.to_u64()], d)
+        }
+        .Cut { x, from } => {
+            let xi = x.to_u64()
+            let k = nodes[xi].cols
+            room(mut grads[xi], rows * k)
+            for r in 0..rows { add(mut grads[xi][r * k + from..r * k + from + cols], dy[r * cols..(r + 1) * cols]) }
+        }
+        .Join { parts, batch } => {
+            let at: u64 = 0
+            for b in 0..batch {
+                for x in parts {
+                    let xi = x.to_u64()
+                    let n = nodes[xi].rows / batch * cols
+                    room(mut grads[xi], nodes[xi].rows * cols)
+                    add(mut grads[xi][b * n..(b + 1) * n], dy[at..at + n])
+                    at += n
+                }
+            }
+        }
+        .Part { x, batch, from } => {
+            let xi = x.to_u64()
+            let t = nodes[xi].rows / batch
+            let n = rows / batch * cols
+            room(mut grads[xi], nodes[xi].rows * cols)
+            for b in 0..batch {
+                let at = (b * t + from) * cols
+                add(mut grads[xi][at..at + n], dy[b * n..(b + 1) * n])
+            }
+        }
+        .Shape { x } => gather(mut grads[x.to_u64()], dy)
+        .Pick { a, b, second } => {
+            room(mut grads[a.to_u64()], rows * cols)
+            room(mut grads[b.to_u64()], rows * cols)
+            for i in 0..rows {
+                let to = if second[i] { b.to_u64() } else { a.to_u64() }
+                add(mut grads[to][i * cols..(i + 1) * cols], dy[i * cols..(i + 1) * cols])
+            }
+        }
+        .Repeat { x, n } => {
+            let xi = x.to_u64()
+            room(mut grads[xi], rows / n * cols)
+            for i in 0..rows { add(mut grads[xi][i / n * cols..(i / n + 1) * cols], dy[i * cols..(i + 1) * cols]) }
+        }
+        .Pool { x, n } => {
+            let xi = x.to_u64()
+            room(mut grads[xi], rows * n * cols)
+            for i in 0..rows * n { add(mut grads[xi][i * cols..(i + 1) * cols], dy[i / n * cols..(i / n + 1) * cols]) }
+        }
+    }
+}
+
+/// Layer norm backwards; adds what the scale `w` got to `to`.
+priv fn norm_back(x: [f32], dy: [f32], w: [f32], d: u64, mut to: Vec<f32>) -> Vec<f32> {
+    room(mut to, d)
+    let out = Vec.filled<f32>(x.len(), 0.0)
+    let z = Vec.filled<f32>(d, 0.0)
+    let n = d.to_f32()
+    for r in 0..x.len() / d {
+        let row: [f32] = x[r * d..(r + 1) * d]
+        let g: [f32] = dy[r * d..(r + 1) * d]
+        let m = sum(row) / n
+        let v: f32 = 0.0
+        for e in row { v += (e - m) * (e - m) }
+        let k = 1.0 / (v / n + NORM_EPS).sqrt()
+        let mean: f32 = 0.0
+        let along: f32 = 0.0
+        for j in 0..d {
+            z[j] = (row[j] - m) * k
+            to[j] += g[j] * z[j]
+            mean += g[j] * w[j]
+            along += g[j] * w[j] * z[j]
+        }
+        mean /= n
+        along /= n
+        for j in 0..d { out[r * d + j] = k * (g[j] * w[j] - mean - z[j] * along) }
+    }
+    out
+}
+
+/// Puts what the windows of a convolution got back where they were cut from.
+priv fn unwindow(dw: [f32], batch: u64, t: u64, c: u64, k: u64, stride: u64, pad: u64, steps: u64, mut to: [f32]) {
+    for b in 0..batch {
+        for s in 0..steps {
+            let at = (b * steps + s) * c * k
+            for j in 0..k {
+                let from = s * stride + j
+                if from < pad || from - pad >= t { continue }
+                let row = (b * t + from - pad) * c
+                for i in 0..c { to[row + i] += dw[at + i * k + j] }
+            }
+        }
+    }
+}
+
+/// What one head of one sequence passes back to its questions, keys and values, one after the other.
+priv fn head_back(dy: [f32], q: [f32], k: [f32], v: [f32], share: [f32], t: u64, s: u64, dh: u64, mut out: [f32]) {
+    let by = 1.0 / dh.to_f32().sqrt()
+    let ds = Vec.filled<f32>(t * s, 0.0)
+    mul_add_here(t, dy, dh, Packed.from_cols(v, dh, s), mut ds, s)
+    for r in 0..t {
+        let a: [f32] = share[r * s..(r + 1) * s]
+        let mean = dot(ds.view_of()[r * s..(r + 1) * s], a)
+        for i in 0..s { ds[r * s + i] = a[i] * (ds[r * s + i] - mean) * by }
+    }
+    mul_add_here(t, ds, s, Packed.from_rows(k, s, dh, dh), mut out[0..t * dh], dh)
+    mul_add_here(s, turned(ds, t, s), t, Packed.from_rows(q, t, dh, dh), mut out[t * dh..(t + s) * dh], dh)
+    mul_add_here(s, turned(share, t, s), t, Packed.from_rows(dy, t, dh, dh), mut out[(t + s) * dh..(t + 2 * s) * dh], dh)
+}
+
+priv fn attend_back(dy: [f32], q: [f32], k: [f32], v: [f32], share: [f32], batch: u64, heads: u64, d: u64,
+                    qi: u64, ki: u64, vi: u64, mut grads: Vec<Vec<f32>>) needs { std.tasks.Tasks } {
+    let t = q.len() / d / batch
+    let s = k.len() / d / batch
+    let dh = d / heads
+    let size = (t + 2 * s) * dh
+    let all = Vec.filled<f32>(batch * heads * size, 0.0)
+    std.tasks.par_for_chunks_mut<f32>(mut all, size, { i: u64, mut part: [f32] =>
+        let b = i / heads
+        let at = i % heads * dh
+        head_back(head_of(dy, b * t, t, d, at, dh), head_of(q, b * t, t, d, at, dh), head_of(k, b * s, s, d, at, dh), head_of(v, b * s, s, d, at, dh),
+                  share[i * t * s..(i + 1) * t * s], t, s, dh, mut part)
+    })
+    let from: [f32] = all
+    room(mut grads[qi], q.len())
+    unhead(from, size, 0, t, batch, heads, dh, mut grads[qi])
+    room(mut grads[ki], k.len())
+    unhead(from, size, t * dh, s, batch, heads, dh, mut grads[ki])
+    room(mut grads[vi], v.len())
+    unhead(from, size, (t + s) * dh, s, batch, heads, dh, mut grads[vi])
+}
+
+/// Adds tables of single heads to a table that holds the heads side by side.
+priv fn unhead(from: [f32], size: u64, skip: u64, t: u64, batch: u64, heads: u64, dh: u64, mut to: [f32]) {
+    for b in 0..batch { for h in 0..heads { for r in 0..t {
+        let a = (b * heads + h) * size + skip + r * dh
+        let z = (b * t + r) * heads * dh + h * dh
+        add(mut to[z..z + dh], from[a..a + dh])
+    } } }
+}

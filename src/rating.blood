@@ -1,0 +1,101 @@
+/// A guess at the star rating of a map that nobody has rated: the difficulty, and how much tech and passing it asks for.
+namespace bsgen.rating
+
+/// Where the saber points for every cut; a dot has none.
+const TURN: [f64; 8] = [180.0, 0.0, 270.0, 90.0, 225.0, 135.0, 315.0, 45.0]
+
+priv fn share(x: u64, of: u64) -> f64 { if of == 0 { 0.0 } else { x.to_f64() / of.to_f64() } }
+
+priv fn pct(xs: [f64], q: f64) -> f64 { if xs.len() == 0 { 0.0 } else { bsgen.num.percentile(xs, q) } }
+
+/// What the trees look at. The notes have to be in the order of `bsgen.labeler.order`.
+pub fn features(notes: [bsgen.Note], njs: f64) -> Vec<f64> {
+    let lab = bsgen.labeler.by_rule(notes)
+    let n = notes.len()
+    let t = [x.time for x in notes]
+    let dur = if n > 0 { std.num.max(t[n - 1] - t[0], 1.0) } else { 1.0 }
+    let out: Vec<f64> = [n.to_f64() / dur, dur, njs]
+    for w in [2.0f64, 8.0] {
+        let k = [(bsgen.num.search_left(t, t[i] + w) - i).to_f64() / w for i in 0..n]
+        out.push(pct(k, 90.0))
+        out.push(if n > 0 { bsgen.num.max_f(k) } else { 0.0 })
+    }
+    out.push(share(bsgen.num.count(notes, { x => x.dir == 8 }), n))
+    let rates: [f64; 2] = [0.0, 0.0]
+    let gaps: Vec<f64> = []
+    let dists: Vec<f64> = []
+    let speeds: Vec<f64> = []
+    let angles: Vec<f64> = []
+    let resets: u64 = 0
+    for h in 0..2u64 {
+        let new: Vec<u64> = [i for i in 0..n if notes[i].color == h.to_i64() && lab[i] != bsgen.labeler.JOIN]
+        rates[h] = new.len().to_f64() / dur
+        if new.len() < 3 { continue }
+        for k in 1..new.len() {
+            let a = notes[new[k - 1]]
+            let b = notes[new[k]]
+            let gap = b.time - a.time
+            let (dx, dy) = ((b.line - a.line).to_f64(), (b.layer - a.layer).to_f64())
+            let dist = (dx * dx + dy * dy).sqrt()
+            gaps.push(gap)
+            dists.push(dist)
+            speeds.push(dist / std.num.max(gap, 0.05))
+            if a.dir < 8 && b.dir < 8 {
+                let turn = TURN[bsgen.num.clip_i(b.dir, 0, 7).to_u64()] - TURN[bsgen.num.clip_i(a.dir, 0, 7).to_u64()]
+                angles.push((bsgen.num.fmod(turn + 180.0, 360.0) - 180.0).abs())
+            }
+            if lab[new[k - 1]] == lab[new[k]] { resets += 1 }
+        }
+    }
+    out.push(rates[0] + rates[1])
+    out.push(std.num.max(rates[0], rates[1]))
+    out.push(pct(gaps, 10.0))
+    out.push(pct(gaps, 50.0))
+    for q in [50.0f64, 90.0] {
+        out.push(pct(dists, q))
+        out.push(pct(speeds, q))
+        out.push(pct(angles, q))
+    }
+    out.push(resets.to_f64() / std.num.max(gaps.len(), 1).to_f64())
+    out.push(share(bsgen.num.count(lab, { x => x == bsgen.labeler.JOIN }), n))
+    let blue: Vec<bsgen.Note> = [x for x in notes if x.color == 1]
+    let at = [x.time for x in blue]
+    let crossed: u64 = 0
+    if blue.len() > 0 {
+        for r in notes {
+            if r.color != 0 { continue }
+            let j = std.num.min(bsgen.num.search_left(at, r.time), blue.len() - 1)
+            if (at[j] - r.time).abs() < 0.25 && r.line > blue[j].line { crossed += 1 }
+        }
+    }
+    out.push(crossed.to_f64() / dur)
+    [x.to_f32().to_f64() for x in out]
+}
+
+pub struct Rater {
+    stars: bsgen.forest.Trees
+    tech: bsgen.forest.Trees
+    pass: bsgen.forest.Trees
+}
+
+@derive(Copy)
+pub struct Rating {
+    pub stars: f64
+    pub tech: f64
+    pub pass: f64
+}
+
+pub fn load(path: str) -> Rater needs { std.sys.Fs } fails { std.sys.IoError, bsgen.npz.BadArray } {
+    let a = bsgen.npz.load(path)?
+    Rater { stars: bsgen.forest.from(a, "stars")?, tech: bsgen.forest.from(a, "tech")?, pass: bsgen.forest.from(a, "pass")? }
+}
+
+/// The rating of these notes, which need their times; none for a map with hardly any notes.
+pub fn Rater.rate(r: Rater, notes: [bsgen.Note], njs: f64) -> Option<Rating> {
+    let real: Vec<bsgen.Note> = [n for n in notes if n.color < 2]
+    if real.len() < 20 { return .None }
+    let x = features([real[i] for i in order(real)], if njs == 0.0 { 16.0 } else { njs })
+    .Some(Rating { stars: r.stars.raw(x)[0], tech: r.tech.raw(x)[0], pass: r.pass.raw(x)[0] })
+}
+
+priv fn order(notes: [bsgen.Note]) -> Vec<u64> { bsgen.labeler.order(notes) }

@@ -1,0 +1,229 @@
+/// Trains the rhythm model further, from bsgen 1.5's, with an input for the finer detail of the sound added.
+namespace bsgen.train
+
+pub struct RhythmPlan {
+    pub data: str
+    pub out: str
+    pub init: Option<str> = .None
+    pub epochs: f64 = 3.0
+    /// Stop after this long; the learning rate follows the clock.
+    pub minutes: Option<f64> = .None
+    pub batch: u64 = 8
+    pub accum: u64 = 1
+    pub crop: i64 = 512
+    pub rate: f64 = 0.00004
+    /// For the new detail input.
+    pub new_rate: f64 = 0.0004
+    /// Up to this share of the past beats are the model's own instead of the mapper's.
+    pub own: f64 = 0.8
+    pub eval_every: f64 = 10.0
+    pub eval_maps: u64 = 64
+    pub resume: bool = false
+}
+
+/// Beats the past is moved by, to find out what the model hears by itself.
+const LOST: u64 = 37
+
+/// A layer that starts the way PyTorch's do.
+fn fresh(shape: Vec<u64>, from: u64, mut rng: std.rand.Rng) -> bsgen.nn.Tensor {
+    let t = bsgen.nn.Tensor.zeros(shape)
+    let most = (1.0 / from.to_f64().sqrt()).to_f32()
+    for x in mut t.data { x = rng.range_f32(-most, most) }
+    t
+}
+
+/// A rhythm model with the detail input. Where that is new it starts at zero, so the first step is exactly the model it was.
+pub fn with_detail(path: str) -> bsgen.rhythm_model.RhythmModel needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } {
+    let (p, about) = bsgen.nn.open_model(path)?
+    let c = (about.get_view("config") ?? about).to_owned()
+    if bsgen.js.int_or(c, "detail", 0) > 0 { return bsgen.rhythm_model.RhythmModel.build(p, about)? }
+    let k = bsgen.rhythm.DETAIL_DIM
+    let d = bsgen.js.int_or(c, "d", 384).to_u64()
+    let rng = std.rand.seeded(0)
+    p.add("detail_stem.0.weight", fresh([64, k, 5], k * 5, mut rng))
+    p.add("detail_stem.0.bias", fresh([64], k * 5, mut rng))
+    p.add("detail_stem.2.weight", fresh([64, 64, 5], 320, mut rng))
+    p.add("detail_stem.2.bias", fresh([64], 320, mut rng))
+    p.add("detail_in.weight", bsgen.nn.Tensor.zeros([d, PER_BEAT * 64]))
+    p.add("detail_in.bias", bsgen.nn.Tensor.zeros([d]))
+    let config = with_facts(c, [("detail", "$k")])
+    let more = bsgen.js.parse(with_facts(about, [("config", config)])) ?? about
+    bsgen.rhythm_model.RhythmModel.build(p, more)?
+}
+
+/// The words of a model, from what is told about it.
+pub fn words_of(m: bsgen.rhythm_model.RhythmModel) -> Words { Words.new([[x.to_i64() for x in bsgen.js.nums(p)] for p in bsgen.js.list(m.about, "patterns")]) }
+
+/// The beats before each beat, partly swapped for what the model itself would have written there, and now and then a stretch from elsewhere
+/// in the song. When it writes a song nobody hands it a person's last beats, and one that only ever saw those learns to carry them on
+/// instead of listening: it guesses the next beat better and writes worse songs.
+pub fn own_past(scores: [f32], cols: u64, prev: [u32], most: f64, stray: f64, mut rng: std.rand.Rng) -> Vec<u32> {
+    let t = prev.len()
+    let out = prev.to_vec()
+    let share = most * rng.unit()
+    for i in 1..t {
+        if rng.unit() >= share { continue }
+        let x = scores[(i - 1) * cols..i * cols]
+        let (top, whole) = spread_of(x)
+        let at = rng.unit() * whole
+        let k = 0u64
+        for j in 0..cols {
+            k = j
+            at -= (x[j] - top).exp().to_f64()
+            if at < 0.0 { break }
+        }
+        out[i] = k.to_u32()
+    }
+    if rng.unit() < stray && t > 64 {
+        let k = rng.range_u64(8, 49)
+        let to = rng.range_u64(1, t - k)
+        let from = rng.range_u64(1, t - k)
+        for j in 0..k { out[to + j] = prev[from + j] }
+    }
+    out
+}
+
+fn some_beats(o: RhythmPlan, d: bsgen.maps.Diff, w: Words, seed: u64) -> Option<Beats> needs { std.sys.Fs } {
+    let .Some(file) = song_of(o.data, d) else { return .None }
+    let rng = std.rand.seeded(seed)
+    .Some(beats_of(file, d, w, true, o.crop, true, mut rng))
+}
+
+/// The model's summed surprise at one song. With `by` it learns from it, that many times.
+pub fn learn_song(m: bsgen.rhythm_model.RhythmModel, mut g: bsgen.nn.Graph, b: Beats, prev: Vec<u32>, by: Option<f64>) -> f64 needs { std.tasks.Tasks } {
+    g.clear()
+    let far = m.encode(mut g, b.wish)
+    let y = m.decode(mut g, far, prev, 1, .None)
+    let (sum, seed) = surprise(g.value(y), g.cols(y), b.target, b.weight, by ?? 0.0)
+    if by is .Some(_) { g.backward(m.p, y, seed) }
+    sum
+}
+
+fn total(xs: [f32]) -> f64 {
+    let s = 0.0f64
+    for x in xs { s += x.to_f64() }
+    s
+}
+
+/// Surprise per beat over songs it hasn't seen, after the mapper's own last beats, and when those are from elsewhere in the song so that only
+/// the music helps.
+pub fn test_rhythm(m: bsgen.rhythm_model.RhythmModel, data: str, rows: [bsgen.maps.Diff], w: Words) -> (f64, f64) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (a, b, n) = (0.0f64, 0.0f64, 0.0f64)
+    let g = bsgen.nn.Graph.new(false)
+    let rng = std.rand.seeded(0)
+    for d in rows {
+        let .Some(file) = song_of(data, d) else { continue }
+        let x = beats_of(file, d, w, false, 768, m.detail > 0, mut rng)
+        a += learn_song(m, mut g, x, x.prev, .None)
+        let t = x.prev.len()
+        b += learn_song(m, mut g, x, [x.prev[(i + t - LOST % t) % t] for i in 0..t], .None)
+        n += total(x.weight)
+    }
+    (a / std.num.max(n, 1.0), b / std.num.max(n, 1.0))
+}
+
+/// What picks the best step. The first alone went on falling all night while the songs the model wrote got worse: it was learning to copy the
+/// beats before. So hearing the song counts as well.
+fn rhythm_score(held: f64, alone: f64) -> f64 { 0.7 * held + 0.3 * alone }
+
+pub fn train_rhythm(o: RhythmPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped, bsgen.nn.BadModel, std.Malformed } {
+    let from = if o.init is .Some(p) { p } else { bsgen.hub.start("rhythm")? }
+    let m = with_detail(from)?
+    let w = words_of(m)
+    let rows = bsgen.maps.split(o.data, "train")
+    let rng = std.rand.seeded(0)
+    let kept = bsgen.maps.split(o.data, "val")
+    let held: Vec<bsgen.maps.Diff> = [kept[i].clone() for i in first_of(mixed_up(kept.len(), mut rng), o.eval_maps)]
+    if rows.len() < o.batch || held.len() == 0 { fail CantTrain { why: "This needs more maps. Download at least a few hundred first." } }
+    let log = Log.new(o.out)?
+    let avg = Average.new(m.p, 0.998)
+    let opt = Adam { base: o.rate, fast: "detail", fast_rate: o.new_rate }
+    let step = 0u64
+    let best = std.f64.INFINITY
+    let last = "${o.out}/last.safetensors"
+    if o.resume && load_state(last, mut m.p, mut avg, mut opt) is .Some(v) {
+        step = bsgen.js.int_or(v, "step", 0).to_u64()
+        best = bsgen.js.num_or(v, "best", std.f64.INFINITY)
+        avg.n = step.to_f64()
+    }
+    let total_steps = std.num.max((o.epochs * rows.len().to_f64() / o.batch.to_f64() / o.accum.to_f64()).floor(), 1.0)
+    log.put([("event", s("start")), ("device", s("cpu")), ("train", "${rows.len()}"), ("held", "${held.len()}"), ("steps", if o.minutes is .None { n(total_steps) } else { "null" })])
+    let (base, alone) = test_rhythm(m, o.data, held, w)
+    log.put([("event", s("eval")), ("step", "$step"), ("held", n(base)), ("alone", n(alone)), ("note", s("before training"))])
+    let shown = base
+    let seen = bsgen.paths.now()
+    let clock = bsgen.live.Clock.new(o.minutes ?? 1_000_000_000.0, 0.0, .None)
+    let after = bsgen.pace.checking("rhythm", bsgen.pace.CHECKED * 2.0)
+    let misses = 0u64
+    let part = 0.0f64
+    let g = bsgen.nn.Graph.new(true)
+    g.drop = 0.1
+    g.seed(1)
+    let quiet = bsgen.nn.Graph.new(false)
+    // one difficulty of each star level is as welcome as another, whatever the set holds
+    let bin: Vec<u64> = [bsgen.num.clip(d.stars.floor(), 0.0, 15.0).to_u64() for d in rows]
+    let many = Vec.filled(16, 0.0f64)
+    for b in bin { many[b] += 1.0 }
+    let like: Vec<f64> = [1.0 / many[b].sqrt() for b in bin]
+    let run: Vec<f64> = []
+    let done = false
+    while !done {
+        for batches_of in batches(weighted(like, std.num.max(rows.len(), o.batch * o.accum), mut rng), o.batch * o.accum) {
+            for chunk in batches(batches_of.clone(), o.batch) {
+                let want: Vec<(u64, u64)> = [(i, rng.next()) for i in chunk]
+                let made: Vec<Option<Beats>> = std.tasks.par_map(want, { x => some_beats(o, rows[x.0], w, x.1) })
+                let items: Vec<Beats> = []
+                for x in move made { match move x { .Some(y) => items.push(y), .None => () } }
+                let count = 0.0f64
+                for x in items { count += total(x.weight) }
+                let sum = 0.0f64
+                for x in items {
+                    let prev = x.prev.clone()
+                    if o.own > 0.0 {
+                        quiet.clear()
+                        let far = m.encode(mut quiet, x.wish)
+                        let y = m.decode(mut quiet, far, prev, 1, .None)
+                        prev = own_past(quiet.value(y), quiet.cols(y), x.prev, o.own, 0.2, mut rng)
+                    }
+                    sum += learn_song(m, mut g, x, prev, .Some(1.0 / std.num.max(count, 1.0) / o.accum.to_f64()))
+                }
+                run.push(sum / std.num.max(count, 1.0))
+            }
+            let left = if o.minutes is .Some(_) { clock.left() * 60.0 } else { clock.spent() * 60.0 / std.num.max(part, 0.001) * (1.0 - part) }
+            let now = clock.part(.Some(left + after))
+            part = if !(o.minutes is .None) || bsgen.live.over() { now } else { std.num.min(step.to_f64() / total_steps, 1.0) }
+            opt.step(mut m.p, g.take_grads(), part)
+            avg.update(m.p)
+            step += 1
+            if step % 25 == 0 || step == 1 {
+                if !(o.minutes is .None) || part > 0.02 { bsgen.pace.tell(left + after, "work") }
+                log.put([("event", s("train")), ("step", "$step"), ("loss", n(recent(run, 100))), ("lr", bsgen.js.number(o.rate * schedule((part * 10000.0).floor(), 10000.0))), ("part", n(part))])
+            }
+            done = part >= 1.0
+            if done || bsgen.paths.now() - seen > o.eval_every * 60.0 {
+                avg.swap(mut m.p)
+                let (now_held, now_alone) = test_rhythm(m, o.data, held, w)
+                let v = rhythm_score(now_held, now_alone)
+                log.put([("event", s("eval")), ("step", "$step"), ("held", n(now_held)), ("alone", n(now_alone)), ("before", n(base))])
+                misses = if v < best { 0 } else { misses + 1 }
+                if v < best {
+                    best = v
+                    shown = now_held
+                    save("${o.out}/best.safetensors", m.p, with_facts(m.about, [("step", "$step"), ("held", n(now_held)), ("before", n(base))]))?
+                }
+                avg.swap(mut m.p)
+                save_state(last, m.p, avg, opt, "{\"step\":$step,\"best\":${bsgen.js.number(best)}}")?
+                seen = bsgen.paths.now()
+                done = done || bsgen.live.enough(misses)
+            }
+            if done { break }
+        }
+    }
+    log.put([("event", s("done")), ("step", "$step"), ("best", n(shown)), ("before", n(base))])
+    bsgen.paths.write("${o.out}/result.json", "{\"before\":${n(base)},\"after\":${n(shown)},\"steps\":$step,\"maps\":${rows.len()}}")?
+}
+
+pub fn first_of(move xs: Vec<u64>, most: u64) -> Vec<u64> {
+    if xs.len() > most { xs.truncate(most) }
+    xs
+}

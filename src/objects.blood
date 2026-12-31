@@ -1,0 +1,143 @@
+/// What a Beat Saber difficulty is made of, and the tempo that turns its beats into seconds.
+namespace bsgen
+
+/// A block to cut. `dir` is the game's cut direction, 8 for a dot.
+@derive(Copy)
+pub struct Note {
+    pub beat: f64
+    pub time: f64 = 0.0
+    pub line: i64
+    pub layer: i64
+    pub color: i64
+    pub dir: i64
+    pub angle: i64 = 0
+}
+
+@derive(Copy)
+pub struct Bomb {
+    pub beat: f64
+    pub time: f64 = 0.0
+    pub line: i64
+    pub layer: i64
+}
+
+/// `duration` is in beats; `end` is in seconds, once it has been worked out.
+@derive(Copy)
+pub struct Wall {
+    pub beat: f64
+    pub time: f64 = 0.0
+    pub duration: f64
+    pub line: i64
+    pub layer: i64
+    pub width: i64
+    pub height: i64
+    pub end: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Arc {
+    pub beat: f64
+    pub color: i64
+    pub line: i64
+    pub layer: i64
+    pub dir: i64
+    pub mult: f64 = 1.0
+    pub tail_beat: f64
+    pub tail_line: i64
+    pub tail_layer: i64
+    pub tail_dir: i64
+    pub tail_mult: f64 = 1.0
+    pub mid: i64 = 0
+}
+
+@derive(Copy)
+pub struct Chain {
+    pub beat: f64
+    pub color: i64
+    pub line: i64
+    pub layer: i64
+    pub dir: i64
+    pub tail_beat: f64
+    pub tail_line: i64
+    pub tail_layer: i64
+    pub slices: i64
+    pub squish: f64
+}
+
+/// One event of the lights: when, which group, what it does.
+@derive(Copy)
+pub struct Light {
+    pub beat: f64
+    pub group: i64
+    pub value: i64
+}
+
+@derive(Copy)
+pub struct TempoChange {
+    pub beat: f64
+    pub bpm: f64
+}
+
+/// The tempo of a whole map: from every `beats[i]` on it runs at `bpms[i]`, which is reached after `secs[i]`.
+pub struct TempoMap {
+    pub beats: Vec<f64>
+    pub bpms: Vec<f64>
+    pub secs: Vec<f64>
+}
+
+pub fn TempoMap.new(bpm: f64, changes: [TempoChange]) -> TempoMap {
+    let given: Vec<TempoChange> = [c for c in changes if c.bpm > 0.0 && c.beat >= 0.0]
+    given.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.beat, b.beat)
+        if first is .Equal { bsgen.num.cmp_f(a.bpm, b.bpm) } else { first }
+    })
+    let points: Vec<TempoChange> = []
+    if given.len() == 0 || given[0].beat > 0.0 { points.push(TempoChange { beat: 0.0, bpm }) }
+    points.append_move(given)
+    let secs: Vec<f64> = [0.0]
+    for i in 1..points.len() { secs.push(secs[i - 1] + (points[i].beat - points[i - 1].beat) * 60.0 / points[i - 1].bpm) }
+    TempoMap { beats: [p.beat for p in points], bpms: [p.bpm for p in points], secs }
+}
+
+/// The stretch of steady tempo that `x` falls in, by its place in `starts`.
+priv fn stretch(starts: [f64], x: f64) -> u64 {
+    let i = bsgen.num.search_right(starts, x)
+    if i == 0 { 0 } else { i - 1 }
+}
+
+pub fn TempoMap.to_seconds(t: TempoMap, beat: f64) -> f64 {
+    let i = stretch(t.beats, beat)
+    t.secs[i] + (beat - t.beats[i]) * 60.0 / t.bpms[i]
+}
+
+pub fn TempoMap.to_beats(t: TempoMap, sec: f64) -> f64 {
+    let i = stretch(t.secs, sec)
+    t.beats[i] + (sec - t.secs[i]) * t.bpms[i] / 60.0
+}
+
+pub fn TempoMap.has_changes(t: TempoMap) -> bool { t.bpms.len() > 1 }
+
+/// The tempo changes a level file needs: none for a steady song.
+pub fn TempoMap.changes(t: TempoMap) -> Vec<TempoChange> {
+    if !t.has_changes() { return [] }
+    [TempoChange { beat: t.beats[i], bpm: t.bpms[i] } for i in 0..t.bpms.len()]
+}
+
+/// A list without the things at these places.
+pub fn without<T: Copy>(xs: [T], places: [u64]) -> Vec<T> {
+    let gone = Vec.filled(xs.len(), false)
+    for i in places { gone[i] = true }
+    [xs[i] for i in 0..xs.len() if !gone[i]]
+}
+
+/// Notes in order of time, and at the same time by hand, lane, row and cut.
+pub fn sort_notes(mut notes: Vec<Note>) {
+    notes.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.time, b.time)
+        if !(first is .Equal) { first } else {
+            let x = (a.color, a.line, a.layer, a.dir)
+            let y = (b.color, b.line, b.layer, b.dir)
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+    })
+}

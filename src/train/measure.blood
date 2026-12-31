@@ -1,0 +1,123 @@
+/// Measures people's maps for the tables that ship with the app: what is usual for each number, which hand moves people map, and who is vouched for.
+namespace bsgen.measure
+
+const BANDS: [f64; 12] = [0.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.5, 20.0]
+
+fn sorted_notes(l: bsgen.songfile.Level) -> Vec<bsgen.Note> {
+    let notes = l.notes.clone()
+    bsgen.sort_notes(mut notes)
+    notes
+}
+
+fn numbers_of(data: str, d: bsgen.maps.Diff) -> Option<bsgen.analysis.Measured> needs { std.sys.Fs } {
+    let .Some(file) = bsgen.train.song_of(data, d) else { return .None }
+    let l: view bsgen.songfile.Level = file.levels[0]
+    if l.notes.len() < 2 || l.beats.len() < 2 { return .None }
+    let bpm = 60.0 / bsgen.num.median(bsgen.num.diff(l.beats))
+    let parts = bsgen.ranked.Parts { notes: sorted_notes(l), bombs: l.bombs.clone(), walls: l.walls.clone(), arcs: [], chains: [] }
+    .Some(bsgen.analysis.measure(parts, if d.njs > 0.0 { d.njs } else { 16.0 }, bpm, d.name, bsgen.rhythm.accents(file.mel).at, 0.0))
+}
+
+/// The 10th, 50th and 90th percent of every number for each band of stars, as `bsgen.norms` reads them.
+pub fn norms_of(got: [(f64, bsgen.analysis.Measured)]) -> str {
+    let o = bsgen.js.Obj.new()
+    o.raw("bands", bsgen.js.numbers(BANDS))
+    o.count("maps", got.len())
+    let all = bsgen.js.Obj.new()
+    for (key, _, _) in bsgen.analysis.LABELS {
+        let rows: Vec<str> = []
+        for b in 0..BANDS.len() - 1 {
+            let v: Vec<f64> = []
+            let n: u64 = 0
+            for (stars, m) in got {
+                if stars < BANDS[b] || stars >= BANDS[b + 1] { continue }
+                n += 1
+                if m.get(key) is .Some(x) { v.push(x) }
+            }
+            rows.push(if n >= 20 && v.len() > 0 { bsgen.js.numbers([bsgen.num.round_to(bsgen.num.percentile(v, q), 4) for q in [10.0f64, 50.0, 90.0]]) } else { "null" })
+        }
+        all.raw(key, bsgen.js.array(rows))
+    }
+    o.raw("metrics", all.done())
+    o.done()
+}
+
+/// Measures up to `limit` difficulties for the app's "against human maps" view.
+pub fn norms(data: str, limit: u64) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError } {
+    let rows = bsgen.maps.split(data, "train")
+    let rng = std.rand.seeded(0)
+    let some: Vec<bsgen.maps.Diff> = [rows[i].clone() for i in bsgen.train.first_of(bsgen.train.mixed_up(rows.len(), mut rng), limit)]
+    let got: Vec<(f64, bsgen.analysis.Measured)> = []
+    let i: u64 = 0
+    for x in move std.tasks.par_map_dynamic(some, 1, { d => numbers_of(data, d) }) {
+        match move x { .Some(m) => got.push((some[i].stars, m)), .None => () }
+        i += 1
+    }
+    if got.len() == 0 {
+        bsgen.Watch.say("There are no maps to measure yet.")
+        return
+    }
+    bsgen.paths.write("${bsgen.hub.root()}/assets/norms.json", norms_of(got))?
+    bsgen.Watch.say("${got.len()} difficulties measured, per band: ${bsgen.js.numbers(bsgen.num.histogram([x.0 for x in got], BANDS))}")
+}
+
+fn moves_of(data: str, d: bsgen.maps.Diff) -> (Vec<u64>, Vec<u64>) needs { std.sys.Fs } {
+    let .Some(file) = bsgen.train.song_of(data, d) else { return ([], []) }
+    let notes = sorted_notes(file.levels[0])
+    let (one, two) = bsgen.playtest.moves(notes, bsgen.checks.swings(notes))
+    ([m.at for m in one], [m.at for m in two])
+}
+
+/// Counts which hand moves people map, so that the playtest can tell an odd one. A move is where and how a hand cuts next, given where and how it
+/// cut last and how long ago. Left hands are mirrored onto the right.
+pub fn moves(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError, bsgen.npz.BadArray } {
+    let rows = bsgen.maps.split(data, "train")
+    if rows.len() == 0 {
+        bsgen.Watch.say("There are no maps to measure yet.")
+        return
+    }
+    let one = Vec.filled<f64>(bsgen.playtest.SHAPE_ONE, 0.0)
+    let pair = Vec.filled<f64>(bsgen.playtest.SHAPE_PAIR, 0.0)
+    for x in std.tasks.par_map_dynamic(rows, 8, { d => moves_of(data, d) }) {
+        for k in x.0 { one[k] += 1.0 }
+        for k in x.1 { pair[k] += 1.0 }
+    }
+    let (n, m) = (bsgen.num.sum(one), bsgen.num.sum(pair))
+    let a = bsgen.npz.Arrays.new()
+    a.all.insert("one", bsgen.npz.Array { shape: [5, 12, 9, 12, 9], data: one })
+    a.all.insert("pair", bsgen.npz.Array { shape: [12, 9, 12, 9], data: pair })
+    std.sys.Fs.write_atomic("${bsgen.hub.root()}/assets/moves.npz", bsgen.npz.write(a, ["one", "pair"])?)?
+    bsgen.Watch.say("${n.to_u64()} moves and ${m.to_u64()} pairs from ${rows.len()} difficulties")
+}
+
+/// Which mappers BeatSaver has verified and which maps its curators picked. The list of all maps doesn't say, so both are looked up here.
+pub fn vouched(data: str) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.Stopped, bsgen.parquet.BadTable, std.sys.IoError, bsgen.npz.BadArray } {
+    let ids = bsgen.num.unique([m.uploader for m in bsgen.catalog.table(bsgen.catalog.snapshot(data)?)?])
+    let people: Vec<f64> = []
+    let i: u64 = 0
+    while i < ids.len() {
+        let some = std.text.join(["$x" for x in ids.view_of()[i..std.num.min(i + 50, ids.len())]], ",")
+        i += 50
+        let got = bsgen.catalog.ask("${bsgen.catalog.API}/users/ids/$some", 4)?
+        let users: Vec<std.json.Value> = [x.to_owned() for x in bsgen.js.items(got)]
+        for k in bsgen.js.keys(got) { if got.get_view(k) is .Some(x) { users.push(x.to_owned()) } }
+        for u in users { if bsgen.js.flag(u, "verifiedMapper") { people.push(bsgen.js.num_or(u, "id", 0.0)) } }
+    }
+    let maps: Vec<f64> = []
+    let (page, pages, total) = (0i64, 1i64, 0i64)
+    while page < pages {
+        let got = bsgen.catalog.ask("${bsgen.catalog.API}/search/text/$page?sortOrder=Latest&curated=true&pageSize=100&to=${bsgen.catalog.UNSEEN_FROM.replace(":", "%3A")}", 4)?
+        if got.get_view("info") is .Some(info) && page == 0 {
+            total = bsgen.js.int_or(info, "total", 0)
+            pages = bsgen.num.ceil_div(total, 100)
+        }
+        for d in bsgen.js.list(got, "docs") { maps.push((std.num.parse_i64_radix(bsgen.js.text_or(d, "id", ""), 16) ?? continue).to_f64()) }
+        page += 1
+    }
+    let a = bsgen.npz.Arrays.new()
+    a.all.insert("mappers", bsgen.npz.Array { shape: [bsgen.num.unique_f(people).len()], data: bsgen.num.unique_f(people) })
+    a.all.insert("maps", bsgen.npz.Array { shape: [bsgen.num.unique_f(maps).len()], data: bsgen.num.unique_f(maps) })
+    let d = bsgen.npz.write(a, ["mappers", "maps"])?
+    bsgen.Watch.say("${people.len()} verified mappers, ${maps.len()} of $total curated maps, ${d.len() / 1000} KB")
+    std.sys.Fs.write_atomic("${bsgen.hub.root()}/assets/vouched.npz", d)?
+}

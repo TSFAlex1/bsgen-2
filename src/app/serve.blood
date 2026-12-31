@@ -1,0 +1,154 @@
+/// The app as it runs: the web server for the pages, the one for the preview, and what works in the background.
+namespace bsgen.serve
+
+const WORKERS: u64 = 24
+const RELAYS: u64 = 10
+
+pub struct Cant { pub why: str }
+
+fn cant(why: str) -> Cant { Cant { why: why.clone() } }
+
+/// The four numbers of an address.
+fn address(host: str) -> Option<[u8; 4]> {
+    if host == "localhost" { return .Some([127, 0, 0, 1]) }
+    let parts = host.split(".")
+    if parts.len() != 4 { return .None }
+    let out = [0u8; 4]
+    for i in 0..4u64 {
+        let .Some(n) = bsgen.js.whole(parts[i]) else { return .None }
+        if n > 255 { return .None }
+        out[i] = n.to_u8()
+    }
+    .Some(out)
+}
+
+/// Whether something answers there already.
+fn taken(port: u16) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.close_quiet(std.sys.Net.connect(.V4 { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), port }, .Some(std.os.Timespec { sec: 1, nsec: 0 }))?)
+        true
+    } catch { _ => false }
+}
+
+/// Listens on the first port from `from` to `to` that nothing has, trying so many times.
+fn first_free(at: [u8; 4], from: u16, to: u16, shared: bool, tries: u64) -> Option<std.os.Fd> needs { std.sys.Net, std.sys.Clock } {
+    for i in 0..tries {
+        if i > 0 { std.sys.Clock.sleep(std.time.millis(200)) }
+        for p in from..to + 1 {
+            let got: Option<std.os.Fd> = try { .Some(bsgen.wire.listen(at, p, shared)?) } catch { _ => .None }
+            match move got {
+                .Some(fd) => return .Some(fd)
+                .None => ()
+            }
+        }
+    }
+    .None
+}
+
+fn drop_it(move fd: Option<std.os.Fd>) needs { std.sys.Net } { match move fd { .Some(x) => std.sys.Net.close_quiet(move x), .None => () } }
+
+/// Opens the app in the browser.
+fn open_page(url: str) needs { std.sys.Process, std.sys.Env } {
+    for prog in ["xdg-open", "open"] {
+        let c = std.sys.command(prog)
+        std.sys.arg(mut c, url)
+        std.sys.timeout(mut c, 10_000_000_000)
+        if (try { std.sys.run_bytes(c, 4096)?.status is .Code { code: 0 } } catch { _ => false }) { return }
+    }
+}
+
+/// Answers one question after the other, for as long as the app runs.
+fn attend(m: std.sync.Mutex<bsgen.room.Room>, listener: Option<std.os.Fd>, here: bool, relay: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+    let .Some(l) = listener else { return }
+    while m.with({ mut r => !r.closing }) {
+        let fd = std.sys.Net.accept(l) catch { _ => {
+            std.sys.Clock.sleep(std.time.millis(50))
+            continue
+        } }
+        if relay { bsgen.wire.talk(move fd, here, { a => bsgen.relay.answer(m, a) }) } else { bsgen.wire.talk(move fd, here, { a => bsgen.routes.answer(m, a) }) }
+    }
+}
+
+/// Replaces this program with a new start of it, once the page that asked for it has its answer.
+fn start_again(host: str, port: Option<u16>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.ProcSys } {
+    std.sys.Stdio.write_out("Starting again...\n") ?? ()
+    let env = std.sys.Env.snapshot()
+    env = env.clone().set("BSGEN2_RESTARTED", "1") catch { _ => env }
+    let more: Vec<str> = ["--host", host.clone(), "--no-browser"]
+    if port is .Some(p) {
+        more.push("--port")
+        more.push("$p")
+    }
+    // the script builds the program first when an update changed it
+    let script = "${bsgen.paths.root()}/start.sh"
+    if bsgen.hub.is_file(script) {
+        let args: Vec<str> = ["sh", script]
+        args.append_cloned(more)
+        std.sys.exec_replace("/bin/sh", args, env) catch { _ => () }
+    }
+    let args: Vec<str> = [bsgen.helper.me()]
+    args.append_cloned(more)
+    std.sys.exec_replace(bsgen.helper.me(), args, env) catch { _ => () }
+}
+
+pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, std.sys.ProcSys } fails { Cant } {
+    let f = bsgen.flags.read(args, ["port", "host"], ["no-browser"]) catch { bsgen.flags.Unclear { why } => fail Cant { why } }
+    bsgen.paths.ensure() catch { _ => fail cant("The folder ${bsgen.paths.home()} can't be written to.") }
+    let mine = bsgen.options.get()
+    let asked = f.count("port", 0) catch { bsgen.flags.Unclear { why } => fail Cant { why } }
+    if asked > 65_000 { fail cant("There is no port $asked for this.") }
+    let port = (if asked > 0 { asked.to_i64() } else { mine.port }).to_u16()
+    let host = f.get("host") ?? "127.0.0.1"
+    let .Some(at) = address(host) else { fail cant("--host takes an address like 0.0.0.0.") }
+    if mine.uploads_days > 0 { let _ = bsgen.options.clear_uploads(mine.uploads_days) }
+    // whatever was left half done when the app was closed
+    std.sys.Fs.remove_tree("${bsgen.paths.home()}/tmp") ?? ()
+    for x in ["ffmpeg", "curl"] { if !bsgen.routes.has_program(x) { std.sys.Stdio.write_out("$x isn't installed. Install it, or the app can't ${if x == "curl" { "download anything" } else { "read songs" }}.\n") ?? () } }
+    let open = at[0] != 127
+    // after a restart: until the last one has let go of its address
+    let restarted = !(std.sys.Env.var_non_empty("BSGEN2_RESTARTED") is .None)
+    let everywhere = at == [0, 0, 0, 0]
+    if everywhere && !restarted && taken(port) { fail cant("Something else uses port $port already. Close it, or choose another one with --port.") }
+    let main = first_free(at, port, port, everywhere, if restarted { 100 } else { 1 })
+    if main is .None {
+        drop_it(move main)
+        fail cant("Port $port can't be used. Something else may have it: close it, or choose another one with --port.")
+    }
+    // what comes from this computer has a listener of its own, so that it can be told apart
+    let near: Option<std.os.Fd> = if everywhere { first_free([127, 0, 0, 1], port, port, true, 1) } else { .None }
+    let relay: Option<std.os.Fd> = if bsgen.relay.there() { first_free(at, port + 1, port + 29, false, 1) } else { .None }
+    let relay_port: Option<u16> = if relay is .Some(fd) { try { .Some(std.sys.Net.local_port(fd)?) } catch { _ => .None } } else { .None }
+    let room = bsgen.room.Room.new(bsgen.room.fresh("app"), port)
+    room.open = open
+    room.relay = relay_port
+    room.fixed = if asked > 0 { .Some(port) } else { .None }
+    let m = std.sync.Mutex.new(move room)
+    std.sys.Stdio.write_out("BSGen 2 is at http://127.0.0.1:$port  (Ctrl+C stops it)\n") ?? ()
+    let browser = !f.has("no-browser") && mine.open_browser
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for i in 0..WORKERS {
+            if everywhere && i % 2 == 0 { all.push(fork { attend(m, near, true, false) }) } else { all.push(fork { attend(m, main, !open, false) }) }
+        }
+        for _ in 0..RELAYS { all.push(fork { attend(m, relay, true, true) }) }
+        all.push(fork { bsgen.room.listen_to_songs(m) })
+        all.push(fork { bsgen.room.listen_to_songs(m) })
+        all.push(fork { bsgen.room.make_maps(m) })
+        all.push(fork { bsgen.room.play_maps(m) })
+        all.push(fork { bsgen.training.work(m) })
+        if browser { all.push(fork {
+            std.sys.Clock.sleep(std.time.millis(800))
+            open_page("http://127.0.0.1:$port")
+        }) }
+        // the page that asked for a restart gets its answer first
+        while m.with({ mut r => !r.again }) { std.sys.Clock.sleep(std.time.millis(200)) }
+        std.sys.Clock.sleep(std.time.millis(500))
+        start_again(host, if asked > 0 { .Some(port) } else { .None })
+        m.with({ mut r => { r.closing = true } })
+        for t in move all { t.join_ok() }
+    }
+    let _ = std.sync.Mutex.into_inner(move m)
+    drop_it(move main)
+    drop_it(move near)
+    drop_it(move relay)
+}

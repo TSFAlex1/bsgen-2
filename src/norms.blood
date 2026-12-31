@@ -1,0 +1,48 @@
+/// What human maps look like: the middle 80% of every number, for each band of stars.
+namespace bsgen.norms
+
+pub struct Norms {
+    pub bands: Vec<f64>
+    /// Per number and band the 10th, 50th and 90th percent; nothing where there were too few maps.
+    pub metrics: Map<str, Vec<Option<[f64; 3]>>>
+}
+
+pub fn Norms.none() -> Norms { Norms { bands: [], metrics: Map.new() } }
+
+pub fn parse(v: std.json.Value) -> Norms {
+    let out = Norms.none()
+    out.bands = [x.as_f64() ?? 0.0 for x in bsgen.js.list(v, "bands")]
+    if v.get_view("metrics") is .Some(m) {
+        for k in bsgen.js.keys(m) {
+            let rows: Vec<Option<[f64; 3]>> = []
+            for r in bsgen.js.list(m, k) {
+                let q = bsgen.js.nums(r)
+                rows.push(if q.len() == 3 { .Some([q[0], q[1], q[2]]) } else { .None })
+            }
+            out.metrics.insert(k.clone(), rows)
+        }
+    }
+    out
+}
+
+/// The numbers that ship with the app, or none when the file is missing.
+pub fn load(path: str) -> Norms needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return Norms.none() }
+    let .Some(v) = bsgen.js.parse(text) else { return Norms.none() }
+    parse(v)
+}
+
+/// Where maps of these stars usually are.
+pub fn Norms.range(n: Norms, key: str, stars: f64) -> Option<[f64; 3]> {
+    if n.bands.len() < 2 { return .None }
+    let b = bsgen.num.clip_i(bsgen.num.search_right(n.bands, stars).to_i64() - 1, 0, n.bands.len().to_i64() - 2).to_u64()
+    let .Some(rows) = n.metrics.get_view(key) else { return .None }
+    if b < rows.len() { rows[b] } else { .None }
+}
+
+test "the numbers of human maps are read" {
+    let n = provide { std.sys.SystemFs } { load("assets/norms.json") }
+    assert n.bands.len() == 12
+    assert n.range("nps", 5.5) is .Some(q) && q == [3.5896, 4.3992, 5.1988]
+    assert n.range("nope", 5.5) is .None
+}

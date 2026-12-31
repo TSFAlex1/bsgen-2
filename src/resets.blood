@@ -1,0 +1,227 @@
+/// Rows of bombs over the floor where both hands reset, and other reset bombs moved into the saber's way.
+namespace bsgen.resets
+
+const TICKS: f64 = bsgen.tokens.TICKS.to_f64()
+/// Beats between two cuts for a row of bombs, and when only one hand resets.
+const BEATS: f64 = 1.0
+const ALONE: f64 = 4.0
+const MIN_S: f64 = 0.3
+const FLOOR_FAR_S: f64 = 0.8
+/// How often a row comes in one bomb after the other, and how fast.
+pub const SWEEP: f64 = 0.45
+/// Beats a bomb stays away from a block in the same place.
+pub const CELL_GAP: f64 = 0.25
+const STEP_S: f64 = 0.04
+const SAME_SWING_S: f64 = 0.07
+const OTHER_S: f64 = 0.2
+const LEAD_S: f64 = 0.1
+const UP_CLEAR_S: f64 = 0.35
+/// Bombs that make a cue.
+const CUE: u64 = 4
+
+/// Two cuts of a hand that go the same way.
+@derive(Copy)
+struct Pair {
+    hand: i64
+    prev: u64
+    next: u64
+}
+
+/// What bombs have to keep clear of.
+struct Field {
+    notes: Vec<bsgen.Note>
+    walls: Vec<bsgen.Wall>
+    cell_gap: f64
+}
+
+priv fn hand_resets(notes: [bsgen.Note], h: i64, mut out: Vec<Pair>) {
+    let face: Option<bool> = .None
+    let last: Option<u64> = .None
+    for i in 0..notes.len() {
+        if notes[i].color != h { continue }
+        let d = notes[i].dir
+        if last is .Some(j) && notes[i].time - notes[j].time < SAME_SWING_S {
+            last = .Some(i)
+            continue
+        }
+        let f: Option<bool> = if d >= 8 { .None } else { .Some(bsgen.rules.is_forehand(h.to_u64(), d.to_u64())) }
+        if last is .Some(j) && f is .Some(a) && face is .Some(b) && a == b && notes[j].dir < 8 { out.push(Pair { hand: h, prev: j, next: i }) }
+        face = if f is .Some(a) { .Some(a) } else if face is .Some(b) { .Some(!b) } else { .None }
+        last = .Some(i)
+    }
+}
+
+priv fn walled(f: Field, beat: f64, col: i64) -> bool { f.walls.any({ w => w.beat - f.cell_gap <= beat && beat <= w.beat + w.duration + f.cell_gap && w.line <= col && col < w.line + w.width }) }
+
+/// Whether a bomb can go here without sitting on a note, in a wall or, with a hand, in the other hand's way.
+priv fn fits(f: Field, beat: f64, t: f64, col: i64, row: i64, h: Option<i64>) -> bool {
+    for n in f.notes {
+        if n.line != col { continue }
+        if n.layer == row && (n.beat - beat).abs() < f.cell_gap { return false }
+        if h is .Some(hand) && n.color == 1 - hand && (n.time - t).abs() < OTHER_S { return false }
+    }
+    !walled(f, beat, col)
+}
+
+/// Whether one of the bombs is where the saber goes between two cuts.
+priv fn in_path(f: Field, p: Pair, bombs: [bsgen.Bomb]) -> bool {
+    let a = f.notes[p.prev]
+    let b = f.notes[p.next]
+    for x in bombs {
+        let side = if bsgen.rules.is_down(a.dir) { x.layer <= a.layer } else if bsgen.rules.is_up(a.dir) { x.layer >= a.layer } else { true }
+        if side && (x.line == a.line || x.line == b.line) { return true }
+    }
+    false
+}
+
+/// Bombs for a finished difficulty. Notes, bombs and walls need their times.
+pub fn reset_bombs(all: [bsgen.Note], given: [bsgen.Bomb], walls: [bsgen.Wall], tempo: bsgen.TempoMap, sweep: f64, cell_gap: f64, mut rng: std.rand.Rng) -> Vec<bsgen.Bomb> {
+    let notes = all.to_vec()
+    notes.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    for n in mut notes { n.time = tempo.to_seconds(n.beat) }
+    let bombs = given.to_vec()
+    for b in mut bombs { b.time = tempo.to_seconds(b.beat) }
+    let f = Field { notes, walls: walls.to_vec(), cell_gap }
+    let pairs: Vec<Pair> = []
+    for h in 0i64..2 { hand_resets(f.notes, h, mut pairs) }
+    let drop = Vec.filled(bombs.len(), false)
+    let side: Vec<Pair> = []
+    // stretches that have got a row
+    let taken: Vec<(f64, f64)> = []
+    let new: Vec<bsgen.Bomb> = []
+    for p in pairs {
+        let b0 = f.notes[p.prev].beat
+        let b1 = f.notes[p.next].beat
+        let between: Vec<u64> = [i for i in 0..bombs.len() if bombs[i].beat > b0 && bombs[i].beat < b1]
+        if between.len() > 0 && !in_path(f, p, [bombs[i] for i in between]) { side.push(p) }
+        let spare: Vec<bsgen.Bomb> = [bombs[i] for i in between if !drop[i]]
+        if row_for(f, p, pairs, spare, taken, tempo) is .Some(row) {
+            taken.push((b0, b1))
+            new.append_copy(row)
+            for i in between { drop[i] = true }
+        }
+    }
+    let kept = into_path(f, bombs, drop, side, tempo)
+    kept.append_move(new)
+    kept.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    sweep_rows(f, mut kept, pairs, tempo, sweep, mut rng)
+    for b in mut kept { b.time = tempo.to_seconds(b.beat) }
+    unblock_up(mut kept, f.notes)
+    kept.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    kept
+}
+
+/// The row of bombs over the floor that belongs between two cuts, when there is reason and room for one.
+priv fn row_for(f: Field, p: Pair, pairs: [Pair], spare: [bsgen.Bomb], taken: [(f64, f64)], tempo: bsgen.TempoMap) -> Option<Vec<bsgen.Bomb>> {
+    let a = f.notes[p.prev]
+    let b = f.notes[p.next]
+    if !bsgen.rules.is_down(a.dir) || b.time - a.time < MIN_S { return .None }
+    let gap = b.beat - a.beat
+    let both = false
+    for o in pairs { if o.hand != p.hand && std.num.min(f.notes[o.next].beat, b.beat) - std.num.max(f.notes[o.prev].beat, a.beat) >= 0.5 * gap { both = true } }
+    let small = spare.len() > 0 && spare.len() < CUE
+    if gap < BEATS || (!both && gap < ALONE && !small) { return .None }
+    for (x, y) in taken { if a.beat < y && x < b.beat { return .None } }
+    if in_path(f, p, spare) && !small { return .None }
+    let spb = (b.time - a.time) / gap
+    let far = a.beat + gap * 2.0 / 3.0
+    let beat = std.num.max(far, b.beat - FLOOR_FAR_S / spb)
+    let up: Option<f64> = .None
+    for n in f.notes { if up is .None && n.time > a.time && bsgen.rules.is_up(n.dir) { up = .Some(n.time) } }
+    if up is .Some(t) && t - UP_CLEAR_S - 0.01 < a.time + (beat - a.beat) * spb {
+        beat = a.beat + (t - UP_CLEAR_S - 0.01 - a.time) / spb
+        if beat < a.beat + LEAD_S / spb { return .None }
+    }
+    let steps = beat * TICKS / 4.0
+    beat = (if beat < far { steps.trunc() } else { steps.round_ties_even() }) * 4.0 / TICKS
+    let t = tempo.to_seconds(beat)
+    let hand: Option<i64> = if both { .None } else { .Some(p.hand) }
+    let cols: Vec<i64> = [c for c in 0i64..4 if fits(f, beat, t, c, 0, hand)]
+    let shut: u64 = 0
+    for c in 0i64..4 { if walled(f, beat, c) { shut += 1 } }
+    if cols.len() < 2 || cols.len() + shut < 3 || (!cols.contains(a.line) && !cols.contains(b.line)) { return .None }
+    .Some([bsgen.Bomb { beat, time: t, line: c, layer: 0 } for c in cols])
+}
+
+/// Bombs beside the saber's way move into it, or go when they can't.
+priv fn into_path(f: Field, given: [bsgen.Bomb], drop: [bool], side: [Pair], tempo: bsgen.TempoMap) -> Vec<bsgen.Bomb> {
+    let bombs = given.to_vec()
+    let keep: Vec<bool> = [!d for d in drop]
+    for p in side {
+        let a = f.notes[p.prev]
+        let b = f.notes[p.next]
+        let at: Vec<u64> = [i for i in 0..bombs.len() if keep[i] && bombs[i].beat > a.beat && bombs[i].beat < b.beat]
+        if at.len() == 0 || in_path(f, p, [bombs[i] for i in at]) { continue }
+        let low = std.num.min(a.line, b.line)
+        let high = std.num.max(a.line, b.line)
+        let moved: Vec<bsgen.Bomb> = [bombs[i] for i in at]
+        let ok = true
+        for x in mut moved {
+            x.line = if (x.line - low).abs() <= (x.line - high).abs() { low } else { high }
+            let t = tempo.to_seconds(x.beat)
+            if !fits(f, x.beat, t, x.line, x.layer, .Some(p.hand)) || b.time - t < LEAD_S || !in_path(f, p, [x]) { ok = false }
+        }
+        // a full column would leave no way through
+        for x in moved { if [0i64, 1, 2].all({ r => moved.any({ y => y.beat == x.beat && y.line == x.line && y.layer == r }) }) { ok = false } }
+        for k in 0..at.len() {
+            let x = moved[k]
+            if ok { bombs[at[k]].line = x.line }
+            let twice = moved.view_of()[0..k].any({ y => y.beat == x.beat && y.line == x.line && y.layer == x.layer })
+            keep[at[k]] = ok && !twice
+        }
+    }
+    [bombs[i] for i in 0..bombs.len() if keep[i]]
+}
+
+/// Lets some rows come in one bomb after the other.
+priv fn sweep_rows(f: Field, mut bombs: Vec<bsgen.Bomb>, pairs: [Pair], tempo: bsgen.TempoMap, sweep: f64, mut rng: std.rand.Rng) {
+    let seen: Vec<f64> = []
+    for p in pairs {
+        let a = f.notes[p.prev]
+        let b = f.notes[p.next]
+        let at: Vec<u64> = [i for i in 0..bombs.len() if bombs[i].beat > a.beat && bombs[i].beat < b.beat]
+        if at.len() < 3 { continue }
+        let beat = bombs[at[0]].beat
+        if at.any({ i => bombs[i].beat != beat || bombs[i].layer != 0 }) || seen.any({ x => x == beat }) { continue }
+        seen.push(beat)
+        if rng.unit() >= sweep { continue }
+        at.sort_by_key({ i => (bombs[i].line, i) })
+        if rng.unit() < 0.5 { at.reverse() }
+        let step = STEP_S * (b.beat - a.beat) / (b.time - a.time)
+        let start = beat - step * (at.len() - 1).to_f64() / 2.0
+        if start <= a.beat || start + (at.len() - 1).to_f64() * step >= b.beat { continue }
+        let ok = true
+        for k in 0..at.len() {
+            let x = start + k.to_f64() * step
+            if !fits(f, x, tempo.to_seconds(x), bombs[at[k]].line, 0, .None) { ok = false }
+        }
+        if ok { for k in 0..at.len() { bombs[at[k]].beat = start + k.to_f64() * step } }
+    }
+}
+
+/// Takes away bombs on the floor right before an upward cut, and rows between a cut down and one up. Notes and bombs need their times.
+pub fn unblock_up(mut bombs: Vec<bsgen.Bomb>, notes: [bsgen.Note]) {
+    let near: Vec<bool> = [bsgen.num.count(notes, { n => bsgen.rules.is_up(n.dir) && b.layer == 0 && b.time > n.time - UP_CLEAR_S && b.time < n.time && (b.line - n.line).abs() <= 1 }) > 0 for b in bombs]
+    let tick: Vec<i64> = [bsgen.num.round_i(b.beat * TICKS) for b in bombs]
+    for k in bsgen.num.unique([tick[i] for i in 0..bombs.len() if near[i]]) {
+        let row: Vec<u64> = [i for i in 0..bombs.len() if tick[i] == k && bombs[i].layer == 0]
+        let left = row.count({ i => !near[i] })
+        if row.len() >= 3 && left > 0 && left < CUE { for i in row { near[i] = true } }
+    }
+    let kept: Vec<bsgen.Bomb> = [bombs[i] for i in 0..bombs.len() if !near[i]]
+    let floor: Vec<i64> = [bsgen.num.round_i(b.beat * TICKS) for b in kept if b.layer == 0]
+    let bad: Vec<i64> = []
+    for k in bsgen.num.unique(floor) {
+        if floor.count({ x => x == k }) < 3 { continue }
+        for h in 0i64..2 {
+            let last: Option<bsgen.Note> = .None
+            for n in notes {
+                if n.color != h { continue }
+                if last is .Some(p) && bsgen.rules.is_down(p.dir) && bsgen.rules.is_up(n.dir) && k > bsgen.num.round_i(p.beat * TICKS) && k < bsgen.num.round_i(n.beat * TICKS) { bad.push(k) }
+                last = .Some(n)
+            }
+        }
+    }
+    kept.retain({ b => !(b.layer == 0 && bad.contains(bsgen.num.round_i(b.beat * TICKS))) })
+    bombs = kept
+}

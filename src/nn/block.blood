@@ -1,0 +1,351 @@
+/// Transformer layers, as PyTorch and the rhythm model name and order their parts, and a fast way to write one token after the other.
+namespace bsgen.nn
+
+/// The parts of a matrix product with a shift: where they are in the model.
+@derive(Copy)
+pub struct Lin { pub w: u64, pub b: u64 }
+
+pub struct Cross { pub norm: Lin, pub q: Lin, pub kv: Lin, pub out: Lin }
+
+pub struct Block {
+    pub norm: Lin
+    pub qkv: Lin
+    pub out: Lin
+    pub cross: Option<Cross>
+    pub norm_ff: Lin
+    pub up: Lin
+    pub down: Lin
+}
+
+pub fn Params.lin(p: Params, name: str, to: u64, from: u64) -> Lin fails { BadModel } {
+    Lin { w: p.find("$name.weight", [to, from])?, b: p.find("$name.bias", [to])? }
+}
+
+pub fn Params.norm(p: Params, name: str, d: u64) -> Lin fails { BadModel } {
+    Lin { w: p.find("$name.weight", [d])?, b: p.find("$name.bias", [d])? }
+}
+
+/// A layer of `nn.TransformerEncoder` or, with `cross`, `nn.TransformerDecoder`, whose attention was taken apart by `split_attention`.
+pub fn Params.torch_block(p: Params, name: str, d: u64, cross: bool) -> Block fails { BadModel } {
+    let c: Option<Cross> = if cross {
+        .Some(Cross {
+            norm: p.norm("$name.norm2", d)?
+            q: p.lin("$name.multihead_attn.q", d, d)?
+            kv: p.lin("$name.multihead_attn.kv", 2 * d, d)?
+            out: p.lin("$name.multihead_attn.out_proj", d, d)?
+        })
+    } else { .None }
+    Block {
+        norm: p.norm("$name.norm1", d)?
+        qkv: p.lin("$name.self_attn.qkv", 3 * d, d)?
+        out: p.lin("$name.self_attn.out_proj", d, d)?
+        cross: c
+        norm_ff: p.norm(if cross { "$name.norm3" } else { "$name.norm2" }, d)?
+        up: p.lin("$name.linear1", 4 * d, d)?
+        down: p.lin("$name.linear2", d, 4 * d)?
+    }
+}
+
+/// A layer of the rhythm model.
+pub fn Params.rope_block(p: Params, name: str, d: u64, cross: bool) -> Block fails { BadModel } {
+    let c: Option<Cross> = if cross {
+        .Some(Cross {
+            norm: p.norm("$name.n2", d)?
+            q: p.lin("$name.q2", d, d)?
+            kv: p.lin("$name.kv2", 2 * d, d)?
+            out: p.lin("$name.o2", d, d)?
+        })
+    } else { .None }
+    Block {
+        norm: p.norm("$name.n1", d)?
+        qkv: p.lin("$name.qkv", 3 * d, d)?
+        out: p.lin("$name.o", d, d)?
+        cross: c
+        norm_ff: p.norm("$name.n3", d)?
+        up: p.lin("$name.ff.0", 4 * d, d)?
+        down: p.lin("$name.ff.2", d, 4 * d)?
+    }
+}
+
+priv fn piece(t: Tensor, from: u64, n: u64) -> Tensor {
+    let k = t.cols()
+    let shape = t.shape.clone()
+    shape[0] = n
+    Tensor { shape, data: t.data.view_of()[from * k..(from + n) * k].to_vec() }
+}
+
+/// PyTorch keeps questions, keys and values of an attention in one table; the layers here want them apart.
+pub fn split_attention(p: Params) -> Params {
+    let out = Params.new()
+    for i in 0..p.names.len() {
+        let name = p.names[i].clone()
+        let t: view Tensor = p.all[i]
+        if name.contains(".in_proj_") {
+            let d = t.shape[0] / 3
+            let tail = if name.ends_with("weight") { "weight" } else { "bias" }
+            let head = std.text.split(name, ".in_proj_")[0].clone()
+            if name.contains("multihead_attn") {
+                out.add("$head.q.$tail", piece(t, 0, d))
+                out.add("$head.kv.$tail", piece(t, d, 2 * d))
+            } else {
+                out.add("$head.qkv.$tail", piece(t, 0, 3 * d))
+            }
+        } else {
+            out.add(name, Tensor { shape: t.shape.clone(), data: t.data.clone() })
+        }
+    }
+    out
+}
+
+/// The way back, so that saved models have the names PyTorch gives them.
+pub fn join_attention(p: Params) -> Params {
+    let out = Params.new()
+    for i in 0..p.names.len() {
+        let name = p.names[i].clone()
+        let t: view Tensor = p.all[i]
+        if name.contains("self_attn.qkv.") {
+            out.add(name.replace("self_attn.qkv.", "self_attn.in_proj_"), Tensor { shape: t.shape.clone(), data: t.data.clone() })
+        } else if name.contains("multihead_attn.q.") {
+            let more: view Tensor = p.all[p.at.get_str(name.replace(".q.", ".kv.")) ?? 0]
+            let shape = t.shape.clone()
+            shape[0] = 3 * t.shape[0]
+            let data = t.data.clone()
+            append(mut data, more.data)
+            out.add(name.replace("multihead_attn.q.", "multihead_attn.in_proj_"), Tensor { shape, data })
+        } else if !name.contains("multihead_attn.kv.") {
+            out.add(name, Tensor { shape: t.shape.clone(), data: t.data.clone() })
+        }
+    }
+    out
+}
+
+pub fn Graph.lin(mut g: Graph, p: Params, x: Id, l: Lin) -> Id needs { std.tasks.Tasks } { g.linear(p, x, l.w, .Some(l.b)) }
+
+/// How the layers of a model look at their input.
+pub struct Look {
+    pub batch: u64
+    pub heads: u64
+    pub rope: bool = false
+    pub causal: bool = false
+    /// Steps nobody may look at, for every one of the batch.
+    pub hidden: Option<Vec<bool>> = .None
+    /// The same for what `cross` looks at.
+    pub far_hidden: Option<Vec<bool>> = .None
+}
+
+pub fn Graph.block(mut g: Graph, p: Params, b: Block, x: Id, far: Option<Id>, look: Look) -> Id needs { std.tasks.Tasks } {
+    let d = g.cols(x)
+    let normed = g.norm(p, x, b.norm.w, b.norm.b)
+    let qkv = g.lin(p, normed, b.qkv)
+    let q = g.columns(qkv, 0, d)
+    let k = g.columns(qkv, d, d)
+    let v = g.columns(qkv, 2 * d, d)
+    if look.rope {
+        q = g.rope(q, look.batch, look.heads, 0)
+        k = g.rope(k, look.batch, look.heads, 0)
+    }
+    let a = g.attend(q, k, v, look.batch, look.heads, look.causal, look.hidden.clone())
+    let o = g.lin(p, a, b.out)
+    let dropped = g.dropout(o)
+    let h = g.add(x, dropped)
+    if b.cross is .Some(c) && far is .Some(mem) {
+        let n2 = g.norm(p, h, c.norm.w, c.norm.b)
+        let q2 = g.lin(p, n2, c.q)
+        let kv = g.lin(p, mem, c.kv)
+        let k2 = g.columns(kv, 0, d)
+        let v2 = g.columns(kv, d, d)
+        if look.rope {
+            q2 = g.rope(q2, look.batch, look.heads, 0)
+            k2 = g.rope(k2, look.batch, look.heads, 0)
+        }
+        let a2 = g.attend(q2, k2, v2, look.batch, look.heads, false, look.far_hidden.clone())
+        let o2 = g.lin(p, a2, c.out)
+        let dropped2 = g.dropout(o2)
+        h = g.add(h, dropped2)
+    }
+    let n3 = g.norm(p, h, b.norm_ff.w, b.norm_ff.b)
+    let up = g.lin(p, n3, b.up)
+    let act = g.gelu(up)
+    let mid = g.dropout(act)
+    let down = g.lin(p, mid, b.down)
+    let last = g.dropout(down)
+    g.add(h, last)
+}
+
+/// What a set of rows looks at from outside, laid out for quick looking: one table per layer and head.
+pub struct Memory {
+    keys: Vec<Packed>
+    values: Vec<Packed>
+}
+
+/// Writes sequences one token at a time, remembering the keys and values of all tokens before.
+///
+/// Every row looks at one of the memories. All rows have the same length.
+pub struct Stepper {
+    pub rows: u64
+    pub len: u64
+    heads: u64
+    d: u64
+    room: u64
+    rope: bool
+    /// Where every row's next token stands, when that is not simply how many came before.
+    pub at: Vec<f64> = []
+    /// Only the last `room` tokens are remembered, instead of none more than that being written.
+    pub ring: bool = false
+    /// Per layer: rows x heads x steps x values of a head.
+    keys: Vec<Vec<f32>>
+    values: Vec<Vec<f32>>
+    memories: Vec<Memory>
+    of: Vec<u64>
+}
+
+pub fn Stepper.new(layers: u64, rows: u64, d: u64, heads: u64, room: u64, rope: bool) -> Stepper {
+    Stepper {
+        rows, len: 0, heads, d, room, rope
+        keys: [Vec.filled<f32>(rows * room * d, 0.0) for _ in 0..layers]
+        values: [Vec.filled<f32>(rows * room * d, 0.0) for _ in 0..layers]
+        memories: [], of: Vec.filled(rows, 0)
+    }
+}
+
+/// Lets rows `from` to `to` look at `far`, a table with one row per step.
+pub fn Stepper.look_at(mut s: Stepper, p: Params, blocks: Vec<Block>, far: [f32], from: u64, to: u64) needs { std.tasks.Tasks } {
+    let steps = far.len() / s.d
+    let dh = s.d / s.heads
+    let m = Memory { keys: [], values: [] }
+    for b in blocks {
+        let .Some(c) = b.cross else { continue }
+        let kv = Vec.filled<f32>(steps * 2 * s.d, 0.0)
+        times_matrix(steps, far, p, c.kv.w, mut kv)
+        add_row(mut kv, p.all[c.kv.b].data)
+        let k = head_of(kv, 0, steps, 2 * s.d, 0, s.d)
+        if s.rope { turn_all(mut k, steps, s.d, s.heads, 0, false) }
+        for h in 0..s.heads {
+            m.keys.push(Packed.from_cols(head_of(k, 0, steps, s.d, h * dh, dh), dh, steps))
+            m.values.push(Packed.from_rows(head_of(kv, 0, steps, 2 * s.d, s.d + h * dh, dh), steps, dh, dh))
+        }
+    }
+    let at = s.memories.len()
+    s.memories.push(m)
+    for r in from..to { s.of[r] = at }
+}
+
+/// Forgets the last `n` tokens.
+pub fn Stepper.back(mut s: Stepper, n: u64) { s.len -= n }
+
+/// Keeps the first `n` rows of what was written.
+pub fn Stepper.restart(mut s: Stepper) { s.len = 0 }
+
+/// One new token per row: from its input to what the last layer makes of it.
+pub fn Stepper.step(mut s: Stepper, p: Params, blocks: Vec<Block>, mut x: Vec<f32>) needs { std.tasks.Tasks } {
+    let (rows, d, heads) = (s.rows, s.d, s.heads)
+    let dh = d / heads
+    assert s.ring || s.len < s.room
+    let slot = s.len % s.room
+    let filled = std.num.min(s.len + 1, s.room)
+    let half = dh / 2
+    let cs: Vec<f32> = []
+    let sn: Vec<f32> = []
+    if s.rope {
+        for r in 0..rows {
+            let (c, n) = rope_turn(if s.at.len() > 0 { s.at[r] } else { s.len.to_f64() }, dh)
+            cs.append_move(c)
+            sn.append_move(n)
+        }
+    }
+    let normed = Vec.filled<f32>(rows * d, 0.0)
+    let seen = Vec.filled<f32>(rows * d, 0.0)
+    let back = Vec.filled<f32>(rows * d, 0.0)
+    let qkv = Vec.filled<f32>(rows * 3 * d, 0.0)
+    let up = Vec.filled<f32>(rows * 4 * d, 0.0)
+    let sees: Vec<f32> = []
+    for l in 0..blocks.len() {
+        let b: view Block = blocks[l]
+        layer_norm(x, p.all[b.norm.w].data, p.all[b.norm.b].data, mut normed)
+        times_matrix(rows, normed, p, b.qkv.w, mut qkv)
+        add_row(mut qkv, p.all[b.qkv.b].data)
+        for r in 0..rows {
+            if s.rope {
+                turn_row(mut qkv[r * 3 * d..r * 3 * d + 2 * d], cs[r * half..(r + 1) * half], sn[r * half..(r + 1) * half], false)
+            }
+            for h in 0..heads {
+                let at = ((r * heads + h) * s.room + slot) * dh
+                let from = r * 3 * d + h * dh
+                std.slice.copy_from(mut s.keys[l][at..at + dh], qkv[from + d..from + d + dh])
+                std.slice.copy_from(mut s.values[l][at..at + dh], qkv[from + 2 * d..from + 2 * d + dh])
+            }
+        }
+        look_back(qkv, s.keys[l], s.values[l], filled, s.room, heads, dh, mut seen)
+        times_matrix(rows, seen, p, b.out.w, mut back)
+        add_row(mut back, p.all[b.out.b].data)
+        add(mut x, back)
+        if b.cross is .Some(c) {
+            layer_norm(x, p.all[c.norm.w].data, p.all[c.norm.b].data, mut normed)
+            times_matrix(rows, normed, p, c.q.w, mut seen)
+            add_row(mut seen, p.all[c.q.b].data)
+            if s.rope { for r in 0..rows { turn_row(mut seen[r * d..(r + 1) * d], cs[r * half..(r + 1) * half], sn[r * half..(r + 1) * half], false) } }
+            look_out(seen, s.memories, s.of, l * heads, heads, dh, mut sees, mut normed)
+            times_matrix(rows, normed, p, c.out.w, mut back)
+            add_row(mut back, p.all[c.out.b].data)
+            add(mut x, back)
+        }
+        layer_norm(x, p.all[b.norm_ff.w].data, p.all[b.norm_ff.b].data, mut normed)
+        times_matrix(rows, normed, p, b.up.w, mut up)
+        add_row(mut up, p.all[b.up.b].data)
+        gelu_here(mut up)
+        times_matrix(rows, up, p, b.down.w, mut back)
+        add_row(mut back, p.all[b.down.b].data)
+        add(mut x, back)
+    }
+    s.len += 1
+}
+
+/// Every row's look at its own tokens so far.
+priv fn look_back(qkv: [f32], keys: [f32], values: [f32], n: u64, room: u64, heads: u64, dh: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    let d = heads * dh
+    if out.len() * n * 2 < 1_000_000 || std.tasks.Tasks.width() < 2 {
+        for r in 0..out.len() / d { look_back_row(r, qkv, keys, values, n, room, heads, dh, mut out[r * d..(r + 1) * d]) }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut out, d, { r: u64, mut to: [f32] => look_back_row(r, qkv, keys, values, n, room, heads, dh, mut to) })
+}
+
+priv fn look_back_row(r: u64, qkv: [f32], keys: [f32], values: [f32], n: u64, room: u64, heads: u64, dh: u64, mut to: [f32]) {
+    let d = heads * dh
+    let by = 1.0 / dh.to_f32().sqrt()
+    let w = Vec.filled<f32>(n, 0.0)
+    for h in 0..heads {
+        let q: [f32] = qkv[r * 3 * d + h * dh..r * 3 * d + (h + 1) * dh]
+        let at = (r * heads + h) * room * dh
+        for i in 0..n { w[i] = dot(q, keys[at + i * dh..at + (i + 1) * dh]) * by }
+        softmax_row(mut w)
+        std.slice.fill(mut to[h * dh..(h + 1) * dh], 0.0)
+        for i in 0..n { add_scaled(mut to[h * dh..(h + 1) * dh], values[at + i * dh..at + (i + 1) * dh], w[i]) }
+    }
+}
+
+/// Every row's look at its memory. Rows that share one are looked up together.
+priv fn look_out(q: [f32], memories: Vec<Memory>, of: Vec<u64>, layer: u64, heads: u64, dh: u64, mut w: Vec<f32>, mut out: [f32]) {
+    let d = heads * dh
+    let by = 1.0 / dh.to_f32().sqrt()
+    std.slice.fill(mut out, 0.0)
+    let from: u64 = 0
+    while from < of.len() {
+        let to = from + 1
+        while to < of.len() && of[to] == of[from] { to += 1 }
+        let n = to - from
+        let m: view Memory = memories[of[from]]
+        for h in 0..heads {
+            let keys: view Packed = m.keys[layer + h]
+            w.clear()
+            for _ in 0..n * keys.cols { w.push(0.0) }
+            mul_add_here(n, q[from * d + h * dh..], d, keys, mut w, keys.cols)
+            for r in 0..n {
+                scale(mut w[r * keys.cols..(r + 1) * keys.cols], by)
+                softmax_row(mut w[r * keys.cols..(r + 1) * keys.cols])
+            }
+            mul_add_here(n, w, keys.cols, m.values[layer + h], mut out[from * d + h * dh..], d)
+        }
+        from = to
+    }
+}

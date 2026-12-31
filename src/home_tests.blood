@@ -1,0 +1,229 @@
+/// What is kept in the app's folder: models, ratings, logins and what a training step is asked.
+namespace bsgen.home_check
+
+fn env(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("BSGEN_MODELS", "tests/golden/base"), ("BSGEN2_ROOT", "."), ("BSGEN2_HOME", home.clone()), ("BSGEN2_ASK", "$home/ask.json"), ("HOME", "$home/me"), ("BSGEN_YT_DLP", "$home/yt-dlp"), ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("TMPDIR", "/tmp")])?
+}
+
+fn place(name: str) -> str needs { std.sys.Clock } { "/tmp/bsgen2_tests/$name-${std.sys.Clock.wall().ns}" }
+
+/// Puts a small map model where training leaves one.
+fn trained() needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("${bsgen.paths.runs()}/map")?
+    std.sys.Fs.write("${bsgen.paths.runs()}/map/best.safetensors", std.sys.Fs.read("tests/golden/map_small.safetensors")?)?
+    let about = std.sys.Fs.read_text("tests/golden/map_small.json")?.trim()
+    std.sys.Fs.write("${bsgen.paths.runs()}/map/best.json", std.bytes.of_str("${about[..about.len() - 1]},\"mappers\":[]}"))?
+}
+
+fn bring(data: [u8]) -> Option<bsgen.kept.Brought> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } { try { .Some(bsgen.kept.bring_in(data, "x.bsmodel")?) } catch { _ => .None } }
+
+test "a model survives the trip to another computer" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.Web.Off, bsgen.Watch.Quiet } {
+        let home = place("model")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            trained()?
+            let first = std.sys.Fs.read(bsgen.hub.trained("map"))?
+            let id = bsgen.kept.save("map", "Mine")?
+            bsgen.kept.rename(id, "Best: / ever")?
+            let (name, data) = bsgen.kept.export(id)?
+            assert name == "Best    ever.bsmodel"
+            bsgen.kept.remove(id)?
+            assert bsgen.kept.saved(.None).len() == 0
+            let .Some(got) = bring(data) else { return assert false }
+            let .One(new) = got else { return assert false }
+            let c = bsgen.kept.card(new)?
+            assert c.name == "Best: / ever" && c.brought && std.sys.Fs.read(bsgen.kept.weights(c))? == first
+            std.sys.Fs.write("$home/models.json", std.bytes.of_str("{\"map\":\"saved:$new\"}"))?
+            assert bsgen.hub.pick("map") == .Some(bsgen.kept.weights(c))
+            bsgen.kept.remove(new)?
+            assert bsgen.hub.pick("map") is .None
+            // something else in its place is refused, and leaves nothing behind
+            let z = zip.Archive.new()
+            z.put("card.json", std.bytes.of_str("{\"format\":1}"), .Stored)?
+            z.put("model.json", std.bytes.of_str("{\"args\":{},\"mappers\":[]}"), .Stored)?
+            z.put("model.safetensors", [1, 2, 3], .Stored)?
+            assert bring(z.to_bytes()) is .None && bring([104, 105]) is .None
+            assert bsgen.paths.files(bsgen.kept.folder()).len() == 0
+        }
+    }
+}
+
+test "all models travel in one file" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, bsgen.Web.Off, bsgen.Watch.Quiet } {
+        let home = place("set")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            trained()?
+            // nothing of one's own
+            assert (try {
+                let _ = bsgen.kept.export_set([("map", "base")], "x")?
+                false
+            } catch { _ => true })
+            let (_, data) = bsgen.kept.export_set([("map", "trained"), ("rhythm", "leave"), ("player", "base")], "Set: one")?
+            let .Some(got) = bring(data) else { return assert false }
+            let .Set(name, use) = got else { return assert false }
+            assert name == "Set: one" && [u.0.clone() for u in use] == ["map", "player"] && use[1].1 == "base"
+            assert std.sys.Fs.read(bsgen.kept.weights(bsgen.kept.card(use[0].1[6..].clone())?))? == std.sys.Fs.read(bsgen.hub.trained("map"))?
+            // a cut-off file adds nothing
+            assert bring(data.view_of()[..data.len() / 2]) is .None && bsgen.kept.saved(.None).len() == 1
+        }
+    }
+}
+
+test "a model that won is saved before new training" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let home = place("won")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            trained()?
+            bsgen.kept.keep("map")?
+            assert bsgen.kept.saved(.None).len() == 0
+            std.sys.Fs.write("${bsgen.paths.runs()}/map/check.json", std.bytes.of_str("{\"verdict\":\"better\",\"stamp\":${bsgen.hub.stamp(bsgen.hub.trained("map"))?}}"))?
+            // one copy is enough
+            bsgen.kept.keep("map")?
+            bsgen.kept.keep("map")?
+            assert bsgen.kept.saved(.None).len() == 1
+        }
+    }
+}
+
+/// The sites that rank maps, as `$home/sites.txt` says: "bl", "ss", both or "off". Counts what it is asked in `$home/asked.txt`.
+layer Sites: bsgen.Web needs { std.sys.Fs, std.sys.Env } {
+    fn fetch(url: str, part: Option<(u64, u64)>, seconds: u64) -> Vec<u8> fails { bsgen.NoWeb } {
+        let _ = (part is .None, seconds)
+        let who = text("${bsgen.paths.home()}/sites.txt")
+        std.sys.Fs.write("${bsgen.paths.home()}/asked.txt", std.bytes.of_str("${text("${bsgen.paths.home()}/asked.txt")}x")) ?? ()
+        if who == "off" { fail bsgen.NoWeb { code: 0, why: "no internet" } }
+        if url.contains("beatleader") {
+            let d = "\"difficultyName\":\"Expert\",\"accRating\":11.0,\"passRating\":6.0,\"techRating\":5.0,\"predictedAcc\":0.97,\"sliderPercentage\":0,\"noteSpan\":200.0,\"notes\":120,\"maxScore\":100000"
+            return std.bytes.of_str("{\"leaderboards\":[{\"difficulty\":{\"modeName\":\"OneSaber\",\"stars\":1,\"status\":3,$d}},{\"difficulty\":{\"modeName\":\"Standard\",\"stars\":9,\"status\":${if who.contains("bl") { 3u8 } else { 0u8 }},$d}}]}")
+        }
+        if url.contains("/scores?") { return std.bytes.of_str("{\"scores\":[{\"pp\":${8.5021 * bsgen.scorestats.scoresaber(0.95, 1.0)},\"baseScore\":95000,\"modifiers\":\"\"},{\"pp\":9999,\"baseScore\":95000,\"modifiers\":\"GN\"}]}") }
+        std.bytes.of_str("{\"ranked\":${who.contains("ss")},\"stars\":8.5,\"maxScore\":100000}")
+    }
+    fn size(url: str) -> Option<u64> { if url.len() > 0 { .None } else { .Some(0) } }
+}
+
+fn text(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) catch { _ => "" } }
+
+fn pp(zip: str, site: str) -> std.json.Value needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bsgen.Web } fails { bsgen.worth.Unread, std.NotFound } {
+    let v = bsgen.js.parse(bsgen.worth.report("tests/golden/poor.bsor", zip, "Expert")?) ?? fail std.NotFound {}
+    let p = v.get_view("pp") ?? fail std.NotFound {}
+    (p.get_view(site) ?? fail std.NotFound {}).to_owned()
+}
+
+fn state(v: std.json.Value) -> str { bsgen.js.text_or(v, "state", "") }
+
+fn rank(home: str, sites: str) needs { std.sys.Fs } fails { std.sys.IoError } { bsgen.paths.write("$home/sites.txt", sites)? }
+
+test "pp come from the sites that ranked the map" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let home = place("pp")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } { provide { Sites } {
+            std.sys.Fs.make_dir_all("$home/m")?
+            let zip = "$home/m/map.zip"
+            std.sys.Fs.write(zip, std.sys.Fs.read("tests/golden/play.zip")?)?
+            // without internet and without anything known
+            rank(home, "off")?
+            assert state(pp(zip, "bl")?) == "unreachable" && !(std.sys.Fs.exists("$home/ratings.json") ?? true)
+            std.sys.Fs.remove("$home/asked.txt")?
+            rank(home, "bl ss")?
+            let (bl, ss) = (pp(zip, "bl")?, pp(zip, "ss")?)
+            assert state(bl) == "ranked" && state(ss) == "ranked" && bsgen.js.num(bl, "stars") == .Some(9.0)
+            assert (bsgen.js.num_or(ss, "stars", 0.0) - 8.5021).abs() < 1e-6
+            // not asked again for some hours
+            assert text("$home/asked.txt") == "xxx"
+            // later, without internet, the last ratings count
+            std.sys.Fs.write("$home/ratings.json", std.bytes.of_str(bsgen.words.swap("\"at\":\\s*[0-9.e+]+", text("$home/ratings.json"), "\"at\":5")))?
+            rank(home, "off")?
+            let old = pp(zip, "bl")?
+            assert state(old) == "ranked" && bsgen.js.flag(old, "old")
+            // only the one that ranked it gives any
+            std.sys.Fs.remove("$home/ratings.json")?
+            rank(home, "ss")?
+            assert state(pp(zip, "bl")?) == "unranked" && state(pp(zip, "ss")?) == "ranked"
+            // a map that was made here isn't looked up
+            std.sys.Fs.make_dir_all("$home/m/map")?
+            std.sys.Fs.write("$home/m/map/details.json", [123, 125])?
+            std.sys.Fs.remove("$home/asked.txt")?
+            assert state(pp(zip, "bl")?) == "unranked" && state(pp(zip, "ss")?) == "unranked" && text("$home/asked.txt") == ""
+        } }
+    }
+}
+
+const URL: str = "https://youtu.be/_BCb3xgT1cE"
+
+fn song(home: str, browser: Option<str>, cookies: Option<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, bsgen.Watch } {
+    try { bsgen.youtube.download(URL, "$home/song", browser, cookies)? } catch {
+        bsgen.youtube.NoVideo { why } => why
+        std.sys.IoError { .. } => "broken"
+    }
+}
+
+test "the login is only used after YouTube asks for it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Watch.Quiet } {
+        let home = place("youtube")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        std.sys.Fs.make_dir_all(home)?
+        // stands in for yt-dlp: wants a login, and writes down which it was given
+        let script = "#!/bin/sh\ncase \"$$*\" in --version) echo 2024.01.01; exit;; esac\nout=\nwhile [ $$# -gt 0 ]; do\n  case \"$$1\" in --cookies|--cookies-from-browser) login=\"$$1 $$2\";; --output) out=yes;; esac\n  shift\ndone\necho \"$${login:-none}\" >> $home/tries.txt\nif [ -z \"$$login\" ]; then echo \"ERROR: [youtube] x: Sign in to confirm you're not a bot.\" >&2; exit 1; fi\nif [ -n \"$$out\" ]; then echo x > $home/song/youtube__BCb3xgT1cE.ogg; else echo '{\"id\":\"_BCb3xgT1cE\",\"duration\":100}'; fi\n"
+        std.sys.Fs.write("$home/yt-dlp", std.bytes.of_str(script))?
+        let c = std.sys.command("chmod")
+        for a in ["+x", "$home/yt-dlp"] { std.sys.arg(mut c, a) }
+        let _ = std.sys.run_bytes(c, 1000)?
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            assert song(home, .None, .None).contains("Set up the YouTube login")
+            assert text("$home/tries.txt") == "none\n"
+            std.sys.Fs.remove("$home/tries.txt")?
+            assert song(home, .Some("vivaldi"), .None).ends_with(".ogg")
+            assert text("$home/tries.txt") == "none\n--cookies-from-browser vivaldi\n--cookies-from-browser vivaldi\n"
+            std.sys.Fs.remove("$home/tries.txt")?
+            assert song(home, .None, .Some("c.txt")).ends_with(".ogg")
+            assert text("$home/tries.txt") == "none\n--cookies c.txt\n--cookies c.txt\n"
+        }
+    }
+}
+
+fn say(asked: str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } { bsgen.paths.write(std.sys.Env.var_non_empty("BSGEN2_ASK") ?? "", asked)? }
+
+/// A clock on which every nap takes ten minutes and ends the pause.
+layer Nap: std.sys.Clock needs { std.sys.Fs } {
+    fn now() -> u64 { late() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: late().to_i64() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { t.ns * 0 }
+    fn sleep(d: std.time.Duration) {
+        let _ = d.ns
+        later(600)
+        bsgen.paths.write("/w/ask.json", "{\"pause\":false}") ?? ()
+    }
+}
+
+fn late() -> u64 needs { std.sys.Fs } { std.num.parse_u64(text("/w/now.txt")) ?? 0 }
+
+fn later(seconds: u64) needs { std.sys.Fs } { bsgen.paths.write("/w/now.txt", "${late() + seconds * 1_000_000_000}") ?? () }
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
+
+test "a clock leaves out pauses and can be given more" {
+    provide { std.sys.MemFs(), std.sys.Env.Fixed(env("/w")?), bsgen.Watch.Quiet } { provide { Nap } {
+        std.sys.Fs.make_dir_all("/w")?
+        later(1000)
+        // without a word from the app nothing is asked
+        assert !bsgen.live.over() && bsgen.live.wait(.None) == 0.0 && !bsgen.live.enough(99)
+        let c = bsgen.live.Clock.new(10.0, 0.0, .None)
+        let third = bsgen.live.Clock.new(4.0, 0.0, .Some(3.0))
+        later(300)
+        assert near(c.part(.None), 0.5)
+        // ten minutes of pause don't count
+        say("{\"pause\":true}")?
+        assert near(c.part(.None), 0.5)
+        say("{\"more\":30}")?
+        assert near(c.part(.None), 5.0 / 40.0) && near(third.minutes(), 14.0)
+        say("{\"finish\":true}")?
+        assert c.part(.None) == 1.0 && bsgen.live.over()
+        say("{\"patience\":3}")?
+        assert !bsgen.live.enough(2) && bsgen.live.enough(3) && !bsgen.live.over()
+    } }
+}

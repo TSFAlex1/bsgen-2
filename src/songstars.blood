@@ -1,0 +1,96 @@
+/// How hard a song wants to be: star ratings for every difficulty from the sound alone, for when nobody picked them.
+namespace bsgen.songstars
+
+const MEDIAN: [f64; 5] = [3.5, 4.5, 5.5, 7.5, 10.0]
+const GAP: f64 = 1.0
+
+pub fn features(m: bsgen.song.Mel) -> Vec<f64> {
+    let n = m.frames()
+    let loud = [bsgen.nn.sum(m.row(i)).to_f64() / m.bands.to_f64() for i in 0..n]
+    let rise = bsgen.song.flux(m)
+    let top = bsgen.num.max_f(loud)
+    let play = [x > top - 25.0 for x in loud]
+    let heard: Vec<f64> = [rise[i] for i in 0..rise.len() if play[i + 1]]
+    let playing = bsgen.num.count(play, { p => p }).to_f64() / m.fps
+    let mean = bsgen.num.mean(loud)
+    let out: Vec<f64> = [
+        n.to_f64() / m.fps, mean, bsgen.num.std_dev(loud), bsgen.num.percentile(loud, 90.0) - bsgen.num.percentile(loud, 10.0)
+        bsgen.num.mean(heard), bsgen.num.median(heard), bsgen.num.percentile(heard, 90.0)
+    ]
+    let high: f64 = 0.0
+    for i in 0..n { for x in m.row(i)[std.num.min(50, m.bands)..] { high += x.to_f64() } }
+    out.push(if m.bands > 50 { high / (n * (m.bands - 50)).to_f64() - mean } else { std.f64.NAN })
+    for t in [20.0f64, 40.0, 80.0, 160.0] {
+        let c: u64 = 0
+        for i in 1..rise.len() - 1 { if rise[i] > rise[i - 1] && rise[i] >= rise[i + 1] && rise[i] > t { c += 1 } }
+        out.push(c.to_f64() / playing)
+    }
+    out
+}
+
+pub struct Guess { forests: Map<str, bsgen.forest.Trees> }
+
+pub fn load(path: str) -> Guess needs { std.sys.Fs } fails { std.sys.IoError, bsgen.npz.BadArray } {
+    let a = bsgen.npz.load(path)?
+    let forests: Map<str, bsgen.forest.Trees> = Map.new()
+    for n in bsgen.forest.names(a) { forests.insert(n.clone(), bsgen.forest.from(a, n)?) }
+    Guess { forests }
+}
+
+/// The stars of the five difficulties for this song, in steps of a half.
+pub fn stars(g: Option<Guess>, m: bsgen.song.Mel) -> [f64; 5] {
+    let out = MEDIAN
+    let .Some(all) = g else { return out }
+    let x = features(m)
+    let low: f64 = 0.0
+    for i in 0..5u64 {
+        let .Some(t) = all.forests.get_view(bsgen.export.NAMES[i]) else { continue }
+        let s = bsgen.num.clip(t.raw(x)[0], 1.0, 15.0)
+        s = bsgen.num.round_to(std.num.max(s, low) * 2.0, 0) / 2.0
+        out[i] = s
+        low = s + GAP
+    }
+    out
+}
+
+/// The stars left open, from the song. The ones that were set stay, and the open ones keep in order around them.
+pub fn fill(names: [str], wanted: [Option<f64>], song: [f64; 5]) -> Vec<f64> {
+    let own = [song[std.num.min(bsgen.export.place(n), 4)] for n in names]
+    let out = [wanted[i] ?? own[i] for i in 0..names.len()]
+    let order = bsgen.num.argsort_i([bsgen.export.place(n).to_i64() for n in names])
+    for at in 0..order.len() {
+        let i = order[at]
+        if wanted[i] is .Some(_) { continue }
+        let low: f64 = 1.0
+        let high: f64 = 15.0
+        for j in order[..at] { if wanted[j] is .Some(w) { low = std.num.max(low, w + GAP / 2.0) } }
+        for j in order[at + 1..] { if wanted[j] is .Some(w) { high = std.num.min(high, w - GAP / 2.0) } }
+        out[i] = if low <= high { bsgen.num.round_to(bsgen.num.clip(out[i], low, high) * 2.0, 0) / 2.0 } else { (low + high) / 2.0 }
+    }
+    out
+}
+
+/// What a map of these stars usually asks for in this song.
+@derive(Copy)
+pub struct How {
+    pub hps: f64
+    pub tech: f64
+    pub pass: f64
+}
+
+pub fn how(g: Option<Guess>, m: bsgen.song.Mel, stars: f64) -> Option<How> {
+    let .Some(all) = g else { return .None }
+    let x = features(m)
+    x.push(stars)
+    if all.forests.get_view("how.hps") is .Some(a) && all.forests.get_view("how.tech") is .Some(b) && all.forests.get_view("how.pass") is .Some(c) {
+        return .Some(How { hps: a.raw(x)[0].exp(), tech: b.raw(x)[0], pass: c.raw(x)[0] })
+    }
+    .None
+}
+
+test "open stars go in between the ones that were set" {
+    let song: [f64; 5] = [3.5, 4.5, 5.5, 7.5, 10.0]
+    assert fill(["Easy", "ExpertPlus"], [.None, .None], song) == [3.5, 10.0]
+    assert fill(["ExpertPlus", "Expert", "Hard"], [.Some(7.0), .None, .Some(6.5)], song) == [7.0, 6.75, 6.5]
+    assert fill(["Expert", "ExpertPlus"], [.None, .Some(6.0)], song) == [5.5, 6.0]
+}

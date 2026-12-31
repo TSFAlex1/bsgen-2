@@ -1,0 +1,155 @@
+/// Reading and writing JSON by hand: loose lookups for what other programs wrote, and small builders for what the app writes.
+namespace bsgen.js
+
+pub fn parse(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn parse_bytes(data: [u8]) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse_bytes(data)?) } catch { std.json.Bad { .. } => .None }
+}
+
+pub fn num(v: std.json.Value, key: str) -> Option<f64> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    x.as_f64()
+}
+
+pub fn num_or(v: std.json.Value, key: str, other: f64) -> f64 { num(v, key) ?? other }
+
+pub fn int_or(v: std.json.Value, key: str, other: i64) -> i64 {
+    let .Some(x) = num(v, key) else { return other }
+    x.trunc().to_i64()
+}
+
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(x) = v.get_view(key) else { return .None }
+    x.as_str()
+}
+
+pub fn text_or(v: std.json.Value, key: str, other: str) -> str {
+    let .Some(x) = text(v, key) else { return other.clone() }
+    x
+}
+
+/// A whole number written out.
+pub fn whole(s: str) -> Option<u64> { try { .Some(std.text.parse_u64(s)?) } catch { _ => .None } }
+
+/// A number written out.
+pub fn float(s: str) -> Option<f64> { try { .Some(std.num.parse_f64(s)?) } catch { _ => .None } }
+
+/// Whether a value is there and not null, false, 0 or empty, as Python sees it.
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool { value } => value
+        .Number { .. } => (v.as_f64() ?? 0.0) != 0.0
+        .Str { .. } | .List { .. } | .Object { .. } => v.len() > 0
+    }
+}
+
+pub fn flag(v: std.json.Value, key: str) -> bool {
+    let .Some(x) = v.get_view(key) else { return false }
+    truthy(x)
+}
+
+/// The parts of a list; none for anything else.
+pub fn items(v: std.json.Value) -> Vec<view std.json.Value> {
+    let out: Vec<view std.json.Value> = []
+    let i: u64 = 0
+    while v.at_view(i) is .Some(x) {
+        out.push(x)
+        i += 1
+    }
+    out
+}
+
+pub fn list(v: std.json.Value, key: str) -> Vec<view std.json.Value> {
+    let .Some(x) = v.get_view(key) else { return [] }
+    items(x)
+}
+
+pub fn keys(v: std.json.Value) -> Vec<str> {
+    match v {
+        .Object { keys, .. } => [keys.get(i).clone() for i in 0..keys.len()]
+        _ => []
+    }
+}
+
+pub fn nums(v: std.json.Value) -> Vec<f64> { [x.as_f64() ?? std.f64.NAN for x in items(v)] }
+
+pub fn quoted(s: str) -> str { std.json.encode(s) }
+
+/// A number as JSON; null for what JSON can't write.
+pub fn number(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "null" }
+    if x == x.trunc() && x.abs() < 1000000000000000.0 {
+        let whole = x.to_i64()
+        return "$whole"
+    }
+    std.json.encode(x)
+}
+
+/// An object being written, member by member.
+pub struct Obj { s: str }
+
+pub fn Obj.new() -> Obj { Obj { s: "" } }
+
+pub fn Obj.raw(mut o: Obj, key: str, value: str) {
+    o.s.push(if o.s.len() == 0 { "{" } else { "," })
+    o.s.push(quoted(key))
+    o.s.push(":")
+    o.s.push(value)
+}
+
+pub fn Obj.num(mut o: Obj, key: str, value: f64) { o.raw(key, number(value)) }
+pub fn Obj.int(mut o: Obj, key: str, value: i64) { o.raw(key, "$value") }
+pub fn Obj.count(mut o: Obj, key: str, value: u64) { o.raw(key, "$value") }
+pub fn Obj.text(mut o: Obj, key: str, value: str) { o.raw(key, quoted(value)) }
+pub fn Obj.flag(mut o: Obj, key: str, value: bool) { o.raw(key, if value { "true" } else { "false" }) }
+pub fn Obj.null(mut o: Obj, key: str) { o.raw(key, "null") }
+
+pub fn Obj.maybe_text(mut o: Obj, key: str, value: Option<str>) {
+    match value {
+        .Some(v) => o.text(key, v)
+        .None => o.null(key)
+    }
+}
+
+pub fn Obj.maybe_num(mut o: Obj, key: str, value: Option<f64>) {
+    match value {
+        .Some(v) => o.num(key, v)
+        .None => o.null(key)
+    }
+}
+
+/// The members written so far as JSON.
+pub fn Obj.done(o: Obj) -> str { if o.s.len() == 0 { "{}" } else { "${o.s}}" } }
+
+/// The same object with these set.
+pub fn with(v: std.json.Value, more: [(str, str)]) -> str {
+    let o = Obj.new()
+    for k in keys(v) { if !more.any({ m => m.0 == k }) && v.get_view(k) is .Some(x) { o.raw(k, x.encode()) } }
+    for m in more { o.raw(m.0, m.1) }
+    o.done()
+}
+
+pub fn array(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
+pub fn numbers(xs: [f64]) -> str { array([number(x) for x in xs]) }
+pub fn strings(xs: [str]) -> str { array([quoted(x) for x in xs]) }
+
+test "objects and lists" {
+    let o = Obj.new()
+    assert o.done() == "{}"
+    o.num("a", 3.0)
+    o.num("b", 0.25)
+    o.text("c", "say \"hi\"")
+    o.maybe_text("d", .None)
+    o.raw("e", numbers([1.0, 2.5]))
+    let s = o.done()
+    assert s == "{\"a\":3,\"b\":0.25,\"c\":\"say \\\"hi\\\"\",\"d\":null,\"e\":[1,2.5]}"
+    let .Some(v) = parse(s) else { fail std.NotFound {} }
+    assert num(v, "b") == .Some(0.25)
+    assert text(v, "c") == .Some("say \"hi\"")
+    assert !flag(v, "d")
+    assert list(v, "e").len() == 2
+}

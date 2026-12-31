@@ -1,0 +1,120 @@
+/// A light show by simple rules: the lights answer the notes, and louder parts of the song get more of everything.
+namespace bsgen.lights
+
+pub const BACK: i64 = 0
+pub const RING: i64 = 1
+pub const LEFT: i64 = 2
+pub const RIGHT: i64 = 3
+pub const CENTER: i64 = 4
+pub const SPIN: i64 = 8
+pub const ZOOM: i64 = 9
+pub const LEFT_SPEED: i64 = 12
+pub const RIGHT_SPEED: i64 = 13
+const ON: i64 = 0
+const FLASH: i64 = 1
+const FADE: i64 = 2
+const PHRASE: i64 = 16
+const BREAK: f64 = 4.0
+
+/// What a light does, in this colour: 0 is red's, 1 blue's.
+priv fn light(color: i64, kind: i64) -> i64 { (if color == 0 { 5i64 } else { 1 }) + kind }
+
+/// For every 16 beats: 0 for the quiet parts of the song, 1, and 2 for the loud ones.
+pub fn phrase_levels(n_beats: u64, beats: [f64], m: bsgen.song.Mel) -> Vec<i64> {
+    let last = m.frames().to_i64() - 1
+    let frames = [bsgen.num.clip_i(bsgen.num.round_i(b * m.fps), 0, last).to_u64() for b in beats[..std.num.min(n_beats + 1, beats.len())]]
+    let loud = [bsgen.nn.sum(m.row(i)).to_f64() / m.bands.to_f64() for i in 0..m.frames()]
+    let per_beat = [bsgen.num.mean(loud.view_of()[frames[i]..std.num.max(frames[i + 1], frames[i] + 1)]) for i in 0..frames.len() - 1]
+    let size = PHRASE.to_u64()
+    let phrases = [bsgen.num.mean(per_beat.view_of()[i * size..std.num.min((i + 1) * size, per_beat.len())]) for i in 0..(per_beat.len() + size - 1) / size]
+    let lo = bsgen.num.percentile(phrases, 35.0)
+    let hi = bsgen.num.percentile(phrases, 70.0)
+    [if x >= hi { 2i64 } else if x <= lo { 0 } else { 1 } for x in phrases]
+}
+
+/// A whole number below `n`; always 0 without a source of luck, so that a show can be compared with another run.
+priv fn below(mut rng: Option<std.rand.Rng>, n: i64) -> i64 {
+    let .Some(r) = rng else { return 0 }
+    let x = std.num.min((r.unit() * n.to_f64()).to_i64(), n - 1)
+    rng = .Some(r)
+    x
+}
+
+pub fn show(given: [bsgen.Note], beats: [f64], m: bsgen.song.Mel, mut rng: Option<std.rand.Rng>) -> Vec<bsgen.Light> {
+    let notes = given.to_vec()
+    notes.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    if notes.len() == 0 { return [] }
+    let end = notes[notes.len() - 1].beat
+    let levels = phrase_levels(std.num.min(end.ceil().to_i64() + 1, beats.len().to_i64() - 1).to_u64(), beats, m)
+    let ev: Vec<bsgen.Light> = []
+    let changed = [i == 0 || levels[i] != levels[i - 1] for i in 0..levels.len()]
+    let leads: Vec<i64> = []
+    let turn = below(mut rng, 2)
+    for c in changed {
+        if c { turn += 1 }
+        leads.push(turn % 2)
+    }
+    for p in 0..levels.len() {
+        let s = p.to_f64() * PHRASE.to_f64()
+        let lv = levels[p]
+        if s > end { break }
+        if changed[p] {
+            ev.push(bsgen.Light { beat: s, group: ZOOM, value: 0 })
+            if lv >= 1 { for g in [BACK, RING, CENTER] { ev.push(bsgen.Light { beat: s, group: g, value: light(leads[p], FLASH) }) } }
+        }
+        let k: i64 = 0
+        while k < PHRASE {
+            let speed = [1i64, 3, 6][lv.to_u64()] + below(mut rng, 3)
+            ev.push(bsgen.Light { beat: s + k.to_f64(), group: LEFT_SPEED, value: speed })
+            ev.push(bsgen.Light { beat: s + k.to_f64(), group: RIGHT_SPEED, value: std.num.max(speed + below(mut rng, 3) - 1, 0) })
+            k += if lv > 0 { 4i64 } else { PHRASE }
+        }
+        k = 0
+        while k < PHRASE {
+            if s + k.to_f64() <= end { ev.push(bsgen.Light { beat: s + k.to_f64(), group: SPIN, value: 0 }) }
+            k += [4i64, 2, 1][lv.to_u64()]
+        }
+    }
+    // every moment with notes, and which hands are in it
+    let moments: Vec<(f64, [bool; 2])> = []
+    for n in notes {
+        let b = bsgen.num.round_to(n.beat, 4)
+        if moments.len() == 0 || moments[moments.len() - 1].0 != b { moments.push((b, [false, false])) }
+        if n.color == 0 || n.color == 1 { moments[moments.len() - 1].1[n.color.to_u64()] = true }
+    }
+    for i in 0..moments.len() {
+        let (b, side) = moments[i]
+        let p = std.num.min((b / PHRASE.to_f64()).to_u64(), levels.len() - 1)
+        let lv = levels[p]
+        let lead = leads[p]
+        let gap = if i + 1 == moments.len() { 1.0 } else { moments[i + 1].0 - b }
+        let whole = (b - b.round_ties_even()).abs() < 1e-3
+        let half = (2.0 * b - (2.0 * b).round_ties_even()).abs() < 1e-3
+        let bar = whole && bsgen.num.round_i(b) % 4 == 0
+        let kind = if lv == 2 && gap <= 0.5 { ON } else { FADE }
+        for c in 0..2u64 {
+            let group = if c == 0 { LEFT } else { RIGHT }
+            if side[c] { ev.push(bsgen.Light { beat: b, group, value: light(c.to_i64(), kind) }) } else if kind == ON { ev.push(bsgen.Light { beat: b, group, value: 0 }) }
+        }
+        let now = if whole { lead } else { 1 - lead }
+        let strong = bar && lv == 2
+        if half && (lv >= 1 || whole) { ev.push(bsgen.Light { beat: b, group: CENTER, value: light(now, if strong { FLASH } else { kind }) }) }
+        if whole || half && lv == 2 { ev.push(bsgen.Light { beat: b, group: RING, value: light(now, FADE) }) }
+        if whole && lv >= 1 { ev.push(bsgen.Light { beat: b, group: BACK, value: light(lead, if strong { FLASH } else { FADE }) }) } else if half && lv == 2 { ev.push(bsgen.Light { beat: b, group: BACK, value: 0 }) }
+        if gap >= BREAK {
+            for g in [LEFT, RIGHT, CENTER, BACK] { ev.push(bsgen.Light { beat: b + 1.0, group: g, value: 0 }) }
+            let k = b.ceil() + 2.0
+            while k < b + gap - 0.5 {
+                ev.push(bsgen.Light { beat: k, group: RING, value: light(lead, FADE) })
+                k += 2.0
+            }
+        }
+    }
+    for g in [BACK, RING, LEFT, RIGHT, CENTER] { ev.push(bsgen.Light { beat: end + 1.0, group: g, value: 0 }) }
+    ev.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.beat, b.beat)
+        if !(first is .Equal) { first } else if a.group < b.group { .Less } else if a.group > b.group { .Greater } else { .Equal }
+    })
+    for e in mut ev { e.beat = bsgen.num.round_to(e.beat, 4) }
+    ev
+}

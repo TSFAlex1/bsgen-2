@@ -1,0 +1,129 @@
+/// The models that make maps, loaded once and kept for the next map.
+namespace bsgen
+
+pub enum NoModel { Missing(str), Broken(str) }
+
+pub fn NoModel.text(e: NoModel) -> str {
+    match e {
+        .Missing(s) => s.clone()
+        .Broken(s) => s.clone()
+    }
+}
+
+pub struct Crew {
+    /// Which file every part came from, so that a new choice or a new file is noticed.
+    from: Map<str, str>
+    pub author: Option<bsgen.sample.Author> = .None
+    pub rhythms: Option<bsgen.rhythm.Rhythms> = .None
+    pub planner: Option<bsgen.pattern.Planner> = .None
+    pub seq: Option<bsgen.lightseq.LightSeq> = .None
+    pub lighter: Option<bsgen.light_model.Lighter> = .None
+    pub player: Option<bsgen.player_model.Player> = .None
+    pub hands: Option<bsgen.labeler.Labeler> = .None
+    pub clock: Option<bsgen.timing.Clock> = .None
+    pub rater: Option<bsgen.rating.Rater> = .None
+    pub guess: Option<bsgen.songstars.Guess> = .None
+}
+
+pub fn Crew.new() -> Crew { Crew { from: Map.new() } }
+
+/// Whether a part has to be read, because it isn't here or its file is another one now.
+priv fn Crew.stale(mut c: Crew, part: str, path: str) -> bool needs { std.sys.Fs } {
+    let now = "$path ${bsgen.hub.stamp(path) catch { _ => "" }}"
+    if c.from.get_view(part) is .Some(had) && had == now { return false }
+    c.from.insert(part.clone(), now)
+    true
+}
+
+priv fn Crew.forget(mut c: Crew, part: str) { let _ = c.from.remove(part) }
+
+/// The map model, from a file or the one that is chosen.
+pub fn Crew.want_author(mut c: Crew, file: Option<str>) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let path = file ?? find("map")?
+    if !c.stale("map", path) { return }
+    c.author = .None
+    Watch.say("loading the models")
+    c.author = .Some(bsgen.sample.load(path) catch { _ => { c.forget("map"); fail unread("map", path) } })
+}
+
+pub fn Crew.want_rhythms(mut c: Crew, file: Option<str>) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let path = file ?? find("rhythm")?
+    if !c.stale("rhythm", path) { return }
+    c.rhythms = .None
+    c.rhythms = .Some(bsgen.rhythm.load(path) catch { _ => { c.forget("rhythm"); fail unread("rhythm", path) } })
+}
+
+pub fn Crew.want_player(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let path = find("player")?
+    if c.stale("player", path) {
+        c.player = .None
+        c.player = .Some(bsgen.player_model.load(path) catch { _ => { c.forget("player"); fail unread("player", path) } })
+    }
+    c.want_hands()?
+}
+
+/// What knows how people turn their hands.
+pub fn Crew.want_hands(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let hands = file("labeler.safetensors")?
+    if c.stale("labeler", hands) { c.hands = .Some(bsgen.labeler.load(hands) catch { _ => { c.forget("labeler"); fail unread("swing", hands) } }) }
+}
+
+pub fn Crew.want_planner(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let path = file("pattern_plan.npz")?
+    if c.stale("plan", path) { c.planner = .Some(bsgen.pattern.load(path) catch { _ => { c.forget("plan"); fail unread("pattern plan", path) } }) }
+}
+
+/// The lighting model, or the earlier one.
+pub fn Crew.want_lights(mut c: Crew, old: bool) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let name = if old { "lights" } else { "lightseq" }
+    let _ = file("$name.json")?
+    let path = file("$name.safetensors")?
+    if !c.stale(name, path) { return }
+    if old {
+        c.lighter = .Some(bsgen.light_model.load(path) catch { _ => { c.forget(name); fail unread("lighting", path) } })
+    } else {
+        c.seq = .Some(bsgen.lightseq.load(path) catch { _ => { c.forget(name); fail unread("lighting", path) } })
+    }
+}
+
+pub fn Crew.want_clock(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let folder = try { bsgen.hub.timing()? } catch {
+        Stopped {} => fail Stopped {}
+        NoWeb { why, .. } => fail far("timing.safetensors", why)
+        _ => fail far("timing.safetensors", "it can't be written")
+    }
+    let path = "$folder/timing.safetensors"
+    if c.stale("timing", path) { c.clock = .Some(bsgen.timing.load_clock(folder) catch { _ => { c.forget("timing"); fail unread("timing", path) } }) }
+}
+
+/// What rates notes, and what knows the stars that suit a song. Maps can be made without them.
+pub fn Crew.want_ratings(mut c: Crew) needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { Stopped } {
+    for name in ["rating.npz", "song_stars.npz"] {
+        let path = file(name) catch {
+            Stopped {} => fail Stopped {}
+            _ => continue
+        }
+        if !c.stale(name, path) { continue }
+        if name == "rating.npz" { c.rater = try { .Some(bsgen.rating.load(path)?) } catch { _ => .None } } else { c.guess = try { .Some(bsgen.songstars.load(path)?) } catch { _ => .None } }
+    }
+}
+
+priv fn unread(what: str, path: str) -> NoModel { .Broken("The $what model at $path can't be read. If it was downloaded, delete the file so that it is fetched again.") }
+
+priv fn far(name: str, why: str) -> NoModel { .Missing("$name of bsgen 1.5 couldn't be downloaded from Hugging Face. Check the internet connection and try again. ($why)") }
+
+priv fn file(name: str) -> str needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    let path = bsgen.hub.fetch(name) catch {
+        Stopped {} => fail Stopped {}
+        NoWeb { why, .. } => fail far(name, why)
+        _ => fail far(name, "it can't be written")
+    }
+    if !bsgen.hub.is_file(path) { fail NoModel.Missing("There is no $name in the folder that BSGEN_MODELS names.") }
+    path
+}
+
+priv fn find(kind: str) -> str needs { std.sys.Fs, std.sys.Env, Web, Watch } fails { NoModel, Stopped } {
+    if bsgen.hub.pick(kind) is .Some(p) { return p }
+    let _ = file("$kind.json")?
+    file("$kind.safetensors")?
+}

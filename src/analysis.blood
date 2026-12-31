@@ -1,0 +1,209 @@
+/// Reads a map the way a mapper or a playtester would and turns it into numbers the app can draw.
+namespace bsgen.analysis
+
+/// The numbers compared with human maps: key, what the app calls it, and whether it is a share.
+pub const LABELS: [(str, str, bool); 22] = [
+    ("nps", "Notes per second", false), ("hps", "Hits per second", false), ("peak_nps", "Peak NPS (8 s)", false), ("doubles", "Doubles", true)
+    ("swing_speed", "Fast swing speed (95%, eBPM)", false), ("travel", "Hand travel (lanes)", false), ("angle_change", "Angle change (°)", false)
+    ("dots", "Dot notes", true), ("top_row", "Top row", true), ("middle_row", "Middle row", true), ("crossed", "Crossed notes", true)
+    ("diagonals", "Diagonal cuts", true), ("sideways", "Sideways cuts", true), ("left_share", "Left hand share", true)
+    ("doubles_dir", "Double directionals / 100", false), ("resets", "Resets / 100", false), ("hidden", "Hidden notes / 100", false)
+    ("hitbox", "Hitbox risks / 100", false), ("wrist", "Wrist strain / 100", false), ("bombs", "Bombs / min", false), ("walls", "Walls / min", false)
+    ("on_sound", "Hits on a sound", true)
+]
+
+pub fn short(difficulty: str) -> str { if difficulty == "ExpertPlus" { "Expert+" } else { difficulty.clone() } }
+
+/// Where a hand has to reset: it cuts the same way twice in a row.
+pub fn parity(notes: [bsgen.Note], bombs: [bsgen.Bomb], sw: [Vec<Vec<u64>>; 2]) -> Vec<bsgen.ranked.Twice> {
+    let out: Vec<bsgen.ranked.Twice> = []
+    for h in 0..2 {
+        let face: Option<bool> = .None
+        let prev: f64 = 0.0
+        for s in sw[h] {
+            let t = notes[s[0]].time
+            let d = bsgen.playtest.cut_of(notes, s)
+            let now = if bsgen.rules.is_down(d) { true } else if bsgen.rules.is_up(d) { false } else if face is .Some(f) { !f } else { true }
+            if face is .Some(f) && f == now && (bsgen.rules.is_down(d) || bsgen.rules.is_up(d)) {
+                let gap = t - prev
+                let cells: u64 = 0
+                for b in bombs { if b.time > prev && b.time <= t + 1e-3 && b.line >= 0 && b.line < 4 && b.layer >= 0 && b.layer < 3 { cells |= 1u64 << (b.layer * 4 + b.line).to_u64() } }
+                let helped = bsgen.meaning.cue(cells, h, f, bsgen.playtest.lanes_of(notes, s)) > 0
+                out.push(bsgen.ranked.Twice { time: t, hand: h.to_i64(), gap: bsgen.num.round_to(gap, 3), bomb: helped, reset: helped || gap > 0.6 })
+            }
+            face = .Some(now)
+            prev = t
+        }
+    }
+    out.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    out
+}
+
+/// Things a second in a window around every step up to the end.
+pub fn series(times: [f64], end: f64, step: f64, window: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let top = std.num.max(end, step) + step
+    let k: u64 = 0
+    while k.to_f64() * step < top {
+        let at = k.to_f64() * step
+        out.push((bsgen.num.search_left(times, at + window / 2.0) - bsgen.num.search_left(times, at - window / 2.0)).to_f64() / window)
+        k += 1
+    }
+    out
+}
+
+const ANGLE: [f64; 8] = [90.0, 270.0, 180.0, 0.0, 135.0, 45.0, 225.0, 315.0]
+
+/// How far each hand goes between two cuts, how fast it swings, and how far from straight back it cuts.
+pub struct Swings {
+    pub travel: Vec<f64>
+    pub speed: Vec<f64>
+    pub angle: Vec<f64>
+}
+
+pub fn swing_stats(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2]) -> Swings {
+    let out = Swings { travel: [], speed: [], angle: [] }
+    for h in 0..2 {
+        for k in 1..std.num.max(sw[h].len(), 1) {
+            let a = notes[sw[h][k - 1][0]]
+            let b = notes[sw[h][k][0]]
+            out.travel.push(std.f64.hypot((b.line - a.line).to_f64(), (b.layer - a.layer).to_f64()))
+            out.speed.push(30.0 / std.num.max(b.time - a.time, 1e-3))
+            if a.dir < 8 && b.dir < 8 { out.angle.push(180.0 - bsgen.checks.turn(ANGLE[b.dir.to_u64()], ANGLE[a.dir.to_u64()])) }
+        }
+    }
+    out
+}
+
+/// What was measured of a difficulty.
+pub struct Measured {
+    pub numbers: Vec<(str, f64)>
+    pub twice: Vec<bsgen.ranked.Twice>
+}
+
+pub fn Measured.get(m: Measured, key: str) -> Option<f64> {
+    for (k, v) in m.numbers { if k == key { return .Some(v) } }
+    .None
+}
+
+priv fn share(notes: [bsgen.Note], keep: bsgen.Note -> bool) -> f64 { bsgen.num.count(notes, { n => keep(n) }).to_f64() / notes.len().to_f64() }
+
+priv fn per(x: u64, n: f64) -> f64 { 100.0 * x.to_f64() / n }
+
+/// The numbers compared with human maps of the same stars. The parts need their times.
+pub fn measure(p: bsgen.ranked.Parts, njs: f64, bpm: f64, difficulty: str, accents: [f64], njs_offset: f64) -> Measured {
+    let notes = p.notes.clone()
+    bsgen.sort_notes(mut notes)
+    let sw = bsgen.checks.swings(notes)
+    let times: Vec<f64> = [n.time for n in notes]
+    let span = std.num.max(times[times.len() - 1] - times[0], 1.0)
+    let st = swing_stats(notes, sw)
+    let hits = bsgen.num.unique_f([bsgen.num.round_to(t, 3) for t in times])
+    let c = bsgen.checks.report(notes, p.bombs, p.walls, difficulty, njs, bpm, 60.0 / bpm, njs_offset)
+    let twice = parity(notes, p.bombs, sw)
+    let n = notes.len().to_f64()
+    let numbers: Vec<(str, f64)> = [
+        ("nps", n / span), ("hps", hits.len().to_f64() / span), ("peak_nps", bsgen.num.max_f(series(times, times[times.len() - 1], 1.0, 8.0))), ("doubles", c.double_share)
+        ("swing_speed", if st.speed.len() > 0 { bsgen.num.percentile(st.speed, 95.0) } else { 0.0 }), ("travel", bsgen.num.mean(st.travel)), ("angle_change", bsgen.num.mean(st.angle))
+        ("dots", share(notes, { n => n.dir == 8 })), ("top_row", share(notes, { n => n.layer == 2 })), ("middle_row", share(notes, { n => n.layer == 1 }))
+        ("crossed", share(notes, { n => (n.color == 0 && n.line >= 2) || (n.color == 1 && n.line <= 1) })), ("diagonals", share(notes, { n => n.dir >= 4 && n.dir < 8 }))
+        ("sideways", share(notes, { n => n.dir == 2 || n.dir == 3 })), ("left_share", share(notes, { n => n.color == 0 })), ("doubles_dir", per(twice.count({ x => !x.reset }), n))
+        ("resets", per(twice.count({ x => x.reset }), n)), ("hidden", per(c.vision_same + c.vision_other, n)), ("hitbox", per(c.hitbox_path + c.hitbox_stair + c.hitbox_inline + c.handclap, n))
+        ("wrist", per(c.wrist_error + c.wrist_warn, n)), ("bombs", p.bombs.len().to_f64() / span * 60.0), ("walls", p.walls.len().to_f64() / span * 60.0)
+    ]
+    if accents.len() > 0 { numbers.push(("on_sound", bsgen.rhythm.on_sound(hits, accents))) }
+    for x in mut numbers { x.1 = bsgen.num.round_to(x.1, 4) }
+    Measured { numbers, twice }
+}
+
+/// A number next to the middle 80% of human maps in the same star band.
+pub struct Row {
+    pub key: str
+    pub label: str
+    pub value: f64
+    pub percent: bool
+    pub people: Option<[f64; 3]> = .None
+}
+
+pub fn Row.ok(r: Row) -> Option<bool> { if r.people is .Some(q) { .Some(q[0] - 1e-6 <= r.value && r.value <= q[2] + 1e-6) } else { .None } }
+
+pub fn Row.json(r: Row) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("key", r.key)
+    o.text("label", r.label)
+    o.num("value", r.value)
+    o.flag("percent", r.percent)
+    if r.people is .Some(q) {
+        o.num("p10", q[0])
+        o.num("p50", q[1])
+        o.num("p90", q[2])
+        o.flag("ok", r.ok() ?? false)
+    }
+    o.done()
+}
+
+pub fn against_people(m: Measured, norms: bsgen.norms.Norms, stars: Option<f64>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for (k, v) in m.numbers {
+        for (key, label, percent) in LABELS { if key == k { out.push(Row { key: k.clone(), label: label.clone(), value: v, percent, people: if stars is .Some(s) { norms.range(k, s) } else { .None } }) } }
+    }
+    out
+}
+
+/// Share of the measured numbers inside the human range, in percent.
+pub fn human_score(rows: [Row]) -> Option<i64> {
+    let seen = bsgen.num.count(rows, { r => !(r.people is .None) })
+    if seen == 0 { return .None }
+    .Some(bsgen.num.round_i(100.0 * bsgen.num.count(rows, { r => r.ok() ?? false }).to_f64() / seen.to_f64()))
+}
+
+/// Something a playtester would point at.
+pub struct Problem {
+    pub time: f64
+    pub kind: str
+    pub hand: str
+    pub level: str
+    pub text: str
+}
+
+pub fn Problem.json(p: Problem) -> str {
+    let o = bsgen.js.Obj.new()
+    o.num("time", p.time)
+    o.text("kind", p.kind)
+    o.text("hand", p.hand)
+    o.text("level", p.level)
+    o.text("text", p.text)
+    o.done()
+}
+
+/// Things a playtester would point at, with the time to jump to. `notes` are in order of time.
+pub fn problems(notes: [bsgen.Note], bombs: [bsgen.Bomb], njs: f64) -> Vec<Problem> {
+    let out: Vec<Problem> = []
+    for r in bsgen.meaning.readings(notes, bombs) {
+        if r.cue == 0 && r.gap >= bsgen.meaning.BREAK { continue }
+        let hand = if r.hand == 0 { "Left" } else { "Right" }
+        let gap = "${bsgen.num.fixed(r.gap, 2)} s"
+        let (kind, level, text) = if !r.reset {
+            ("ignored bombs", "warn", "Bombs tell the ${hand.lower()} hand to reset, but the next cut goes on as usual")
+        } else if r.cue != 0 {
+            ("reset", "info", "$hand hand resets where bombs show it, $gap apart")
+        } else {
+            ("surprise reset", "warn", "$hand hand has to cut the same way twice, $gap apart, and no bombs show it")
+        }
+        out.push(Problem { time: bsgen.num.round_to(r.time, 3), kind: kind.clone(), hand: if r.hand == 0 { "L" } else { "R" }, level: level.clone(), text: text.clone() })
+    }
+    for (i, j) in bsgen.ranked.stacked(notes, njs) {
+        out.push(Problem {
+            time: bsgen.num.round_to(notes[i].time, 3), kind: "stacked hitbox", hand: if notes[i].color == 0 { "L" } else { "R" }, level: "warn"
+            text: "Sits right behind the other hand's note, ${bsgen.num.fixed(1000.0 * (notes[i].time - notes[j].time), 0)} ms later"
+        })
+    }
+    for (a, _) in bsgen.ranked.claps(notes) { out.push(Problem { time: bsgen.num.round_to(notes[a].time, 3), kind: "handclap", hand: "LR", level: "error", text: "The two sabers meet head on" }) }
+    for b in bombs {
+        if bsgen.num.count(notes, { n => (n.time - b.time).abs() < 0.12 && n.line == b.line && n.layer == b.layer }) > 0 {
+            out.push(Problem { time: bsgen.num.round_to(b.time, 3), kind: "bomb on note", hand: "", level: "error", text: "A bomb shares a note's spot" })
+        }
+    }
+    out.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    out
+}

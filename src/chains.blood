@@ -1,0 +1,154 @@
+/// The shape of a chain. The model only says which note heads one; how long it is and where its tail goes is drawn
+/// the way people draw them, around everything else that is there.
+namespace bsgen.tokens
+
+const FRACTIONS: [f64; 8] = [0.0, 0.03125, 0.041666666666666664, 0.0625, 0.08333333333333333, 0.125, 0.16666666666666666, 0.25]
+/// How often each length is used, below 150 BPM, below 200, below 260 and above.
+const LENGTHS: [[f64; 8]; 4] = [
+    [0.157, 0.181, 0.169, 0.317, 0.111, 0.057, 0.002, 0.007]
+    [0.177, 0.117, 0.181, 0.230, 0.042, 0.224, 0.010, 0.021]
+    [0.014, 0.098, 0.097, 0.178, 0.339, 0.162, 0.025, 0.087]
+    [0.000, 0.031, 0.000, 0.077, 0.038, 0.843, 0.011, 0.000]
+]
+const KEEP: f64 = 0.64
+const CLEAR_S: f64 = 0.25
+
+/// A tail `along` cells down the arrow and `across` cells beside it.
+@derive(Copy)
+struct Tail {
+    along: i64
+    across: i64
+    weight: f64
+}
+
+/// A place drawn by weight.
+pub fn draw(mut rng: std.rand.Rng, weights: [f64]) -> u64 {
+    let left = rng.unit() * bsgen.num.sum(weights)
+    let last: u64 = 0
+    for i in 0..weights.len() {
+        if weights[i] <= 0.0 { continue }
+        last = i
+        left -= weights[i]
+        if left < 0.0 { return i }
+    }
+    last
+}
+
+priv fn draw_links(mut rng: std.rand.Rng, length: f64, near: bool) -> i64 {
+    if length == 0.0 { return [4i64, 5, 7, 8][draw(mut rng, [0.07, 0.55, 0.07, 0.07])] }
+    if near { return [2i64, 3, 4, 5, 6][draw(mut rng, [0.03, 0.29, 0.34, 0.29, 0.03])] }
+    [3i64, 4, 5, 6, 7, 8][draw(mut rng, [0.14, 0.22, 0.40, 0.12, 0.07, 0.015])]
+}
+
+priv fn draw_squish(mut rng: std.rand.Rng) -> f64 {
+    [1.0f64, 0.8, 0.9, 0.7, 0.6, 0.5, 1.1, 1.2][draw(mut rng, [0.80, 0.07, 0.02, 0.02, 0.025, 0.022, 0.011, 0.016])]
+}
+
+/// The cells the links pass through, without the head's.
+priv fn passed(x: i64, y: i64, tx: i64, ty: i64, links: i64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let n = std.num.max(links, 2)
+    for i in 1i64..n {
+        let u = i.to_f64() / (n - 1).to_f64()
+        let px = x.to_f64() + (tx - x).to_f64() * u
+        let py = y.to_f64() + (ty - y).to_f64() * u
+        for a in [px - 0.3, px + 0.3] {
+            for b in [py - 0.3, py + 0.3] {
+                let cell = ((a + 0.5).floor().to_i64(), (b + 0.5).floor().to_i64())
+                if cell != (x, y) && !out.contains(cell) { out.push(cell) }
+            }
+        }
+    }
+    out
+}
+
+/// What a chain has to stay clear of, for how many beats.
+@derive(Copy)
+struct Room {
+    head: Event
+    beat: f64
+    clear: f64
+    spb: f64
+}
+
+priv fn taken(room: Room, cx: i64, cy: i64, notes: [Event], offset: f64, bombs: [bsgen.Bomb], walls: [bsgen.Wall]) -> bool {
+    let until = room.beat + room.clear
+    for n in notes {
+        let b = beat_of(n.tick, offset)
+        if b >= room.beat - 1e-6 && b <= until && n.cell == cy * 4 + cx && !(n.tick == room.head.tick && n.hand == room.head.hand) { return true }
+    }
+    let from = room.beat - 0.1 / std.num.max(room.spb, 1e-3)
+    for b in bombs { if b.beat >= from && b.beat <= until && b.line == cx && b.layer == cy { return true } }
+    for w in walls {
+        if w.beat <= until && w.beat + w.duration >= room.beat && w.line <= cx && w.line + w.width > cx && w.layer <= cy && w.layer + w.height > cy { return true }
+    }
+    false
+}
+
+/// The chains the events ask for.
+pub fn to_chains(ev: [Event], offset: f64, tempo: bsgen.TempoMap, bombs: [bsgen.Bomb], walls: [bsgen.Wall], seed: u64) -> Vec<bsgen.Chain> {
+    let notes: Vec<Event> = [e for e in ev if e.kind == NOTE]
+    let heads: Vec<Event> = [e for e in ev if e.kind == CHAIN]
+    heads.sort_by_key({ e => (e.tick, e.hand) })
+    let rng = std.rand.seeded(seed)
+    let out: Vec<bsgen.Chain> = []
+    let last: Option<(i64, f64, i64, f64)> = .None
+    for c in heads {
+        let head: Vec<Event> = [n for n in notes if n.tick == c.tick && n.hand == c.hand]
+        if head.len() != 1 || !is_arrow(head[0].dir) { continue }
+        let x = head[0].cell % 4
+        let y = head[0].cell / 4
+        let (dx, dy) = dir_step(head[0].dir)
+        let tx = x + dx
+        let ty = y + dy
+        if tx < 0 || tx > 3 || ty < 0 || ty > 2 {
+            tx = x
+            ty = y
+        }
+        let beat = beat_of(c.tick, offset)
+        let spb = tempo.to_seconds(beat + 0.5) - tempo.to_seconds(beat - 0.5)
+        let room = Room { head: c, beat, clear: CLEAR_S / std.num.max(spb, 1e-3), spb }
+
+        let length: f64 = 0.0
+        let links: Option<i64> = .None
+        let squish: f64 = 1.0
+        let same = if last is .Some((tick, _, _, _)) { tick == c.tick || rng.unit() < KEEP } else { false }
+        if same && last is .Some((_, l, k, s)) {
+            length = l
+            links = .Some(k)
+            squish = s
+        } else {
+            let bpm = 60.0 / std.num.max(spb, 1e-3)
+            let band: u64 = if bpm < 150.0 { 0 } else if bpm < 200.0 { 1 } else if bpm < 260.0 { 2 } else { 3 }
+            length = FRACTIONS[draw(mut rng, LENGTHS[band])]
+            squish = draw_squish(mut rng)
+        }
+        let slanted = dx != 0 && dy != 0
+        let tails: Vec<Tail> = if slanted {
+            [Tail { along: 2, across: 0, weight: 0.403 }, Tail { along: 3, across: -1, weight: 0.278 }, Tail { along: 3, across: 1, weight: 0.267 }, Tail { along: 4, across: 0, weight: 0.014 }]
+        } else {
+            [Tail { along: 1, across: 0, weight: 0.686 }, Tail { along: 2, across: 0, weight: 0.214 }, Tail { along: 2, across: 1, weight: 0.035 }, Tail { along: 2, across: -1, weight: 0.035 }]
+        }
+        let n2 = dx * dx + dy * dy
+        while tails.len() > 0 {
+            let i = draw(mut rng, [t.weight for t in tails])
+            let t = tails[i]
+            let _ = try tails.swap_remove(i)
+            let near = t.across == 0 && t.along == if slanted { 2 } else { 1 }
+            let k = links ?? draw_links(mut rng, length, near)
+            let ux = x + bsgen.num.floor_div(t.along * dx + t.across * dy, n2)
+            let uy = y + bsgen.num.floor_div(t.along * dy - t.across * dx, n2)
+            if ux < 0 || ux > 3 || uy < 0 || uy > 2 { continue }
+            if !passed(x, y, ux, uy, k).any({ q => taken(room, q.0, q.1, notes, offset, bombs, walls) }) {
+                tx = ux
+                ty = uy
+                links = .Some(k)
+                break
+            }
+        }
+        let n = links ?? draw_links(mut rng, length, true)
+        out.push(bsgen.Chain { beat, color: c.hand, line: x, layer: y, dir: head[0].dir, tail_beat: beat + length, tail_line: tx, tail_layer: ty, slices: n, squish })
+        last = .Some((c.tick, length, n, squish))
+    }
+    out
+}

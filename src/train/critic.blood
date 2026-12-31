@@ -1,0 +1,272 @@
+/// Trains the critic on people's windows against the map model's windows of the same songs.
+///
+/// Songs, not windows, are split between training and testing. A critic for one half of the songs only never saw the other half's:
+/// with two of them one can pick windows while the other marks the picks.
+namespace bsgen.train
+
+const T: i64 = bsgen.tokens.TICKS
+
+/// A person's window and the model's of the same place. In `tick` stands 1 for the notes that are judged and 0 for those before.
+pub struct Pair { pub human: bsgen.critic.Sheet, pub fakes: Vec<bsgen.critic.Sheet> }
+
+/// Every window of a song, plain and in the mirror.
+pub struct SongPairs { pub id: str, pub each: Vec<(Pair, Pair)> }
+
+fn sheet(ev: [bsgen.tokens.Event], from: i64, end: i64, s: bsgen.song.Song, detail: [f32], stars: f64, mirrored: bool) -> Option<bsgen.critic.Sheet> {
+    let .Some(t) = bsgen.critic.note_table(ev, from - bsgen.tokens.CONTEXT * T, end, s, detail, stars, mirrored) else { return .None }
+    for k in mut t.tick { k = if k >= from { 1 } else { 0 } }
+    if bsgen.num.count(t.tick, { k => k == 1 }) < 8 { return .None }
+    .Some(t)
+}
+
+/// Each side keeps its own notes before the window: a person going on from the model's, or the other way round, would be an easy tell.
+pub fn pairs_of(move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, f: bsgen.fakes.Fakes) -> Vec<(Pair, Pair)> {
+    let ev = human_events(file.levels[0], d.offset)
+    let s = along(file, d.offset)
+    let detail = bsgen.rhythm.song_detail(s, d.n_beats.to_u64())
+    let out: Vec<(Pair, Pair)> = []
+    for w in f.seen {
+        let (a, b) = (f.lo * T + w.new0, f.lo * T + w.end)
+        if b - a < 16 * T || bsgen.num.count(ev, { e => e.kind == bsgen.tokens.NOTE && e.tick >= a && e.tick < b }) < 12 { continue }
+        let made: Vec<Vec<bsgen.tokens.Event>> = []
+        for x in w.drafts {
+            let g = w.prev.clone()
+            g.append_cloned(x)
+            for e in mut g { e.tick += f.lo * T }
+            made.push(g)
+        }
+        let two: Vec<Pair> = []
+        for m in [false, true] {
+            let fakes: Vec<bsgen.critic.Sheet> = []
+            for g in made { if sheet(g, a, b, s, detail, d.stars, m) is .Some(t) { fakes.push(t.clone()) } }
+            if fakes.len() == 0 { continue }
+            match move sheet(ev, a, b, s, detail, d.stars, m) { .Some(human) => two.push(Pair { human, fakes }), .None => () }
+        }
+        if two.len() != 2 { continue }
+        let other = two.pop() ?? continue
+        let plain = two.pop() ?? continue
+        out.push((plain, other))
+    }
+    out
+}
+
+fn one_song(data: str, folder: str, d: bsgen.maps.Diff) -> Option<SongPairs> needs { std.sys.Fs } {
+    let .Some(f) = bsgen.fakes.load("$folder/${d.id}_${d.name}.json") else { return .None }
+    let .Some(file) = song_of(data, d) else { return .None }
+    let each = pairs_of(file, d, f)
+    if each.len() == 0 { .None } else { .Some(SongPairs { id: d.id.clone(), each }) }
+}
+
+/// The windows of every difficulty that has drafts in the folder, those of one `half` of the songs if it is "a" or "b".
+pub fn load_pairs(data: str, folder: str, rows: [bsgen.maps.Diff], half: Option<str>) -> Vec<SongPairs> needs { std.sys.Fs, std.tasks.Tasks } {
+    let use: Vec<bsgen.maps.Diff> = []
+    for d in rows {
+        if half is .Some(h) && h != (if std.hash.crc32(std.bytes.of_str(d.id)) % 2 == 0 { "a" } else { "b" }) { continue }
+        if bsgen.hub.is_file("$folder/${d.id}_${d.name}.json") { use.push(d.clone()) }
+    }
+    let out: Vec<SongPairs> = []
+    for x in move std.tasks.par_map(use, { d => one_song(data, folder, d) }) { match move x { .Some(y) => out.push(y), .None => () } }
+    out.sort_by({ a, b => std.text.cmp(a.id, b.id) })
+    out
+}
+
+pub struct CriticPlan {
+    pub data: str
+    pub out: str
+    pub half: Option<str> = .None
+    pub epochs: u64 = 30
+    /// Windows by people in a step; as many of the model's join them.
+    pub batch: u64 = 16
+    pub rate: f64 = 0.0004
+    pub dim: u64 = 192
+    pub layers: u64 = 5
+}
+
+fn spread_evenly(mut rng: std.rand.Rng, shape: Vec<u64>, most: f64) -> bsgen.nn.Tensor {
+    let t = bsgen.nn.Tensor.zeros(shape)
+    for x in mut t.data { x = ((2.0 * rng.unit() - 1.0) * most).to_f32() }
+    t
+}
+
+fn bells(mut rng: std.rand.Rng, shape: Vec<u64>, wide: f64) -> bsgen.nn.Tensor {
+    let t = bsgen.nn.Tensor.zeros(shape)
+    for x in mut t.data { x = (rng.normal() * wide).to_f32() }
+    t
+}
+
+/// Numbers to start from, the way PyTorch would choose them.
+fn new_critic(d: u64, layers: u64, about: str, mut rng: std.rand.Rng) -> bsgen.critic_model.Critic fails { bsgen.nn.BadModel } {
+    let p = bsgen.nn.Params.new()
+    for (name, n) in [("hand", 2u64), ("cell", 24), ("dir", 18), ("fore", 3), ("phase", 24), ("bar", 4), ("new", 2)] { p.add("$name.weight", bells(mut rng, [n, d], 1.0)) }
+    p.add("pos", bells(mut rng, [bsgen.critic_model.MAX_NOTES, d], 0.02))
+    let lins: Vec<(str, u64, u64)> = [("cont.0", d, bsgen.critic_model.N_CONT), ("cont.2", d, d), ("audio", d, bsgen.critic_model.AUDIO), ("out", 1, d)]
+    let norms: Vec<str> = ["norm"]
+    for i in 0..layers {
+        let l = "enc.layers.$i"
+        p.add("$l.self_attn.qkv.weight", spread_evenly(mut rng, [3 * d, d], (6.0 / (4 * d).to_f64()).sqrt()))
+        p.add("$l.self_attn.qkv.bias", bsgen.nn.Tensor.zeros([3 * d]))
+        p.add("$l.self_attn.out_proj.weight", spread_evenly(mut rng, [d, d], 1.0 / d.to_f64().sqrt()))
+        p.add("$l.self_attn.out_proj.bias", bsgen.nn.Tensor.zeros([d]))
+        lins.push(("$l.linear1", 4 * d, d))
+        lins.push(("$l.linear2", d, 4 * d))
+        norms.push("$l.norm1")
+        norms.push("$l.norm2")
+    }
+    for (name, to, from) in lins {
+        let most = 1.0 / from.to_f64().sqrt()
+        p.add("$name.weight", spread_evenly(mut rng, [to, from], most))
+        p.add("$name.bias", spread_evenly(mut rng, [to], most))
+    }
+    for name in norms {
+        p.add("$name.weight", bsgen.nn.Tensor { shape: [d], data: Vec.filled(d, 1.0) })
+        p.add("$name.bias", bsgen.nn.Tensor.zeros([d]))
+    }
+    bsgen.critic_model.Critic.build(p, bsgen.js.parse(about) ?? std.json.Value.from_i64(0))?
+}
+
+/// Hides the notes before now and then and nudges the stars asked for, so that neither gives the game away.
+fn blur(t: bsgen.critic.Sheet, mut rng: std.rand.Rng) -> bsgen.critic.Sheet {
+    let out = t.clone()
+    if rng.unit() < 0.3 {
+        let n = bsgen.num.count(t.tick, { k => k == 0 })
+        out.hand.drop_front(n)
+        out.cell.drop_front(n)
+        out.dir.drop_front(n)
+        out.fore.drop_front(n)
+        out.phase.drop_front(n)
+        out.bar.drop_front(n)
+        out.tick.drop_front(n)
+        out.cont.drop_front(n * bsgen.critic_model.N_CONT)
+        out.audio.drop_front(n * bsgen.critic_model.AUDIO)
+    }
+    let by = (rng.normal() * 0.05).to_f32()
+    for i in 0..out.hand.len() { out.cont[i * bsgen.critic_model.N_CONT + 12] += by }
+    out
+}
+
+fn sigmoid(x: f64) -> f64 { 1.0 / (1.0 + (-x).exp()) }
+/// The surprise at seeing `y` where the model says `x`, before its squashing.
+fn doubt(x: f64, y: f64) -> f64 { std.num.max(x, 0.0) - x * y + (1.0 + (-x.abs()).exp()).ln() }
+
+/// The surprise at who mapped each of these windows, the first `people` of them being by people, over the windows and a little over their notes.
+pub fn learn_pairs(m: bsgen.critic_model.Critic, mut g: bsgen.nn.Graph, t: bsgen.critic_model.Table, people: u64) -> f64 needs { std.tasks.Tasks } {
+    g.clear()
+    let id = m.notes(mut g, t)
+    let z = g.value(id).to_vec()
+    let each = z.len() / t.batch
+    let fresh: Vec<bool> = [t.fresh[i] == 1 && !t.pad[i] for i in 0..z.len()]
+    let all = std.num.max(bsgen.num.count(fresh, { x => x }), 1).to_f64()
+    let seed = Vec.filled<f32>(z.len(), 0.0)
+    let loss = 0.0f64
+    for b in 0..t.batch {
+        let y: f64 = if b < people { 1.0 } else { 0.0 }
+        let (sum, n) = (0.0f64, 0.0f64)
+        for i in b * each..(b + 1) * each { if fresh[i] {
+            sum += z[i].to_f64()
+            n += 1.0
+        } }
+        n = std.num.max(n, 1.0)
+        let whole = sum / n
+        let soft = y * 0.9 + 0.05
+        loss += doubt(whole, soft) / t.batch.to_f64()
+        let back = (sigmoid(whole) - soft) / t.batch.to_f64() / n
+        for i in b * each..(b + 1) * each { if fresh[i] {
+            let x = z[i].to_f64()
+            loss += 0.3 * doubt(x, y) / all
+            seed[i] = (back + 0.3 * (sigmoid(x) - y) / all).to_f32()
+        } }
+    }
+    g.backward(m.p, id, seed)
+    loss
+}
+
+struct Marks { auc: f64, pair: f64, human: f64, fake: f64, best: f64 }
+
+fn test_critic(m: bsgen.critic_model.Critic, songs: [SongPairs]) -> Marks needs { std.tasks.Tasks } {
+    let (human, fake, best, first): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+    for x in songs {
+        for (p, _) in x.each {
+            let all: Vec<bsgen.critic.Sheet> = [p.human.clone()]
+            all.append_cloned(p.fakes)
+            let r = m.score(bsgen.critic.collate(all, 1))
+            human.push(r[0])
+            first.push(r[1])
+            best.push(bsgen.num.max_f(r.view_of()[1..]))
+            fake.append_copy(r.view_of()[1..].to_vec())
+        }
+    }
+    let won = 0.0f64
+    for a in human { for b in fake { won += if a > b { 1.0 } else if a == b { 0.5 } else { 0.0 } } }
+    Marks {
+        auc: won / std.num.max(human.len() * fake.len(), 1).to_f64(), human: bsgen.num.mean(human), fake: bsgen.num.mean(fake), best: bsgen.num.mean(best)
+        pair: [i for i in 0..human.len() if human[i] > first[i]].len().to_f64() / std.num.max(human.len(), 1).to_f64()
+    }
+}
+
+pub fn train_critic(o: CriticPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { CantTrain, std.sys.IoError } {
+    let rng = std.rand.seeded(0)
+    let train = load_pairs(o.data, "${o.data}/fakes/train", bsgen.maps.split(o.data, "train"), o.half)
+    if train.len() < 2 || o.dim < 32 || o.dim % 32 != 0 { fail CantTrain { why: "There are no drafts by the map model to learn from yet. Write some first." } }
+    rng.shuffle(mut train)
+    let held: Vec<SongPairs> = []
+    for _ in 0..std.num.max(train.len() / 8, 1) { held.push(train.pop() ?? break) }
+    let about = "{\"config\":{\"d\":${o.dim},\"layers\":${o.layers},\"heads\":${o.dim / 32},\"dropout\":0.15,\"audio\":true}}"
+    let m = new_critic(o.dim, o.layers, about, mut rng) catch { _ => fail CantTrain { why: "A critic can't have that size." } }
+    let avg = Average.new(m.p, 0.99)
+    let opt = Adam { base: o.rate, decay: 0.05 }
+    let log = Log.new(o.out)?
+    let flat: Vec<(u64, u64)> = []
+    for i in 0..train.len() { for k in 0..train[i].each.len() { flat.push((i, k)) } }
+    let size = 0u64
+    for t in m.p.all { size += t.data.len() }
+    log.put([("event", s("start")), ("songs", "${train.len()}"), ("held", "${held.len()}"), ("windows", "${flat.len()}"), ("params", "$size")])
+    let whole = std.num.max(o.epochs * (flat.len() / o.batch), 1)
+    let step = 0u64
+    let best = 0.0f64
+    let misses = 0u64
+    let count = bsgen.pace.Count.new("critic", o.epochs, 0, 0.0, "work")
+    let g = bsgen.nn.Graph.new(true)
+    g.drop = 0.15
+    g.seed(1)
+    let done = 0u64
+    for ep in 1..o.epochs + 1 {
+        let run: Vec<f64> = []
+        for part in batches(mixed_up(flat.len(), mut rng), o.batch) {
+            if part.len() < o.batch { break }
+            let (a, b): (Vec<bsgen.critic.Sheet>, Vec<bsgen.critic.Sheet>) = ([], [])
+            for i in part {
+                let (x, k) = flat[i]
+                let two: view (Pair, Pair) = train[x].each[k]
+                let p: view Pair = if rng.below(2) == 1 { two.1 } else { two.0 }
+                a.push(blur(p.human, mut rng))
+                b.push(blur(p.fakes[rng.below(p.fakes.len())], mut rng))
+            }
+            a.append_move(move b)
+            run.push(learn_pairs(m, mut g, bsgen.critic.collate(a, 1), o.batch))
+            opt.step(mut m.p, g.take_grads(), step.to_f64() / whole.to_f64())
+            avg.update(m.p)
+            step += 1
+            if bsgen.live.over() { break }
+        }
+        avg.swap(mut m.p)
+        let v = test_critic(m, held)
+        count.at(ep)
+        done = ep
+        let marks: Vec<(str, str)> = [("auc", n(v.auc)), ("pair", n(v.pair)), ("human", n(v.human)), ("fake", n(v.fake)), ("best", n(v.best))]
+        let row: Vec<(str, str)> = [("event", s("eval")), ("epoch", "$ep"), ("loss", n(if run.len() > 0 { bsgen.num.mean(run) } else { 0.0 }))]
+        row.append_cloned(marks)
+        log.put(row)
+        misses = if v.auc > best { 0 } else { misses + 1 }
+        if v.auc >= best {
+            best = v.auc
+            let facts = bsgen.js.Obj.new()
+            for (k, x) in marks { facts.raw(k, x) }
+            save("${o.out}/best.safetensors", m.p, with_facts(m.about, [("eval", facts.done())]))?
+        }
+        avg.swap(mut m.p)
+        if bsgen.live.over() || bsgen.live.enough(misses) { break }
+    }
+    count.done(done)
+    log.put([("event", s("done")), ("best", n(best))])
+    bsgen.paths.write("${o.out}/result.json", "{\"auc\":${n(best)},\"windows\":${flat.len()}}")?
+}

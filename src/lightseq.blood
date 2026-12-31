@@ -1,0 +1,565 @@
+/// Light shows from the model that hears the whole song: several are written and the one that fits the notes best is kept.
+namespace bsgen.lightseq
+
+pub const MAX_BEATS: u64 = 1536
+const HAND: u64 = 3
+const LIKED: u64 = 2
+/// The groups the words for "when" fall into, by how much happens in a beat.
+const GROUPS: u64 = 8
+
+/// For every step of the grid 1 for red, 2 for blue, 3 for both.
+pub fn note_steps(notes: [bsgen.Note], offset: f64, n_beats: u64) -> Vec<u8> {
+    let out = Vec.filled(n_beats * TPB, 0u8)
+    for n in notes {
+        let t = bsgen.num.round_i((n.beat - offset) * TPB.to_f64())
+        if t >= 0 && t < out.len().to_i64() { out[t.to_u64()] |= if n.color == 0 { 1u8 } else { 2 } }
+    }
+    out
+}
+
+/// How loud the song is here for this song, over a beat and over eight, and how suddenly it got so.
+pub fn song_inputs(mel: [f32], n: u64) -> Vec<f32> {
+    let bands = bsgen.light_model.MELS
+    let rows = mel.len() / bands
+    let out = Vec.filled<f32>(rows * 3, 0.0)
+    let n = std.num.min(n, rows)
+    if n < 2 { return out }
+    let loud = [bsgen.nn.sum(mel[i * bands..(i + 1) * bands]).to_f64() / bands.to_f64() for i in 0..n]
+    for c in 0..2u64 {
+        let x = bsgen.num.level_mean(loud, if c == 0 { PER_BEAT } else { 8 * PER_BEAT })
+        let order = bsgen.num.argsort([v.to_f32().to_f64() for v in x])
+        for i in 0..n { out[order[i] * 3 + c] = (i.to_f64() / (n - 1).to_f64() - 0.5).to_f32() }
+    }
+    let rise = Vec.filled(n, 0.0f64)
+    for i in 1..n { for b in 0..bands { rise[i] += std.num.max(mel[i * bands + b] - mel[(i - 1) * bands + b], 0.0).to_f64() } }
+    let usual = bsgen.num.level_mean(rise, 2 * PER_BEAT)
+    for i in 0..n { out[i * 3 + 2] = (std.num.min(rise[i] / (usual[i] + 1e-3), 8.0) / 8.0).to_f32() }
+    out
+}
+
+/// What the model hears of the song: a row for every twelfth of a beat, and the logarithm of the seconds of every beat.
+pub fn song_rows(s: bsgen.song.Song, n_beats: u64) -> (Vec<f32>, Vec<f32>) {
+    let mel = bsgen.song.beat_mel(s.mel, s.beats, s.offset, n_beats * PER_BEAT, PER_BEAT.to_i64())
+    let more = song_inputs(mel, n_beats * PER_BEAT)
+    let bands = s.mel.bands
+    let frames = Vec.with_capacity<f32>(n_beats * PER_BEAT * N_IN)
+    for i in 0..n_beats * PER_BEAT {
+        for x in mel.view_of()[i * bands..(i + 1) * bands] { frames.push(x) }
+        for x in more.view_of()[i * 3..(i + 1) * 3] { frames.push(x) }
+    }
+    let at = [bsgen.song.beat_to_sec(s.offset + b.to_f64(), s.beats) for b in 0..n_beats + 1]
+    (frames, [std.num.max(at[b + 1] - at[b], 1e-2).ln().to_f32() for b in 0..n_beats])
+}
+
+/// How to draw words.
+@derive(Copy)
+pub struct Draw {
+    pub temp: f64 = 1.0
+    pub top_p: f64 = 0.95
+    /// Cut the unlikely words within those that make as much happen, so that busy beats don't get rarer.
+    pub grouped: bool = false
+    /// How far to lean to the music, away from what the notes alone would give.
+    pub audio: f64 = 0.0
+}
+
+/// The word for luck `u` out of the scores of words `lo` to `hi`. `group` has a number below `GROUPS` for each.
+fn draw_word(scores: [f32], group: Vec<u64>, how: Draw, never: Option<u64>, u: f64) -> u64 {
+    let n = scores.len()
+    let top = -std.f64.INFINITY
+    for i in 0..n { if never != .Some(i) { top = std.num.max(top, scores[i].to_f64() / how.temp) } }
+    let p = [if never == .Some(i) { 0.0f64 } else { (scores[i].to_f64() / how.temp - top).exp() } for i in 0..n]
+    let sum = bsgen.num.sum(p)
+    for x in mut p { x /= sum }
+    let order = bsgen.num.argsort([-x for x in p])
+    let kept = Vec.filled(n, 0.0f64)
+    if how.grouped && group.len() == n {
+        let mass = Vec.filled(GROUPS, 0.0f64)
+        for i in 0..n { mass[group[i]] += p[i] }
+        let seen = Vec.filled(GROUPS, 0.0f64)
+        let left = Vec.filled(GROUPS, 0.0f64)
+        for i in order {
+            let g = group[i]
+            if seen[g] <= how.top_p * mass[g] {
+                kept[i] = p[i]
+                left[g] += p[i]
+            }
+            seen[g] += p[i]
+        }
+        for i in 0..n { kept[i] *= mass[group[i]] / std.num.max(left[group[i]], 1e-12) }
+    } else {
+        let seen: f64 = 0.0
+        for i in order {
+            if seen <= how.top_p { kept[i] = p[i] }
+            seen += p[i]
+        }
+    }
+    let goal = u * bsgen.num.sum(kept)
+    let seen: f64 = 0.0
+    let last = order[0]
+    for i in order {
+        if kept[i] <= 0.0 { continue }
+        last = i
+        seen += kept[i]
+        if seen >= goal { break }
+    }
+    last
+}
+
+/// One row of the writer: what it has written, and where it is.
+struct Hand {
+    words: Vec<u64>
+    at: Place
+    when: u64 = 0
+    done: u64 = 0
+    end: bool = false
+}
+
+/// Writes a word down and goes to where the next one belongs.
+fn Hand.take(mut h: Hand, v: Vocab, word: u64, notes: Vec<u8>, beats: u64) {
+    h.words.push(word)
+    h.at.prev = word
+    h.at.note = 0
+    if h.at.kind == MOTION {
+        h.at.beat += 1
+        h.at.kind = WHEN
+        h.at.tick = 0
+        h.end = h.at.beat >= beats
+        return
+    }
+    if h.at.kind == WHEN {
+        h.when = word
+        h.done = 0
+    } else {
+        h.done += 1
+    }
+    let ticks: view Vec<u64> = v.when[h.when]
+    if h.done < ticks.len() {
+        h.at.kind = WHAT
+        h.at.tick = ticks[h.done]
+        h.at.note = notes[h.at.beat * TPB + h.at.tick].to_u64()
+    } else {
+        h.at.kind = MOTION
+        h.at.tick = TPB - 1
+    }
+}
+
+/// `tries` shows for each of the `notes`, as words.
+pub fn LightSeq.shows(m: LightSeq, frames: [f32], notes: [Vec<u8>], sec: [f32], kinds: [Kind], tries: u64, how: Draw, mut luck: bsgen.Luck) -> Vec<Vec<u64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let t = sec.len()
+    let rows = notes.len() * tries
+    let deaf = how.audio != 0.0
+    let heard: Vec<Vec<f32>> = [m.hear(frames, notes[i], sec, kinds[i], false) for i in 0..notes.len()]
+    if deaf { for i in 0..notes.len() { heard.push(m.hear(frames, notes[i], sec, kinds[i], true)) } }
+    let w = m.write(heard, tries, 1024)
+    let v: view Vocab = m.words
+    let sizes: Vec<u64> = if how.grouped { [std.num.min(x.len(), GROUPS - 1) for x in v.when] } else { [] }
+    let none: Vec<u64> = []
+    let empty: Option<u64> = .None
+    for i in 0..v.what.len() { if is_empty(v.what[i]) { empty = .Some(i) } }
+    let hands: Vec<Hand> = [Hand { words: [], at: Place { prev: v.start() } } for _ in 0..rows]
+    let n = v.start()
+    let steps: u64 = 0
+    while hands.view_of().any({ h => !h.end }) {
+        if steps % 64 == 0 { bsgen.Watch.check()? }
+        steps += 1
+        let at: Vec<Place> = [h.at for h in hands]
+        if deaf { for h in hands { at.push(h.at) } }
+        let scores = m.next(mut w, at)
+        if deaf { for i in 0..rows * n { scores[i] += how.audio.to_f32() * (scores[i] - scores[rows * n + i]) } }
+        for r in 0..rows {
+            let u = luck.next()
+            if hands[r].end { continue }
+            let kind = hands[r].at.kind
+            let (lo, hi) = v.range(kind)
+            let word = lo + draw_word(scores.view_of()[r * n + lo..r * n + hi], if kind == WHEN { sizes } else { none }, how, if kind == WHAT { empty } else { .None }, u)
+            hands[r].take(v, word, notes[r / tries], t)
+        }
+    }
+    [h.words.clone() for h in hands]
+}
+
+fn is_empty(look: [(u8, u8); 5]) -> bool {
+    for p in 0..5u64 { if look[p].0 != bsgen.show.NONE || look[p].1 != 0 { return false } }
+    true
+}
+
+/// The show that these words tell.
+pub fn Vocab.show(v: Vocab, words: [u64], n_beats: u64) -> bsgen.show.Show {
+    let m = bsgen.show.Show.new(n_beats * TPB)
+    let beat: u64 = 0
+    let when: u64 = 0
+    let k: u64 = 0
+    let (_, whats) = v.range(WHEN)
+    let (_, motions) = v.range(WHAT)
+    for w in words {
+        if beat >= n_beats { break }
+        if w < whats {
+            when = w
+            k = 0
+        } else if w < motions {
+            if k < v.when[when].len() {
+                let t = beat * TPB + v.when[when][k]
+                for p in 0..5u64 {
+                    let (a, c) = v.what[w - whats][p]
+                    m.act[t * 5 + p] = a
+                    m.col[t * 5 + p] = c
+                }
+            }
+            k += 1
+        } else {
+            let t = beat * TPB + if v.when[when].len() > 0 { v.when[when][0] } else { 0 }
+            let x = v.motion[w - motions]
+            m.spin[t] += std.num.max(x[0], 0).to_u8()
+            m.zoom[t] += std.num.max(x[1], 0).to_u8()
+            let (l, r) = m.sweep[t]
+            m.sweep[t] = (if x[2] >= 0 { x[2].to_i8() } else { l }, if x[3] >= 0 { x[3].to_i8() } else { r })
+            beat += 1
+        }
+    }
+    m
+}
+
+/// How much happens in a show and how much of it fades.
+fn kind_of(m: bsgen.show.Show) -> (f64, f64) {
+    let moments: u64 = 0
+    let on: u64 = 0
+    let fades: u64 = 0
+    for t in 0..m.steps { if m.any(t) { moments += 1 } }
+    for a in m.act {
+        if a >= bsgen.show.ON { on += 1 }
+        if a == bsgen.show.FADE { fades += 1 }
+    }
+    ((moments.to_f64() / std.num.max(m.steps / TPB, 1).to_f64() + 0.1).ln(), if on > 0 { fades.to_f64() / on.to_f64() } else { 0.0 })
+}
+
+/// The share of steps from beat to beat that are `size`, of those that count.
+fn steady(beats: Vec<u64>, size: u64, least: u64) -> f64 {
+    let gaps = [beats[i + 1] - beats[i] for i in 0..std.num.max(beats.len(), 1) - 1 if beats[i + 1] - beats[i] >= least]
+    if gaps.len() < 4 || gaps.len() == 4 && least > 1 { return std.f64.NAN }
+    bsgen.num.count(gaps, { g => g == size }).to_f64() / gaps.len().to_f64()
+}
+
+/// Whether this looks like the work of a person: not of a tool that repeats itself, and not a copy of the notes.
+fn by_hand(m: bsgen.show.Show, notes: [u8]) -> bool {
+    let n = m.steps / TPB
+    let zoom: Vec<u64> = []
+    let spin: Vec<u64> = []
+    let speeds: Vec<i8> = []
+    for b in 0..n {
+        let (z, s) = (false, false)
+        let last: [i8; 2] = [-1, -1]
+        for t in b * TPB..(b + 1) * TPB {
+            z = z || m.zoom[t] > 0
+            s = s || m.spin[t] > 0
+            if m.sweep[t].0 >= 0 { last[0] = m.sweep[t].0 }
+            if m.sweep[t].1 >= 0 { last[1] = m.sweep[t].1 }
+        }
+        if z { zoom.push(b) }
+        if s { spin.push(b) }
+        for x in last { if x >= 0 { speeds.push(x) } }
+    }
+    let odd = if speeds.len() > 10 { bsgen.num.count(speeds, { x => x == 1 || x == 3 || x == 5 || x == 7 }).to_f64() / speeds.len().to_f64() } else { std.f64.NAN }
+    if steady(zoom, 8, 1) >= 0.7 || steady(spin, 4, 2) >= 0.7 && odd >= 0.99 { return false }
+    let (lit, hits, both) = (0u64, 0u64, 0u64)
+    for t in 0..m.steps {
+        let l = m.any(t)
+        let h = notes[t] > 0
+        if l { lit += 1 }
+        if h { hits += 1 }
+        if l && h { both += 1 }
+    }
+    !(lit >= 20 && hits >= 20 && both.to_f64() >= 0.9 * lit.to_f64() && both.to_f64() >= 0.9 * hits.to_f64())
+}
+
+/// How the lights go with the notes.
+@derive(Copy)
+pub struct Hits {
+    /// The share of notes a light answers.
+    pub lit: f64
+    /// The share of eight-beat stretches with notes where less than half are answered.
+    pub flat: f64
+    /// The share of events that change nothing one could see.
+    pub idle: f64
+    /// How often the commonest look is.
+    pub same: f64
+    /// The share of beats where the light goes from side to side.
+    pub swap: f64
+    /// The share of lit beats that do what one of the beats shortly before did.
+    pub again: f64
+}
+
+/// The steps from the first beat with notes to the end of the last one.
+fn noted(notes: [u8]) -> Option<(u64, u64)> {
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for t in 0..notes.len() {
+        if notes[t] > 0 {
+            if first is .None { first = .Some(t) }
+            last = t
+        }
+    }
+    let .Some(f) = first else { return .None }
+    .Some((f / TPB * TPB, (last / TPB + 1) * TPB))
+}
+
+fn looks(m: bsgen.show.Show, from: u64, to: u64, colours_of_all: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for t in from..to {
+        if !m.any(t) { continue }
+        let key: u64 = 0
+        for p in 0..5u64 {
+            let a = m.act[t * 5 + p]
+            key = key * 24 + a.to_u64() * 4 + if colours_of_all || a >= bsgen.show.ON { m.col[t * 5 + p].to_u64() } else { 0 }
+        }
+        out.push(key)
+    }
+    out.sort()
+    out
+}
+
+pub fn hits(m: bsgen.show.Show, notes: [u8], spb: f64) -> Hits {
+    let .Some((a, b)) = noted(notes) else { return Hits { lit: 1.0, flat: 0.0, idle: 0.0, same: 0.0, swap: 0.0, again: 1.0 } }
+    let all = looks(m, a, b, false)
+    if all.len() == 0 { return Hits { lit: 0.0, flat: 1.0, idle: 0.0, same: 1.0, swap: 0.0, again: 0.0 } }
+    let (up, idle) = m.rises(a, b, spb)
+    let n = b - a
+    let beats = n / TPB
+    let (lit, total) = (0u64, 0u64)
+    let flat: u64 = 0
+    let stretches: u64 = 0
+    let (part_lit, part) = (0u64, 0u64)
+    for t in 0..n {
+        if notes[a + t] > 0 {
+            total += 1
+            part += 1
+            if up.view_of()[t * 5..(t + 1) * 5].any({ x => x }) {
+                lit += 1
+                part_lit += 1
+            }
+        }
+        if (t + 1) % (8 * TPB) == 0 {
+            if part >= 4 {
+                stretches += 1
+                if part_lit * 2 < part { flat += 1 }
+            }
+            part = 0
+            part_lit = 0
+        }
+    }
+    let turn = Vec.filled(beats + 1, false)
+    let last: Option<(u64, bool)> = .None
+    for t in 0..n {
+        let (l, r) = (up[t * 5 + bsgen.show.LEFT], up[t * 5 + bsgen.show.RIGHT])
+        if l == r { continue }
+        if last is .Some((t0, l0)) && l0 != l && t - t0 <= 2 * TPB { for i in t0 / TPB..t / TPB + 1 { turn[i] = true } }
+        last = .Some((t, l))
+    }
+    let (has, again) = (0u64, 0u64)
+    let size = TPB * 5
+    for i in 0..beats {
+        let here = up.view_of()[i * size..(i + 1) * size]
+        if !here.any({ x => x }) { continue }
+        has += 1
+        for k in [1u64, 2, 4, 8] {
+            if i >= k && here == up.view_of()[(i - k) * size..(i - k + 1) * size] {
+                again += 1
+                break
+            }
+        }
+    }
+    let (most, run) = (0u64, 0u64)
+    for i in 0..all.len() {
+        run = if i > 0 && all[i] == all[i - 1] { run + 1 } else { 1 }
+        most = std.num.max(most, run)
+    }
+    let events: u64 = 0
+    for x in m.act.view_of()[a * 5..b * 5] { if x != bsgen.show.NONE { events += 1 } }
+    Hits {
+        lit: lit.to_f64() / total.to_f64(), flat: if stretches > 0 { flat.to_f64() / stretches.to_f64() } else { 0.0 }
+        idle: bsgen.num.count(idle, { x => x }).to_f64() / events.to_f64(), same: most.to_f64() / all.len().to_f64()
+        swap: bsgen.num.count(turn.view_of()[..beats], { x => x }).to_f64() / beats.to_f64(), again: again.to_f64() / std.num.max(has, 1).to_f64()
+    }
+}
+
+fn seconds_of(sec: [f32]) -> f64 {
+    let sum: f64 = 0.0
+    for x in sec { sum += x.to_f64() }
+    (sum / sec.len().to_f64()).exp()
+}
+
+/// Whether a show has too few different looks, or is too dark or too bright.
+pub fn dull(m: bsgen.show.Show, notes: [u8], sec: [f32]) -> bool {
+    let .Some((a, b)) = noted(notes) else { return false }
+    let all = looks(m, a, b, true)
+    let kinds: u64 = 0
+    for i in 0..all.len() { if i == 0 || all[i] != all[i - 1] { kinds += 1 } }
+    if kinds.to_f64() < 7.0 * ((b - a) / TPB).to_f64() / 100.0 { return true }
+    let light = m.brightness(a, b, seconds_of(sec[a / TPB..b / TPB]))
+    light < 1.4 || light > 3.9
+}
+
+/// How much people let happen in a map with these notes.
+pub fn busy_for(notes: [u8], bpm: f64) -> f64 {
+    let beats = notes.len() / TPB
+    let (hits, with) = (0u64, 0u64)
+    for b in 0..beats {
+        let n = bsgen.num.count(notes[b * TPB..(b + 1) * TPB], { x => x > 0 })
+        hits += n
+        if n > 0 { with += 1 }
+    }
+    0.586 - 0.026 * std.num.max(bpm, 1.0).ln() + 0.669 * (hits.to_f64() / std.num.max(beats, 1).to_f64() + 0.05).ln() + 0.094 * with.to_f64() / beats.to_f64()
+}
+
+/// A long song in parts the model can hear: where each starts, and which beats are taken from it.
+pub fn pieces(n_beats: u64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let (start, keep) = (0u64, 0u64)
+    loop {
+        if start + MAX_BEATS >= n_beats {
+            out.push((start, keep, n_beats))
+            return out
+        }
+        let cut = start + MAX_BEATS - 64
+        out.push((start, keep, cut))
+        keep = cut
+        start = (cut - 64) / 8 * 8
+    }
+}
+
+/// Stars of the rhythm the lights follow when the notes themselves are too few.
+pub const GUIDE_STARS: f64 = 8.0
+
+/// Whether too many beats have no notes for the lights to follow them.
+pub fn thin(notes: [bsgen.Note], offset: f64) -> bool {
+    let b = bsgen.num.unique([(n.beat - offset + 1e-6).floor().to_i64() for n in notes])
+    if b.len() == 0 { return false }
+    b.len().to_f64() / (b[b.len() - 1] - b[0] + 1).to_f64() < 0.70
+}
+
+/// Notes for the lights to follow at these beats.
+pub fn guide_notes(beats: [f64], first: f64, last: f64) -> Vec<bsgen.Note> {
+    let b = [x for x in bsgen.num.unique_f(beats) if x >= first && x <= last]
+    [bsgen.Note { beat: b[i], line: 1, layer: 0, color: (i % 2).to_i64(), dir: 8 } for i in 0..b.len()]
+}
+
+const OUTRO_FADE: f64 = 2.0
+
+/// Keeps some lights on after the last note while the song still plays, and lets them fade at its end.
+pub fn hold_outro(events: [bsgen.Light], last: f64, to: f64, spb: f64) -> Vec<bsgen.Light> {
+    if (to - last) * spb < 4.0 { return events.to_vec() }
+    let ev: Vec<bsgen.Light> = [e for e in events if !(e.beat > last + 1e-6 && e.group < 5 && e.value == 0)]
+    ev.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    let state: [Option<u64>; 5] = [.None, .None, .None, .None, .None]
+    // the order the places first came up in
+    let order: Vec<u64> = []
+    for k in 0..ev.len() {
+        if ev[k].group < 0 || ev[k].group > 4 { continue }
+        let p = ev[k].group.to_u64()
+        if state[p] is .None { order.push(p) }
+        state[p] = .Some(k)
+    }
+    let held: Vec<u64> = []
+    let fades: Vec<u64> = []
+    for p in order {
+        let (a, _) = bsgen.show.action(ev[state[p] ?? 0].value)
+        if a == bsgen.show.FADE { fades.push(p) } else if a != bsgen.show.OFF && a != bsgen.show.NONE { held.push(p) }
+    }
+    if held.len() == 0 && fades.len() > 0 {
+        let at = -std.f64.INFINITY
+        for p in fades { at = std.num.max(at, ev[state[p] ?? 0].beat) }
+        for p in [0u64, 4, 1, 2, 3] {
+            if held.len() >= 2 { break }
+            if !fades.contains(p) || ev[state[p] ?? 0].beat < at - 1.0 { continue }
+            let k = state[p] ?? 0
+            let (_, c) = bsgen.show.action(ev[k].value)
+            ev[k].value = bsgen.show.value(bsgen.show.ON, c)
+            held.push(p)
+        }
+    }
+    let out_at = bsgen.num.round_to(std.num.max(to - OUTRO_FADE / spb, last + 1.0), 4)
+    for p in held {
+        let (_, c) = bsgen.show.action(ev[state[p] ?? 0].value)
+        ev.push(bsgen.Light { beat: out_at, group: p.to_i64(), value: bsgen.show.value(bsgen.show.FADE, c) })
+    }
+    ev.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    ev
+}
+
+const NOT_HAND: f64 = 10.0
+const SWAP: f64 = 2.0
+const AGAIN: f64 = 3.0
+/// How often to draw anew when no show looks like a person made it.
+const ROUNDS: u64 = 3
+
+/// How the show should be made; what is left out is the usual.
+@derive(Copy)
+pub struct Wish {
+    pub bpm: f64
+    /// The beat to light up to, and the beat the song ends at.
+    pub end: Option<f64> = .None
+    pub song_end: Option<f64> = .None
+    pub tries: Option<u64> = .None
+    pub draw: Draw = Draw { grouped: true }
+}
+
+/// How far a show is from what is asked for; less is better.
+fn miss(m: bsgen.show.Show, notes: [u8], sec: [f32], busy: f64, fade: f64, tags: bool, ending: bool) -> f64 {
+    let (b, f) = kind_of(m)
+    let d = (b - busy).abs() + 0.5 * (f - fade).abs()
+    if tags {
+        let h = hits(m, notes, seconds_of(sec))
+        let part = std.num.min(h.lit / 0.9, 1.0)
+        d += 4.0 * std.num.max(0.9 - h.lit, 0.0) + 2.0 * h.flat + 2.0 * h.idle + 2.0 * h.same - (SWAP * std.num.min(h.swap, 0.7) + AGAIN * std.num.min(h.again, 0.8)) * part * part
+        if !by_hand(m, notes) || dull(m, notes, sec) { d += NOT_HAND }
+    }
+    if ending && m.left_on().len() > 0 { d += 0.5 }
+    d
+}
+
+/// A show for these notes.
+pub fn LightSeq.light(m: LightSeq, s: bsgen.song.Song, notes: [bsgen.Note], w: Wish, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    if notes.len() == 0 { return [] }
+    let last = notes[0].beat
+    for n in notes { last = std.num.max(last, n.beat) }
+    let fade = if m.tags { 0.9 } else { 0.93 }
+    let tries = w.tries ?? if m.tags { 8 } else { 4 }
+    let whole = m.whole && !(w.song_end is .None)
+    let end = if whole { w.song_end } else { w.end }
+    let beats = (last - s.offset).ceil().to_i64() + 4
+    if end is .Some(e) { beats = std.num.max(beats, std.num.min((e - s.offset).ceil().to_i64(), s.beats.len().to_i64() - 2)) }
+    let n_beats = std.num.max(beats, 1).to_u64()
+    let (frames, sec) = song_rows(s, n_beats)
+    let steps = note_steps(notes, s.offset, n_beats)
+    let busy = busy_for(steps, w.bpm)
+    let out: Vec<bsgen.Light> = []
+    for (start, from, to) in pieces(n_beats) {
+        let stop = std.num.min(start + MAX_BEATS, n_beats)
+        let here = steps.view_of()[start * TPB..stop * TPB].to_vec()
+        let secs = sec.view_of()[start..stop]
+        let kind = Kind { busy: .Some(busy), fade: .Some(fade), made: HAND, liked: LIKED }
+        let best: Option<bsgen.show.Show> = .None
+        let least = std.f64.INFINITY
+        for _ in 0..if m.tags { ROUNDS } else { 1 } {
+            for words in m.shows(frames.view_of()[start * PER_BEAT * N_IN..stop * PER_BEAT * N_IN], [here.clone()], secs, [kind], tries, w.draw, mut luck)? {
+                let show = m.words.show(words, stop - start)
+                let d = miss(show, here, secs, busy, fade, m.tags, whole && stop == n_beats)
+                if d < least {
+                    least = d
+                    best = .Some(show)
+                }
+            }
+            if least < NOT_HAND - SWAP - AGAIN { break }
+        }
+        let .Some(show) = best else { continue }
+        if whole && stop == n_beats {
+            let noted: u64 = 0
+            for t in 0..steps.len() { if steps[t] > 0 { noted = t / TPB } }
+            show.fade_end(std.num.max(noted, start) - start)
+        }
+        let lo = s.offset + from.to_f64() - 1e-6
+        let hi = s.offset + to.to_f64() - 1e-6
+        for e in show.events(s.offset + start.to_f64()) { if (start == 0 || e.beat >= lo) && e.beat < hi { out.push(e) } }
+    }
+    if w.song_end is .Some(e) && !whole { return hold_outro(out, last, e, seconds_of(sec.view_of()[std.num.max(sec.len(), 8) - 8..])) }
+    out
+}

@@ -1,0 +1,247 @@
+/// Made-up maps, checked against what the original found in them.
+namespace bsgen.checks
+
+struct Case {
+    parts: bsgen.ranked.Parts
+    tempo: bsgen.TempoMap
+    bpm: f64
+    njs: f64
+    name: str
+    seconds: f64
+}
+
+priv fn table(v: std.json.Value, key: str) -> Vec<Vec<f64>> { [bsgen.js.nums(x) for x in bsgen.js.list(v, key)] }
+priv fn whole(x: f64) -> i64 { x.round_ties_even().to_i64() }
+
+priv fn read_case(v: std.json.Value) -> Case {
+    let changes: Vec<bsgen.TempoChange> = [bsgen.TempoChange { beat: c[0], bpm: c[1] } for c in table(v, "changes")]
+    let bpm = bsgen.js.num_or(v, "bpm", 0.0)
+    let p = bsgen.ranked.Parts {}
+    p.notes = [bsgen.Note { beat: r[0], time: r[1], line: whole(r[2]), layer: whole(r[3]), color: whole(r[4]), dir: whole(r[5]) } for r in table(v, "notes")]
+    p.bombs = [bsgen.Bomb { beat: r[0], time: r[1], line: whole(r[2]), layer: whole(r[3]) } for r in table(v, "bombs")]
+    p.walls = [bsgen.Wall { beat: r[0], time: r[1], duration: r[2], line: whole(r[3]), layer: whole(r[4]), width: whole(r[5]), height: whole(r[6]) } for r in table(v, "walls")]
+    p.arcs = [bsgen.Arc { beat: r[0], color: whole(r[1]), line: whole(r[2]), layer: whole(r[3]), dir: whole(r[4]), mult: r[5], tail_beat: r[6], tail_line: whole(r[7]), tail_layer: whole(r[8]), tail_dir: whole(r[9]), tail_mult: r[10] } for r in table(v, "arcs")]
+    p.chains = [bsgen.Chain { beat: r[0], color: whole(r[1]), line: whole(r[2]), layer: whole(r[3]), dir: whole(r[4]), tail_beat: r[5], tail_line: whole(r[6]), tail_layer: whole(r[7]), slices: whole(r[8]), squish: r[9] } for r in table(v, "chains")]
+    let tempo = bsgen.TempoMap.new(bpm, changes)
+    p.set_times(tempo)
+    Case { parts: p, tempo, bpm, njs: bsgen.js.num_or(v, "njs", 0.0), name: bsgen.js.text_or(v, "name", ""), seconds: bsgen.js.num_or(v, "seconds", 0.0) }
+}
+
+priv fn cases() -> Vec<std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let v = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/checks.json")?)?
+    [x.to_owned() for x in bsgen.js.list(v, "maps")]
+}
+
+/// 1 when two lists of numbers differ.
+priv fn differ(what: str, got: [f64], want: [f64]) -> u64 {
+    if got.len() != want.len() {
+        dbg("$what: ${got.len()} values, not ${want.len()}")
+        return 1
+    }
+    for i in 0..got.len() {
+        if (got[i] - want[i]).abs() > 1e-6 * std.num.max(1.0, want[i].abs()) {
+            dbg("$what: at $i ${got[i]}, not ${want[i]}")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn flat(rows: [Vec<f64>]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for r in rows { out.append_copy(r) }
+    out
+}
+
+priv fn note_nums(notes: [bsgen.Note]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for n in notes { out.append_copy([n.beat, n.time, n.line.to_f64(), n.layer.to_f64(), n.color.to_f64(), n.dir.to_f64(), 0.0]) }
+    out
+}
+
+priv fn bomb_nums(bombs: [bsgen.Bomb]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for b in bombs { out.append_copy([b.beat, b.line.to_f64(), b.layer.to_f64()]) }
+    out
+}
+
+priv fn texts(v: std.json.Value, key: str) -> Vec<str> { [x.as_str() ?? "" for x in bsgen.js.list(v, key)] }
+
+priv fn numbers(v: std.json.Value, key: str) -> Vec<f64> { if v.get_view(key) is .Some(x) { bsgen.js.nums(x) } else { [] } }
+
+test "mistakes are counted as in the original" {
+    provide { std.sys.SystemFs } {
+        let bad: u64 = 0
+        let i: u64 = 0
+        for v in cases()? {
+            let c = read_case(v)
+            let r = report(c.parts.notes, c.parts.bombs, c.parts.walls, c.name, c.njs, c.bpm, 60.0 / c.bpm, 0.1)
+            let got: [(str, f64); 25] = [
+                ("n_notes", r.notes.to_f64()), ("n_swings", r.swings.to_f64()), ("vision_same", r.vision_same.to_f64()), ("vision_other", r.vision_other.to_f64()), ("vision_bomb", r.vision_bomb.to_f64())
+                ("handclap", r.handclap.to_f64()), ("hammer", r.hammer.to_f64()), ("hitbox_path", r.hitbox_path.to_f64()), ("bomb_path", r.bomb_path.to_f64()), ("hitbox_stair", r.hitbox_stair.to_f64())
+                ("hitbox_inline", r.hitbox_inline.to_f64()), ("wrist_error", r.wrist_error.to_f64()), ("wrist_warn", r.wrist_warn.to_f64()), ("bomb_near", r.bomb_near.to_f64()), ("fast_swing", r.fast_swing.to_f64())
+                ("wide_inward", r.wide_inward.to_f64()), ("face_punch", r.face_punch.to_f64()), ("double_share", r.double_share), ("crouches", r.crouches.to_f64()), ("crouch_soon", r.crouch_soon.to_f64())
+                ("crouch_long", r.crouch_long.to_f64()), ("top_after_crouch", r.top_after_crouch.to_f64()), ("short_walls", r.short_walls.to_f64()), ("first_s", r.first_s), ("rt", r.rt)
+            ]
+            let want = v.get_view("checks") ?? v
+            for (k, x) in got {
+                let y = bsgen.js.num(want, k) ?? bsgen.js.num(want, if k == "n_notes" { "notes" } else { "swings" }) ?? -1.0
+                bad += differ("map $i $k", [x], [y])
+            }
+            i += 1
+        }
+        assert bad == 0
+    }
+}
+
+test "resets and faults are read as in the original" {
+    provide { std.sys.SystemFs } {
+        let bad: u64 = 0
+        let i: u64 = 0
+        for v in cases()? {
+            let c = read_case(v)
+            let rows: Vec<Vec<f64>> = []
+            for r in bsgen.meaning.readings(c.parts.notes, c.parts.bombs) {
+                rows.push([r.hand.to_f64(), r.prev.to_f64(), r.next.to_f64(), r.time, r.gap, if r.reset { 1.0 } else { 0.0 }, r.cue.to_f64(), if r.down { 1.0 } else { 0.0 }, r.bombs.len().to_f64()])
+            }
+            bad += differ("map $i readings", flat(rows), flat(table(v, "readings")))
+            let (f, swings) = bsgen.meaning.faults(c.parts.notes, c.parts.bombs, c.njs)
+            bad += differ("map $i swings", [swings.to_f64()], [bsgen.js.num_or(v, "swings", 0.0)])
+            let want = table(v, "faults")
+            for k in 0..7 { bad += differ("map $i ${bsgen.meaning.FAULTS[k].0}", f[k], want[k]) }
+            for ok in [true, false] {
+                let p = c.parts.clone()
+                let done = bsgen.meaning.settle(mut p, c.tempo, ok)
+                let w = v.get_view(if ok { "settle1" } else { "settle0" }) ?? v
+                bad += differ("map $i settled notes", note_nums(p.notes), flat(table(w, "notes")))
+                bad += differ("map $i settled bombs", bomb_nums(p.bombs), flat(table(w, "bombs")))
+                bad += differ("map $i settled arcs", [p.arcs.len().to_f64(), p.chains.len().to_f64()], [bsgen.js.num_or(w, "arcs", 0.0), bsgen.js.num_or(w, "chains", 0.0)])
+                assert done == texts(w, "done")
+            }
+            let rng = std.rand.seeded(1)
+            let r = bsgen.resets.reset_bombs(c.parts.notes, c.parts.bombs, c.parts.walls, c.tempo, 0.0, if i % 2 == 1 { 0.25 } else { 0.1 }, mut rng)
+            bad += differ("map $i reset bombs", bomb_nums(r), flat(table(v, "reset0")))
+            i += 1
+        }
+        assert bad == 0
+    }
+}
+
+test "a playtest finds what the original finds" {
+    provide { std.sys.SystemFs } {
+        let bad: u64 = 0
+        let i: u64 = 0
+        let moves = bsgen.playtest.load("assets/moves.npz")
+        assert !(moves is .None)
+        for v in cases()? {
+            let c = read_case(v)
+            let (f, n) = bsgen.playtest.find(moves, c.parts.notes, c.parts.bombs, c.njs, c.name)
+            bad += differ("map $i flaws", [x.time for x in f], numbers(v, "flaws"))
+            let r = bsgen.playtest.rates(f, n)
+            bad += differ("map $i rates", r, numbers(v, "rates"))
+            bad += differ("map $i cost", [bsgen.playtest.cost(r)], [bsgen.js.num_or(v, "cost", 0.0)])
+            i += 1
+        }
+        assert bad == 0
+    }
+}
+
+test "the ranking checklists come out as in the original" {
+    provide { std.sys.SystemFs } {
+        let bad: u64 = 0
+        let i: u64 = 0
+        for v in cases()? {
+            let c = read_case(v)
+            for s in bsgen.ranked.sites() {
+                let p = c.parts.clone()
+                let done = bsgen.ranked.repair(s, mut p, c.tempo, c.njs, c.seconds)
+                let w = v.get_view("repair_${s.key}") ?? v
+                bad += differ("map $i repaired notes", note_nums(p.notes), flat(table(w, "notes")))
+                bad += differ("map $i repaired bombs", bomb_nums(p.bombs), flat(table(w, "bombs")))
+                let walls: Vec<f64> = []
+                for x in p.walls { walls.append_copy([x.beat, x.line.to_f64(), x.layer.to_f64(), x.width.to_f64(), x.height.to_f64()]) }
+                bad += differ("map $i repaired walls", walls, flat(table(w, "walls")))
+                let arcs: Vec<f64> = []
+                for x in p.arcs { arcs.append_copy([x.beat, x.line.to_f64(), x.layer.to_f64(), x.dir.to_f64(), x.tail_beat, x.tail_line.to_f64(), x.tail_layer.to_f64(), x.tail_dir.to_f64()]) }
+                bad += differ("map $i repaired arcs", arcs, flat(table(w, "arcs")))
+                bad += differ("map $i repaired chains", [x.beat for x in p.chains], numbers(w, "chains"))
+                assert done == texts(w, "done")
+                let k = v.get_view("check_${s.key}") ?? v
+                let twice: Vec<bsgen.ranked.Twice> = [bsgen.ranked.Twice { time: r[0], hand: whole(r[1]), gap: r[2], bomb: r[3] == 1.0, reset: r[4] == 1.0 } for r in table(v, "parity")]
+                let lv = bsgen.ranked.Level {
+                    name: c.name.clone(), parts: c.parts.clone(), tempo: c.tempo.clone(), njs: c.njs, njs_offset: 0.1, bpm: c.bpm, version: "3.3.0", stars: bsgen.js.num(k, "stars"), seconds: c.seconds
+                    lights: numbers(k, "lights"), twice
+                }
+                let rules = bsgen.ranked.check(s, lv)
+                let want = bsgen.js.list(k, "rules")
+                assert rules.len() == want.len()
+                for j in 0..rules.len() { bad += same_json("map $i rule $j", rules[j].json(), want[j]) }
+                let sets = bsgen.js.list(v, "spread_${s.key}")
+                let x = i.to_f64()
+                for j in 0..4 {
+                    let got = bsgen.ranked.spread(s, [("Hard", 2.0 + x / 9.0, .Some(3.0)), ("Expert", 3.5 + x / 7.0, .Some(5.5)), ("Expert+", 4.4 + x / 9.0, .Some(5.2))], 100.0 * (j + 1).to_f64())
+                    bad += same_json("map $i spread $j", bsgen.js.array([r.json() for r in got]), sets[j])
+                }
+            }
+            i += 1
+        }
+        assert bad == 0
+    }
+}
+
+/// 1 when a text is not the same JSON as a value.
+priv fn same_json(what: str, got: str, want: std.json.Value) -> u64 {
+    let .Some(g) = bsgen.js.parse(got) else {
+        dbg("$what: not JSON: $got")
+        return 1
+    }
+    if alike(g, want) { return 0 }
+    dbg("$what: $got")
+    dbg("  instead of ${want.encode()}")
+    1
+}
+
+priv fn alike(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.as_str() is .Some(x) && b.as_str() is .Some(y) { return x == y }
+    if a.as_f64() is .Some(x) && b.as_f64() is .Some(y) { return (x - y).abs() <= 1e-6 * std.num.max(1.0, y.abs()) }
+    let ka = bsgen.js.keys(a)
+    let kb = bsgen.js.keys(b)
+    if ka.len() != kb.len() || a.len() != b.len() { return false }
+    for k in ka { if !(a.get_view(k) is .Some(x) && b.get_view(k) is .Some(y) && alike(x, y)) { return false } }
+    if ka.len() > 0 { return true }
+    let xs = bsgen.js.items(a)
+    let ys = bsgen.js.items(b)
+    for i in 0..xs.len() { if !alike(xs[i], ys[i]) { return false } }
+    bsgen.js.truthy(a) == bsgen.js.truthy(b)
+}
+
+test "a map is measured as in the original" {
+    provide { std.sys.SystemFs } {
+        let bad: u64 = 0
+        let i: u64 = 0
+        for v in cases()? {
+            let c = read_case(v)
+            let m = bsgen.analysis.measure(c.parts, c.njs, c.bpm, c.name, [], 0.1)
+            let want = v.get_view("measure") ?? v
+            for (k, x) in m.numbers { bad += differ("map $i $k", [x], [bsgen.js.num_or(want, k, -99.0)]) }
+            let twice: Vec<Vec<f64>> = [[t.time, t.hand.to_f64(), t.gap, if t.bomb { 1.0 } else { 0.0 }, if t.reset { 1.0 } else { 0.0 }] for t in m.twice]
+            bad += differ("map $i parity", flat(twice), flat(table(v, "parity")))
+            let got = bsgen.js.array([p.json() for p in bsgen.analysis.problems(c.parts.notes, c.parts.bombs, c.njs)])
+            bad += same_json("map $i problems", got, v.get_view("problems") ?? v)
+            i += 1
+        }
+        assert bad == 0
+    }
+}
+
+test "easier difficulties are added as in the original" {
+    provide { std.sys.SystemFs } {
+        let v = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/checks.json")?)?
+        let bad: u64 = 0
+        for x in bsgen.js.list(v, "lower") {
+            let r = bsgen.js.items(x)
+            bad += differ("lower", bsgen.ranked.add_lower(bsgen.js.nums(r[0]), r[1].as_f64() ?? 0.0), bsgen.js.nums(r[2]))
+        }
+        assert bad == 0
+    }
+}

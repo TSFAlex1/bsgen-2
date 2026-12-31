@@ -1,0 +1,866 @@
+/// What the app's pages ask for, one function for each group of addresses.
+namespace bsgen.routes
+
+pub const VERSION: str = "2.0.0"
+const SONGS: [str; 10] = [".aac", ".aiff", ".egg", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav", ".wma"]
+const PICTURES: [str; 4] = [".jpeg", ".jpg", ".png", ".webp"]
+const MOST: u64 = 419_430_400
+const OPENED: zip.Options = zip.Options { max_archive_bytes: bsgen.shelf.BIGGEST, max_entry_bytes: bsgen.shelf.BIGGEST, max_inflated_bytes: bsgen.shelf.BIGGEST, max_inflate_bytes: bsgen.shelf.BIGGEST }
+
+/// Something that can't be done, with the answer's number and why.
+struct Stop { status: u16, why: str }
+
+fn stop(status: u16, why: str) -> Stop { Stop { status, why: why.clone() } }
+
+/// Answers one question from a page.
+pub fn answer(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+    let (open, updated, updating) = m.with({ mut r => (r.open, !(r.updated is .None), r.updating) })
+    // other websites open in the same browser must not be able to drive the app
+    if !open && !["127.0.0.1", "localhost", "[::1]"].any({ h => h == bare(a.host) }) { return bsgen.wire.Reply.no(403, "Unknown host.") }
+    let looks = a.method == "GET" || a.method == "HEAD"
+    if !looks && a.origin is .Some(o) && bsgen.words.swap("^https?://", o, "") != a.host { return bsgen.wire.Reply.no(403, "Requests from other sites aren't allowed.") }
+    if (updated || updating) && !looks && !["/api/restart", "/api/update", "/api/options"].any({ p => a.path.starts_with(p) }) {
+        return bsgen.wire.Reply.no(409, if updated { "The app was updated. Restart it first, under More, About." } else { "The app is updating. Wait a moment." })
+    }
+    let r = if a.parts.len() > 0 && a.parts[0] == "api" { api(m, a) } else { bsgen.wire.static("${bsgen.paths.root()}/web", a) }
+    if a.path.starts_with("/api/library") || a.path.starts_with("/api/replays") { r } else { r.with("Cache-Control", "no-cache") }
+}
+
+/// A host without its port.
+pub fn bare(host: str) -> str { bsgen.words.swap(":\\d+$", host, "") }
+
+fn api(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+    let p: Vec<str> = a.parts.view_of()[1..].to_vec()
+    if p.len() == 0 { return bsgen.wire.Reply.no(404, "Not Found") }
+    try {
+        let r = match p[0] {
+            "songs" | "youtube" => songs(m, a, p)?
+            "jobs" => jobs(m, a, p)?
+            "library" | "replays" => shelves(m, a, p)?
+            "models" => models(m, a, p)?
+            "train" | "train-plan" | "train-clear" | "train-all" | "train-more" | "train-live" | "train-stop" => train(m, a, p)?
+            _ => rest(m, a, p)?
+        }
+        if r is .Some(x) { x } else { bsgen.wire.Reply.no(404, "Not Found") }
+    } catch {
+        Stop { status, why } => bsgen.wire.Reply.no(status, why)
+        bsgen.training.No { status, why } => bsgen.wire.Reply.no(status, why)
+        bsgen.shelf.No { why } => bsgen.wire.Reply.no(400, why)
+        bsgen.youtube.NoVideo { why } => bsgen.wire.Reply.no(400, why)
+        std.sys.IoError { kind, .. } => bsgen.wire.Reply.no(500, "A file couldn't be read or written: ${kind.message()}")
+    }
+}
+
+fn is(a: bsgen.wire.Ask, p: [str], method: str, words: str) -> bool {
+    let w = words.split("/")
+    if a.method != method && !(method == "GET" && a.method == "HEAD") || w.len() != p.len() { return false }
+    for i in 0..w.len() { if w[i] != "*" && w[i] != p[i] { return false } }
+    true
+}
+
+/// The file that came with a form, if it is of a kind that is known here.
+fn file_of(a: bsgen.wire.Ask, name: str, kinds: [str]) -> (str, Vec<u8>) fails { Stop } {
+    for f in move a.form() {
+        if f.name != name { continue }
+        let .Some(given) = f.file else { continue }
+        let called = bsgen.shelf.tidy(given)
+        let end = bsgen.paths.ending(called).lower()
+        if kinds.len() > 0 && !kinds.any({ k => k == end }) { fail stop(400, "${if end.len() > 0 { end } else { "That file" }} isn't supported here. Use ${std.text.join(kinds.to_vec(), ", ")}.") }
+        if f.data.len() > MOST { fail stop(413, "That file is over 400 MB.") }
+        return (called, f.data.clone())
+    }
+    fail stop(400, "Pick a file first.")
+}
+
+fn at_home(a: bsgen.wire.Ask) fails { Stop } { if !a.here { fail stop(403, "Only the computer the app runs on can do this.") } }
+
+// songs
+
+fn songs(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.youtube.NoVideo, std.sys.IoError } {
+    if is(a, p, "POST", "songs") {
+        let (name, data) = file_of(a, "file", SONGS)?
+        let id = bsgen.room.fresh("song")
+        let folder = "${bsgen.paths.uploads()}/$id"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/$name", data)?
+        let s = bsgen.room.Song { id, path: "$folder/$name", name: bsgen.paths.stem(name) }
+        let j = s.json()
+        m.with({ mut r => { r.songs.push(s.clone()) } })
+        return .Some(bsgen.wire.Reply.json(j))
+    }
+    if is(a, p, "GET", "songs/*") { return .Some(bsgen.wire.Reply.json(song(m, p[1])?.json())) }
+    if is(a, p, "GET", "songs/*/audio") { return .Some(bsgen.wire.Reply.file(song(m, p[1])?.path, a, .None)) }
+    if is(a, p, "GET", "songs/*/cover") {
+        let path = song(m, p[1])?.path
+        let r = bsgen.wire.Reply.file("${path[..path.len() - bsgen.paths.name(path).len()]}cover.bin", a, .None)
+        if r.status < 400 { r.kind = "image/jpeg" }
+        return .Some(r)
+    }
+    if is(a, p, "GET", "youtube") { return .Some(bsgen.wire.Reply.json(login())) }
+    if is(a, p, "GET", "youtube/browsers") {
+        return .Some(bsgen.wire.Reply.json(bsgen.js.array(["{\"id\":${bsgen.js.quoted(x.browser)},\"name\":${bsgen.js.quoted(bsgen.youtube.browser_name(x.browser))},\"state\":${bsgen.js.quoted(x.state.text())}}" for x in bsgen.youtube.logins()])))
+    }
+    if is(a, p, "POST", "youtube") {
+        let use = bsgen.js.text_or(a.json(), "use", "")
+        if use != "none" && use != "auto" && !bsgen.youtube.BROWSERS.any({ b => b.0 == use }) { fail stop(400, "That browser isn't supported.") }
+        std.sys.Fs.remove(cookies()) ?? ()
+        bsgen.paths.write("${bsgen.paths.home()}/youtube.json", "{\"use\":${bsgen.js.quoted(use)}}")?
+        return .Some(bsgen.wire.Reply.json(login()))
+    }
+    if is(a, p, "POST", "youtube/cookies") {
+        let (_, raw) = file_of(a, "file", [])?
+        if raw.len() > 8_388_608 { fail stop(413, "That file is too big to be a cookies.txt.") }
+        let text = bsgen.youtube.youtube_cookies(std.text.from_utf8_lossy(raw.view_of()))?
+        // nobody else on this computer may read them
+        let f = std.sys.AtomicFile.create(cookies(), 0o600)?
+        f.write_all(std.bytes.of_str(text)) catch { std.sys.IoError { kind, path, .. } => {
+            f.abort()
+            fail std.sys.io(kind, path)
+        } }
+        f.commit()?
+        bsgen.paths.write("${bsgen.paths.home()}/youtube.json", "{\"use\":\"file\"}")?
+        return .Some(bsgen.wire.Reply.json(login()))
+    }
+    .None
+}
+
+fn cookies() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/youtube_cookies.txt" }
+
+/// Which login YouTube is asked with. The cookies themselves never leave the disk.
+fn login_used() -> str needs { std.sys.Fs, std.sys.Env } {
+    let use = if bsgen.paths.read("${bsgen.paths.home()}/youtube.json") is .Some(v) { bsgen.js.text_or(v, "use", "auto") } else { "auto" }
+    if use == "file" && !bsgen.hub.is_file(cookies()) { "auto" } else { use }
+}
+
+fn login() -> str needs { std.sys.Fs, std.sys.Env } { "{\"use\":${bsgen.js.quoted(login_used())},\"file\":${bsgen.hub.is_file(cookies())}}" }
+
+fn song(m: std.sync.Mutex<bsgen.room.Room>, id: str) -> bsgen.room.Song fails { Stop } {
+    let s: Option<bsgen.room.Song> = m.with({ mut r => {
+        let out: Option<bsgen.room.Song> = .None
+        for s in r.songs { if s.id == id { out = .Some(s.clone()) } }
+        out
+    } })
+    s ?? fail stop(404, "That song isn't loaded any more. Add it again.")
+}
+
+// maps being made
+
+fn jobs(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    if is(a, p, "POST", "jobs") { return .Some(bsgen.wire.Reply.json(make(m, a)?)) }
+    let now = bsgen.paths.now()
+    tidy_jobs(m)
+    if is(a, p, "GET", "jobs") {
+        let all: Vec<str> = m.with({ mut r => {
+            let out: Vec<str> = []
+            for j in mut r.jobs { out.push(j.json(.None, now)) }
+            out.reverse()
+            out
+        } })
+        return .Some(bsgen.wire.Reply.json(bsgen.js.array(all)))
+    }
+    let stopping = is(a, p, "POST", "jobs/*/stop")
+    if !stopping && !is(a, p, "GET", "jobs/*") { return .None }
+    let since = bsgen.js.whole(a.asked("since") ?? "0") ?? 0
+    let got: Option<str> = m.with({ mut r => {
+        let out: Option<str> = .None
+        for j in mut r.jobs {
+            if j.id != p[1] { continue }
+            if stopping {
+                j.stop = true
+                if j.state == "queued" {
+                    j.state = "stopped"
+                    j.ended = .Some(now)
+                }
+            }
+            out = .Some(j.json(.Some(since), now))
+        }
+        out
+    } })
+    .Some(bsgen.wire.Reply.json(got ?? fail stop(404, "That map isn't in the list any more.")))
+}
+
+/// Takes maps off the list that aren't in the library any more.
+fn tidy_jobs(m: std.sync.Mutex<bsgen.room.Room>) needs { std.sys.Fs, std.sys.Env } {
+    let done: Vec<(str, str)> = m.with({ mut r => {
+        let out: Vec<(str, str)> = []
+        for j in r.jobs { if j.state == "done" && j.result is .Some(n) { out.push((j.id.clone(), n.clone())) } }
+        out
+    } })
+    let gone: Vec<str> = [d.0.clone() for d in done if !bsgen.hub.is_file("${bsgen.paths.library()}/${d.1}.zip")]
+    if gone.len() > 0 { m.with({ mut r => r.jobs.retain({ j => !gone.view_of().any({ g => g == j.id }) }) }) }
+}
+
+fn make(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    let text = ""
+    for f in a.form() { if f.name == "request" { text = std.text.from_utf8_lossy(f.data.view_of()) } }
+    let request = bsgen.js.parse(text) ?? fail stop(400, "The request can't be read.")
+    if !request.is_object() { fail stop(400, "The request can't be read.") }
+    let o = bsgen.js.Obj.new()
+    if a.form().view_of().any({ f => f.name == "cover" && (f.file ?? "").len() > 0 }) {
+        let (name, data) = file_of(a, "cover", PICTURES)?
+        let folder = "${bsgen.paths.uploads()}/${bsgen.room.fresh("cover")}"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/$name", data)?
+        o.text("cover", "$folder/$name")
+    }
+    let title = ""
+    let id = bsgen.js.text_or(request, "song", "")
+    let url = bsgen.js.text_or(request, "youtube", "")
+    if id.len() > 0 {
+        let s = song(m, id)?
+        title = if s.title.len() > 0 { s.title.clone() } else { s.name.clone() }
+        o.text("audio", s.path)
+        // what the page showed for automatic stars
+        if s.stars is .Some(x) { o.raw("song_stars", x) }
+    } else if url.len() > 0 {
+        o.text("youtube", bsgen.youtube.video_url(url) ?? fail stop(400, "That doesn't look like a YouTube link."))
+        title = "YouTube song"
+        let use = login_used()
+        if use == "file" { o.text("cookies", cookies()) } else if use != "none" { o.text("browser", use) }
+    } else { fail stop(400, "Add a song first.") }
+    o.text("credit", bsgen.options.get().credit)
+    o.raw("request", request.encode())
+    let whole = o.done()
+    let order = bsgen.helper.order_of(bsgen.js.parse(whole) ?? fail stop(400, "The request can't be read.")) catch {
+        bsgen.helper.Bad { why } => fail Stop { status: 400, why }
+        _ => ?
+    }
+    let new = bsgen.room.fresh("map")
+    let folder = "${bsgen.paths.home()}/tmp"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write("$folder/$new.json", std.bytes.of_str(whole))?
+    if request.get_view("settings") is .Some(s) && bsgen.js.text(s, "title") is .Some(t) && t.len() > 0 { title = t }
+    let now = bsgen.paths.now()
+    let job = bsgen.room.Job {
+        id: new, file: "$folder/$new.json", title, request: request.encode(), names: order.names.clone(), stars: order.stars.clone(), levels: order.names.len(), made: now
+        pace: bsgen.pace.Map.new(order.names.len(), order.star_tries ?? 1, bsgen.generate.drafts_of(order), order.replay)
+    }
+    let view = job.json(.Some(0), now)
+    let training = m.with({ mut r => {
+        let busy = bsgen.training.running(r)
+        if !busy { r.add_job(job.clone()) }
+        busy
+    } })
+    if training { fail stop(409, "Training is using the processor. Stop it or wait for it to finish.") }
+    view
+}
+
+// finished maps
+
+/// A map's file, if it is there.
+pub fn on_shelf(shelf: str, name: str, end: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if name.len() == 0 || std.text.contains(name, "/") || std.text.contains(name, "\\") || std.text.contains(name, "\0") || !(shelf == "library" || shelf == "replays") { return .None }
+    let p = "${bsgen.shelf.folder(shelf)}/$name$end"
+    if bsgen.hub.is_file(p) { .Some(p) } else { .None }
+}
+
+fn the_map(shelf: str, name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop } { on_shelf(shelf, name, ".zip") ?? fail stop(404, "That map isn't here any more.") }
+
+/// A file out of a map's zip.
+fn member(zip: str, find: |std.json.Value| -> str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    try {
+        let l = bsgen.beatmap.load(zip)?
+        l.file(find(l.json("Info.dat")?))?
+    } catch {
+        bsgen.beatmap.BadMap { .. } => fail stop(404, "Not Found")
+        std.sys.IoError { .. } => fail stop(404, "Not Found")
+    }
+}
+
+/// The zip with plain letters in Info.dat if it holds \u escapes, which the replayer can't read. Older maps and other tools have them.
+pub fn readable(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        let z = zip.Archive.from_bytes_with(std.sys.Fs.read(path)?, OPENED)?
+        let info = ""
+        for e in z.entries() { if info.len() == 0 && e.path.lower().ends_with("info.dat") { info = e.path.clone() } }
+        if info.len() == 0 { return .None }
+        let raw = std.text.from_utf8_lossy(z.bytes(info, OPENED)?.view_of())
+        if !std.text.contains(raw, "\\u") { return .None }
+        if raw.starts_with("\u{feff}") { raw = raw[3..].clone() }
+        let v = bsgen.js.parse(raw) ?? return .None
+        let out = zip.Archive.new()
+        for e in z.entries() {
+            if e.path.ends_with("/") { continue }
+            out.put(e.path, if e.path == info { std.bytes.of_str(v.encode()) } else { z.bytes(e.path, OPENED)? }, .Deflated)?
+        }
+        .Some(out.to_bytes())
+    } catch { _ => .None }
+}
+
+/// A map's card, from the ones that were read before if nothing about it changed.
+fn card(m: std.sync.Mutex<bsgen.room.Room>, f: bsgen.paths.File, shelf: str, standard: bool) -> str needs { std.sys.Fs } fails { Stop } {
+    let have = bsgen.shelf.replays_of(f.path)
+    let key = "${f.path}|${f.at}|${f.size}|$standard"
+    for r in have { key.push("|${r.file} ${r.at}") }
+    let old: Option<str> = m.with({ mut r => r.cards.get_cloned_str(key) })
+    if old is .Some(x) { return x }
+    let c = bsgen.report.card(f.path) catch {
+        bsgen.beatmap.BadMap { why } => fail Stop { status: 400, why }
+        std.sys.IoError { .. } => fail stop(400, "the file can't be read")
+    }
+    if standard { for r in have { c.made = std.num.max(c.made, bsgen.paths.seconds(r.at)) } }
+    let j = c.json(standard)
+    if standard { j = "${j[..j.len() - 1]},\"shelf\":${bsgen.js.quoted(shelf)}}" }
+    m.with({ mut r => {
+        if r.cards.len() > 4000 { r.cards = Map.new() }
+        let _ = r.cards.insert(key.clone(), j.clone())
+    } })
+    j
+}
+
+fn zips(shelf: str) -> Vec<bsgen.paths.File> needs { std.sys.Fs, std.sys.Env } {
+    let out = [f.clone() for f in bsgen.paths.files(bsgen.shelf.folder(shelf)) if !f.folder && f.name.ends_with(".zip") && !f.name.starts_with(".")]
+    out.sort_by({ a, b => bsgen.num.cmp_f(b.at.to_f64(), a.at.to_f64()) })
+    out
+}
+
+fn shelves(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    let shelf = p[0].clone()
+    if is(a, p, "GET", "library") {
+        let out: Vec<str> = []
+        for f in zips("library") {
+            out.push(card(m, f, "library", false) catch { Stop { why, .. } => {
+                let o = bsgen.js.Obj.new()
+                o.text("name", bsgen.paths.stem(f.name))
+                o.text("title", bsgen.paths.stem(f.name))
+                o.text("broken", bsgen.words.first(why, 120))
+                o.num("made", bsgen.paths.seconds(f.at))
+                o.raw("levels", "[]")
+                o.count("size", f.size)
+                o.raw("replays", "{}")
+                o.done()
+            } })
+        }
+        return .Some(bsgen.wire.Reply.json(bsgen.js.array(out)))
+    }
+    if is(a, p, "GET", "replays") { return .Some(bsgen.wire.Reply.json(played(m))) }
+    if is(a, p, "POST", "library") || is(a, p, "POST", "replays") {
+        // any map zip can be opened, not only the ones made here
+        let (name, data) = file_of(a, "file", [".zip"])?
+        let tmp = "${bsgen.paths.home()}/tmp/${bsgen.room.fresh("zip")}"
+        std.sys.Fs.make_dir_all(tmp)?
+        defer { std.sys.Fs.remove_tree(tmp) ?? () }
+        std.sys.Fs.write("$tmp/$name", data)?
+        if shelf == "library" { let _ = bsgen.report.card("$tmp/$name") catch { _ => fail stop(400, "That zip doesn't hold a Beat Saber map.") } } else { bsgen.shelf.playable("$tmp/$name")? }
+        let as = bsgen.shelf.spare(shelf, bsgen.paths.stem(name))
+        std.sys.Fs.make_dir_all(bsgen.shelf.folder(shelf))?
+        std.sys.Fs.rename("$tmp/$name", "${bsgen.shelf.folder(shelf)}/$as.zip")?
+        return .Some(bsgen.wire.Reply.json("{\"name\":${bsgen.js.quoted(as)}}"))
+    }
+    if is(a, p, "POST", "replays/beatsaver") { return .Some(bsgen.wire.Reply.json("{\"name\":${bsgen.js.quoted(bsgen.shelf.fetch(bsgen.js.text_or(a.json(), "key", ""))?)}}")) }
+    if p.len() < 2 { return .None }
+    let name = p[1].clone()
+    if is(a, p, "DELETE", "library/*/replays") {
+        // only the replays; the map stays in the library
+        let zip = the_map("library", name)?
+        m.with({ mut r => r.forget_plays("library", name) })
+        for r in bsgen.shelf.replays_of(zip) { std.sys.Fs.remove(r.path) ?? () }
+        return .Some(bsgen.wire.Reply.ok())
+    }
+    if is(a, p, "DELETE", "*/*") {
+        let zip = the_map(shelf, name)?
+        m.with({ mut r => r.forget_plays(shelf, name) })
+        for r in bsgen.shelf.replays_of(zip) { std.sys.Fs.remove(r.path) ?? () }
+        std.sys.Fs.remove(zip)?
+        let side = zip[..zip.len() - 4].clone()
+        if bsgen.wire.folder_there(side) { std.sys.Fs.remove_tree(side) ?? () }
+        tidy_jobs(m)
+        return .Some(bsgen.wire.Reply.ok())
+    }
+    if is(a, p, "GET", "library/*/report") {
+        let zip = the_map("library", name)?
+        let key = "$name|${std.sys.Fs.stat(zip)?.modified.ns}"
+        let old: Option<str> = m.with({ mut r => {
+            let out: Option<str> = .None
+            for x in r.reports { if x.0 == key { out = .Some(x.1.clone()) } }
+            out
+        } })
+        if old is .Some(x) { return .Some(bsgen.wire.Reply.json(x)) }
+        let got = asked(bsgen.helper.run(["report", zip], { v => { let _ = v.is_null() } }, { => true }), "This map couldn't be read: ")?
+        m.with({ mut r => {
+            r.reports.push((key.clone(), got.clone()))
+            if r.reports.len() > 12 { r.reports.drop_front(1) }
+        } })
+        return .Some(bsgen.wire.Reply.json(got))
+    }
+    if is(a, p, "GET", "library/*/audio") {
+        let data = member(the_map("library", name)?, { v => audio_in(v) })?
+        let r = bsgen.wire.Reply.bytes("audio/ogg", []).with("Cache-Control", "private, max-age=600").with("Accept-Ranges", "bytes")
+        if bsgen.wire.part(a.range, data.len()) is .Some(x) {
+            r.status = 206
+            r = r.with("Content-Range", "bytes ${x.0}-${x.1 - 1}/${data.len()}")
+            r.body = .Bytes(data.view_of()[x.0..x.1].to_vec())
+        } else { r.body = .Bytes(data) }
+        return .Some(r)
+    }
+    if is(a, p, "POST", "library/*/game") {
+        at_home(a)?
+        let (to, new) = bsgen.options.to_game(the_map("library", name)?)?
+        return .Some(bsgen.wire.Reply.json("{\"folder\":${bsgen.js.quoted(to)},\"new\":$new}"))
+    }
+    if is(a, p, "GET", "*/*/cover") {
+        let data = member(the_map(shelf, name)?, { v => {
+            let s = bsgen.js.text_or(v, "_coverImageFilename", bsgen.js.text_or(v, "coverImageFilename", ""))
+            if s.len() > 0 { s } else { "cover.jpg" }
+        } })?
+        return .Some(bsgen.wire.Reply.bytes("image/jpeg", data).with("Cache-Control", "private, max-age=600"))
+    }
+    if is(a, p, "GET", "*/*/zip") {
+        let zip = the_map(shelf, name)?
+        return .Some(bsgen.wire.Reply.file(zip, a, .Some(bsgen.paths.name(zip))))
+    }
+    if is(a, p, "GET", "*/*/replay/*") {
+        let zip = the_map(shelf, name)?
+        for r in bsgen.shelf.replays_of(zip) {
+            if r.file != p[3] { continue }
+            let _ = bsgen.room.renewed(r.path, zip, r.difficulty)
+            return .Some(bsgen.wire.Reply.file(r.path, a, .Some(r.file.clone())))
+        }
+        fail stop(404, "That replay isn't here any more.")
+    }
+    if is(a, p, "GET", "*/*/watch/*") {
+        let zip = the_map(shelf, name)?
+        return .Some(bsgen.wire.Reply.json(watch(m, shelf, name, p[3], zip)))
+    }
+    if is(a, p, "POST", "*/*/watch/*") {
+        let zip = the_map(shelf, name)?
+        let difficulty = p[3].clone()
+        if !bsgen.shelf.LEVELS.any({ l => l == difficulty }) { fail stop(400, "No such difficulty.") }
+        let there = if bsgen.shelf.replay_of(zip, difficulty) is .Some(r) { bsgen.room.is_new(r.path) } else { false }
+        if !there {
+            m.with({ mut r => {
+                let on = r.plays.view_of().any({ x => x.shelf == shelf && x.name == name && x.difficulty == difficulty && x.state == "playing" && !x.stop })
+                if !on {
+                    r.plays.retain({ x => !(x.shelf == shelf && x.name == name && x.difficulty == difficulty && x.state != "playing") })
+                    r.plays.push(bsgen.room.Play { shelf: shelf.clone(), name: name.clone(), difficulty: difficulty.clone() })
+                }
+            } })
+        }
+        return .Some(bsgen.wire.Reply.json(watch(m, shelf, name, difficulty, zip)))
+    }
+    if is(a, p, "GET", "*/*/stats/*") {
+        let zip = the_map(shelf, name)?
+        let r = bsgen.shelf.replay_of(zip, p[3]) ?? fail stop(404, "There is no replay of this difficulty yet.")
+        let _ = bsgen.room.renewed(r.path, zip, r.difficulty)
+        return .Some(bsgen.wire.Reply.json(asked(bsgen.helper.run(["stats", r.path.clone(), zip, r.difficulty.clone()], { v => { let _ = v.is_null() } }, { => true }), "This replay couldn't be read: ")?))
+    }
+    .None
+}
+
+fn audio_in(v: std.json.Value) -> str {
+    let s = bsgen.js.text_or(v, "_songFilename", "")
+    if s.len() > 0 { return s }
+    if v.get_view("audio") is .Some(x) { bsgen.js.text_or(x, "songFilename", "") } else { "" }
+}
+
+fn asked(e: bsgen.helper.End, before: str) -> str fails { Stop } {
+    match e {
+        .Done(v) => v.encode()
+        .Failed(why) => fail stop(400, "$before$why")
+        .Stopped => fail stop(400, "It was stopped.")
+    }
+}
+
+/// How the replay of a difficulty stands.
+fn watch(m: std.sync.Mutex<bsgen.room.Room>, shelf: str, name: str, difficulty: str, zip: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let now = bsgen.paths.now()
+    let ready: Option<str> = .None
+    if bsgen.shelf.replay_of(zip, difficulty) is .Some(r) && bsgen.room.is_new(r.path) {
+        let at = "api/$shelf/"
+        std.url.encode_component(mut at, name)
+        at.push("/replay/")
+        std.url.encode_component(mut at, r.file)
+        ready = .Some(at)
+    }
+    m.with({ mut r => {
+        let o = bsgen.js.Obj.new()
+        if r.relay is .Some(p) { o.int("relay", p.to_i64()) } else { o.null("relay") }
+        o.flag("cut_off", r.cut_off)
+        if ready is .Some(at) {
+            o.text("state", "ready")
+            o.text("replay", at)
+            return o.done()
+        }
+        for x in r.plays {
+            if x.shelf != shelf || x.name != name || x.difficulty != difficulty || x.stop { continue }
+            o.text("state", x.state)
+            o.maybe_text("error", x.error)
+            x.going(mut o, now)
+            return o.done()
+        }
+        o.text("state", "none")
+        o.null("error")
+        o.num("part", 0.0)
+        o.flag("waiting", false)
+        o.null("left")
+        o.done()
+    } })
+}
+
+/// Every map with a replay or added for one, newest first.
+fn played(m: std.sync.Mutex<bsgen.room.Room>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let now = bsgen.paths.now()
+    let out: Vec<(f64, str)> = []
+    for shelf in ["replays", "library"] {
+        for f in zips(shelf) {
+            let name = bsgen.paths.stem(f.name)
+            let going: Vec<(str, str)> = m.with({ mut r => {
+                let on: Vec<(str, str)> = []
+                for x in r.plays {
+                    if x.shelf != shelf || x.name != name || x.state != "playing" || x.stop { continue }
+                    let o = bsgen.js.Obj.new()
+                    x.going(mut o, now)
+                    on.push((x.difficulty.clone(), o.done()))
+                }
+                on
+            } })
+            let have = bsgen.shelf.replays_of(f.path)
+            if shelf == "library" && have.len() == 0 && going.len() == 0 { continue }
+            let j = card(m, f, shelf, true) catch { _ => continue }
+            let on = bsgen.js.Obj.new()
+            for g in going { on.raw(g.0, g.1) }
+            let made = bsgen.paths.seconds(f.at)
+            for r in have { made = std.num.max(made, bsgen.paths.seconds(r.at)) }
+            out.push((made, "${j[..j.len() - 1]},\"playing\":${on.done()}}"))
+        }
+    }
+    out.sort_by({ a, b => bsgen.num.cmp_f(b.0, a.0) })
+    bsgen.js.array([x.1.clone() for x in out])
+}
+
+// models
+
+const DOES: [(str, str); 4] = [
+    ("map", "Places every note, bomb, wall and arc"), ("rhythm", "Decides when notes come, hearing the whole song"), ("player", "Plays finished maps for the replay"), ("critic", "Picks between drafts when Critic strength is above 0")
+]
+
+fn said(verdict: str) -> str {
+    match verdict {
+        "better" => "Better than the original on test songs"
+        "same" => "Not clearly better than the original on test songs"
+        "worse" => "Worse than the original on test songs"
+        "unsure" => "Too few test songs to judge it"
+        _ => "Not checked against the original yet"
+    }
+}
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { _ => 0 } }
+
+/// Every kind of model with what there is to choose from.
+fn model_list(more: [(str, str)]) -> str needs { std.sys.Fs, std.sys.Env } {
+    let all: Vec<str> = []
+    for (kind, does) in DOES {
+        let checks = bsgen.hub.CHECKED.any({ k => k == kind })
+        let opts: Vec<str> = ["{\"value\":\"auto\",\"label\":\"Best available\"}"]
+        for (n, path) in bsgen.hub.options(kind) {
+            let o = bsgen.js.Obj.new()
+            o.text("value", n)
+            o.text("label", if n == "trained" { "Trained here" } else { "Comes with the app" })
+            o.count("size", size_of(path))
+            if n == "trained" && checks { o.text("note", said(bsgen.hub.verdict(kind))) }
+            opts.push(o.done())
+        }
+        for c in bsgen.kept.saved(.Some(kind.clone())) {
+            let got = if bsgen.js.parse(c.check) is .Some(v) { bsgen.js.text_or(v, "verdict", "") } else { "" }
+            let say = said(got)
+            if c.claim.len() > 0 && got.len() == 0 {
+                let word = match c.claim {
+                    "same" => "about the same"
+                    "unsure" => "not enough songs"
+                    _ => c.claim.clone()
+                }
+                say = "$say. Its maker's check said $word"
+            }
+            let o = bsgen.js.Obj.new()
+            o.text("value", "saved:${c.id}")
+            o.text("label", c.name)
+            o.count("size", c.size)
+            o.maybe_text("note", if checks { .Some(say) } else { .None })
+            o.text("saved", c.id)
+            o.num("when", c.saved)
+            opts.push(o.done())
+        }
+        opts.push("{\"value\":\"base\",\"label\":${bsgen.js.quoted(if kind == "critic" { "None" } else { "bsgen 1.5 as released" })}}")
+        let choice = bsgen.hub.choice(kind)
+        let o = bsgen.js.Obj.new()
+        o.text("kind", kind)
+        o.text("name", bsgen.kept.kind_name(kind) ?? kind)
+        o.text("does", does)
+        o.raw("options", bsgen.js.array(opts))
+        o.text("choice", choice)
+        let (using, now, source, facts) = ("base", "base", "base", "{}")
+        if bsgen.hub.pick(kind) is .Some(path) {
+            using = bsgen.paths.name(path)
+            let kept = "${bsgen.kept.folder()}/"
+            if path.starts_with(kept) {
+                now = choice.clone()
+                source = "saved"
+                let id = bsgen.words.before(path[kept.len()..].clone(), "/")
+                let c: Option<bsgen.kept.Card> = try { .Some(bsgen.kept.card(id)?) } catch { _ => .None }
+                if c is .Some(x) {
+                    using = x.name.clone()
+                    facts = x.facts.clone()
+                }
+            } else {
+                now = if path.starts_with("${bsgen.paths.runs()}/") { "trained" } else { "shipped" }
+                source = now.clone()
+                let from = if now == "trained" { "${bsgen.paths.runs()}/$kind/result.json" } else { "${bsgen.paths.weights()}/$kind.card.json" }
+                if bsgen.paths.read(from) is .Some(v) { facts = v.encode() }
+            }
+        }
+        o.text("using", using)
+        o.text("now", now)
+        o.text("source", source)
+        o.flag("trained", bsgen.hub.is_file(bsgen.hub.trained(kind)))
+        o.flag("checks", checks)
+        o.raw("facts", facts)
+        all.push(o.done())
+    }
+    let o = bsgen.js.Obj.new()
+    o.raw("models", bsgen.js.array(all))
+    if bsgen.paths.read("${bsgen.paths.weights()}/benchmark.json") is .Some(v) { o.raw("benchmark", v.encode()) } else { o.null("benchmark") }
+    for x in more { o.raw(x.0, x.1) }
+    o.done()
+}
+
+fn choices() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/models.json" }
+
+fn models(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    let (mapping, training) = m.with({ mut r => (r.mapping(), bsgen.training.running(r)) })
+    if is(a, p, "GET", "models") { return .Some(bsgen.wire.Reply.json(model_list([]))) }
+    if is(a, p, "POST", "models") {
+        if mapping { fail stop(409, "Wait for the map being made to finish, then switch.") }
+        let want = a.json()
+        let set: Vec<(str, str)> = []
+        for (kind, _) in DOES {
+            let .Some(v) = bsgen.js.text(want, kind) else { continue }
+            let fits = v == "auto" || v == "base" || v == "trained" || v == "shipped"
+            if v.starts_with("saved:") { fits = bsgen.kept.card(v[6..].clone())?.kind == kind }
+            if fits { set.push((kind.clone(), bsgen.js.quoted(v))) }
+        }
+        bsgen.paths.write(choices(), bsgen.js.with(bsgen.paths.read(choices()) ?? std.json.Value.from_i64(0), set))?
+        return .Some(bsgen.wire.Reply.json(model_list([])))
+    }
+    if is(a, p, "POST", "models/save") {
+        if training { fail stop(409, "Training is running. Save the model once it has finished or been stopped.") }
+        let v = a.json()
+        let _ = bsgen.kept.save(bsgen.js.text_or(v, "kind", ""), bsgen.js.text_or(v, "name", ""))?
+        return .Some(bsgen.wire.Reply.json(model_list([])))
+    }
+    if is(a, p, "GET", "models/export") {
+        // the query says which version of each: map=trained&rhythm=saved:…, or "leave" for none
+        let want: Vec<(str, str)> = [q.clone() for q in a.query if !(bsgen.kept.kind_name(q.0) is .None)]
+        if training && want.view_of().any({ w => w.1 == "trained" }) { fail stop(409, "Training is running. Export once it has finished or been stopped, or pick saved models.") }
+        return .Some(download(bsgen.kept.export_set(want, a.asked("name") ?? "")?))
+    }
+    if is(a, p, "POST", "models/import") {
+        let (name, data) = file_of(a, "file", [])?
+        let more: (str, str) = match bsgen.kept.bring_in(data, name)? {
+            .One(id) => ("added", bsgen.js.quoted(id))
+            .Set(called, use) => {
+                let (u, n) = (bsgen.js.Obj.new(), bsgen.js.Obj.new())
+                for x in use {
+                    u.text(x.0, x.1)
+                    n.maybe_text(x.0, x.2)
+                }
+                ("added_set", "{\"name\":${bsgen.js.quoted(called)},\"use\":${u.done()},\"names\":${n.done()}}")
+            }
+        }
+        return .Some(bsgen.wire.Reply.json(model_list([more])))
+    }
+    if is(a, p, "GET", "models/saved/*/export") { return .Some(download(bsgen.kept.export(p[2])?)) }
+    if is(a, p, "POST", "models/saved/*") {
+        bsgen.kept.rename(p[2], bsgen.js.text_or(a.json(), "name", ""))?
+        return .Some(bsgen.wire.Reply.json(model_list([])))
+    }
+    if is(a, p, "DELETE", "models/saved/*") {
+        if mapping || training { fail stop(409, "Wait for the map or training that is running to finish first.") }
+        bsgen.kept.remove(p[2])?
+        // whatever used it goes back to the best available
+        if bsgen.paths.read(choices()) is .Some(v) {
+            let set: Vec<(str, str)> = [(k.clone(), "\"auto\"") for k in bsgen.js.keys(v) if bsgen.js.text_or(v, k, "") == "saved:${p[2]}"]
+            bsgen.paths.write(choices(), bsgen.js.with(v, set))?
+        }
+        return .Some(bsgen.wire.Reply.json(model_list([])))
+    }
+    .None
+}
+
+fn download(file: (str, Vec<u8>)) -> bsgen.wire.Reply { bsgen.wire.Reply.bytes("application/octet-stream", file.1.clone()).with("Content-Disposition", bsgen.wire.saved_as(file.0)) }
+
+// training
+
+fn train(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bsgen.training.No } {
+    if is(a, p, "GET", "train") { return .Some(bsgen.wire.Reply.json(bsgen.training.state(m, free()))) }
+    if a.method != "POST" { return .None }
+    if is(a, p, "POST", "train-plan") { return .Some(bsgen.wire.Reply.json(bsgen.training.plan(m, a.json()))) }
+    if is(a, p, "POST", "train-clear") { bsgen.training.clear(m, "maps")? } else if is(a, p, "POST", "train-clear/replays") { bsgen.training.clear(m, "replays")? } else if is(a, p, "POST", "train-all") { bsgen.training.train_all(m, a.json())? } else if is(a, p, "POST", "train-more") { bsgen.training.train_more(m, a.json())? } else if is(a, p, "POST", "train-live") { bsgen.training.change(m, a.json())? } else if is(a, p, "POST", "train-stop") { bsgen.training.stop(m) } else if is(a, p, "POST", "train/*") { bsgen.training.train_one(m, p[1], a.json())? } else { return .None }
+    .Some(bsgen.wire.Reply.ok())
+}
+
+// the computer and the app itself
+
+/// The bytes that are free where the app keeps its things.
+fn free() -> Option<f64> needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("df")
+    for x in ["-Pk", bsgen.paths.home()] { std.sys.arg(mut c, x) }
+    std.sys.timeout(mut c, 5_000_000_000)
+    let r = std.sys.run_bytes(c, 65_536) catch { _ => return .None }
+    let lines = std.text.from_utf8_lossy(r.stdout.view_of()).trim().split("\n")
+    let words = std.text.split_whitespace(lines[lines.len() - 1])
+    if words.len() < 4 { return .None }
+    if bsgen.js.float(words[3]) is .Some(k) { .Some(k * 1024.0) } else { .None }
+}
+
+/// Whether a program is on this computer.
+pub fn has_program(name: str) -> bool needs { std.sys.Fs, std.sys.Env } { (std.sys.Env.var_non_empty("PATH") ?? "").split(":").any({ d => d.len() > 0 && bsgen.hub.is_file("$d/$name") }) }
+
+fn device() -> bsgen.js.Obj needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    let o = bsgen.js.Obj.new()
+    o.count("cpu", std.tasks.Tasks.width())
+    o.flag("ffmpeg", has_program("ffmpeg"))
+    o.flag("curl", has_program("curl"))
+    o.flag("youtube", has_program("yt-dlp"))
+    o.maybe_num("disk_free", free())
+    o
+}
+
+fn platform() -> str { if std.os.linux() { "linux" } else { "darwin" } }
+
+/// An update or a restart in the middle of something would break it.
+fn not_now(r: bsgen.room.Room) -> Option<Stop> {
+    if bsgen.training.running(r) { return .Some(stop(409, "A model is training. Wait for it to finish, or stop it on the Train page.")) }
+    if r.mapping() { return .Some(stop(409, "A map is being made. Wait for it to finish first.")) }
+    if r.playing() { return .Some(stop(409, "The bot is playing a map. Wait for it to finish first.")) }
+    .None
+}
+
+fn mappers() -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web } {
+    let path: Option<str> = bsgen.hub.pick("map")
+    let side = if path is .Some(p) { "${p[..p.len() - 12]}.json" } else { provide { bsgen.Watch.Quiet } { try { bsgen.hub.fetch("map.json")? } catch { _ => return "[]" } } }
+    let .Some(v) = bsgen.paths.read(side) else { return "[]" }
+    bsgen.js.array([x.encode() for x in bsgen.js.list(v, "mappers") if (x.as_str() ?? "").len() > 0 && (x.as_str() ?? "") != "various mappers"])
+}
+
+fn rest(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    if is(a, p, "GET", "meta") {
+        let file = bsgen.settings.file()
+        let o = bsgen.js.Obj.new()
+        o.text("version", VERSION)
+        for k in ["groups", "presets", "difficulties"] { if file.get_view(k) is .Some(v) { o.raw(k, v.encode()) } }
+        o.raw("njs", bsgen.js.numbers([bsgen.export.typical_njs(i.to_f64() / 2.0) for i in 0..33u64]))
+        o.raw("device", device().done())
+        let pace = bsgen.js.Obj.new()
+        for (k, played) in [("map", false), ("map_played", true)] { if bsgen.pace.usual_map(played) is .Some(x) { pace.raw(k, bsgen.js.numbers(x)) } else { pace.null(k) } }
+        o.raw("pace", pace.done())
+        return .Some(bsgen.wire.Reply.json(o.done()))
+    }
+    if is(a, p, "GET", "mappers") { return .Some(bsgen.wire.Reply.json(mappers())) }
+    if is(a, p, "GET", "system") {
+        let o = device()
+        let sizes = a.asked("sizes") ?? "1"
+        if sizes != "0" && sizes != "false" {
+            // looks at every file, which can take seconds
+            o.count("library", bsgen.paths.size(bsgen.paths.library()))
+            o.count("uploads", bsgen.paths.size(bsgen.paths.uploads()))
+            o.count("dataset", bsgen.paths.size(bsgen.paths.data()))
+            o.count("runs", bsgen.paths.size(bsgen.paths.runs()))
+        }
+        o.text("home", bsgen.paths.home())
+        o.text("platform", platform())
+        o.text("version", VERSION)
+        if bsgen.training.corner(m) is .Some(t) { o.raw("training", t) }
+        return .Some(bsgen.wire.Reply.json(o.done()))
+    }
+    if p[0] == "options" { return app_options(m, a, p)? }
+    if is(a, p, "POST", "update-check") { return .Some(bsgen.wire.Reply.json(bsgen.options.update().json(bsgen.js.Obj.new()))) }
+    if is(a, p, "POST", "update") { return .Some(bsgen.wire.Reply.json(update(m, a)?)) }
+    if is(a, p, "GET", "alive") { return .Some(bsgen.wire.Reply.json("{\"id\":${bsgen.js.quoted(m.with({ mut r => r.id.clone() }))}}")) }
+    if is(a, p, "POST", "restart") {
+        // ends this app and starts it again; the port is where it will be
+        at_home(a)?
+        let wanted = bsgen.options.get().port
+        let got: Result<str, Stop> = m.with({ mut r => {
+            if not_now(r) is .Some(s) { return .Err(s.clone()) }
+            r.again = true
+            .Ok("{\"id\":${bsgen.js.quoted(r.id)},\"port\":${if r.fixed is .Some(x) { x.to_i64() } else { wanted }}}")
+        } })
+        return match move got {
+            .Ok(s) => .Some(bsgen.wire.Reply.json(s))
+            .Err(s) => fail s
+        }
+    }
+    if is(a, p, "GET", "about") {
+        let rows = bsgen.maps.index(bsgen.paths.data())
+        let seconds = 0.0f64
+        for s in rows { seconds += s.seconds }
+        let file = bsgen.settings.file()
+        let n = 0u64
+        for g in bsgen.js.list(file, "groups") { n += bsgen.js.list(g, "items").len() }
+        let updated: bool = m.with({ mut r => !(r.updated is .None) })
+        let o = bsgen.js.Obj.new()
+        o.text("version", VERSION)
+        o.flag("updated", updated)
+        o.raw("build", bsgen.options.Build.json(bsgen.options.build()))
+        o.count("settings", n)
+        o.count("presets", bsgen.js.list(file, "presets").len())
+        o.count("maps", zips("library").len())
+        o.count("learned", rows.len())
+        o.num("hours", bsgen.num.round_to(seconds / 3600.0, 1))
+        o.raw("patterns", bsgen.js.array(["{\"name\":${bsgen.js.quoted(f.1)},\"ref\":${bsgen.js.quoted(f.2)}}" for f in bsgen.meaning.FAULTS]))
+        o.raw("sites", bsgen.js.array(["{\"id\":${bsgen.js.quoted(s.key)},\"name\":${bsgen.js.quoted(s.name)},\"url\":${bsgen.js.quoted(s.url)},\"hand\":${bsgen.js.strings(bsgen.ranked.by_hand(s.key))}}" for s in bsgen.ranked.sites()]))
+        o.text("note", bsgen.ranked.AI_NOTE)
+        return .Some(bsgen.wire.Reply.json(o.done()))
+    }
+    .None
+}
+
+fn update(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop, bsgen.shelf.No } {
+    at_home(a)?
+    let state: Result<Option<str>, Stop> = m.with({ mut r => {
+        if not_now(r) is .Some(s) { return .Err(s.clone()) }
+        if r.updating { return .Err(stop(409, "The app is updating. Wait a moment.")) }
+        if r.updated is .None { r.updating = true }
+        .Ok(r.updated.clone())
+    } })
+    match move state {
+        .Err(s) => fail s
+        .Ok(old) => if old is .Some(x) { return x.clone() }
+    }
+    let got: Result<str, str> = try { .Ok(bsgen.options.install()?.json(bsgen.js.Obj.new())) } catch { bsgen.shelf.No { why } => .Err(why) }
+    m.with({ mut r => {
+        r.updating = false
+        if got is .Ok(s) { r.updated = .Some(s.clone()) }
+    } })
+    match move got {
+        .Ok(s) => s
+        .Err(why) => fail bsgen.shelf.No { why }
+    }
+}
+
+fn options_json() -> str needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } {
+    let now = bsgen.options.get()
+    "{\"options\":${now.json()},\"defaults\":${bsgen.options.Options {}.json()},\"cpu\":${std.tasks.Tasks.width()},\"here\":${now.game_folder.len() > 0 && bsgen.wire.folder_there(now.game_folder)}}"
+}
+
+fn app_options(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask, p: [str]) -> Option<bsgen.wire.Reply> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Stop, bsgen.shelf.No, std.sys.IoError } {
+    if is(a, p, "GET", "options") { return .Some(bsgen.wire.Reply.json(options_json())) }
+    if is(a, p, "GET", "options/game") { return .Some(bsgen.wire.Reply.json(bsgen.js.strings(bsgen.options.find_game()))) }
+    if a.method != "POST" { return .None }
+    at_home(a)?
+    if is(a, p, "POST", "options") {
+        bsgen.options.put(a.json())?
+        return .Some(bsgen.wire.Reply.json(options_json()))
+    }
+    if is(a, p, "POST", "options/show/*") {
+        if !["home", "library", "runs", "dataset", "game"].any({ x => x == p[2] }) { fail stop(404, "Not Found") }
+        bsgen.options.show(p[2])?
+        return .Some(bsgen.wire.Reply.ok())
+    }
+    if is(a, p, "POST", "options/clear-songs") {
+        if m.with({ mut r => r.mapping() }) { fail stop(409, "Wait for the map being made to finish first.") }
+        m.with({ mut r => { r.songs.clear() } })
+        return .Some(bsgen.wire.Reply.json("{\"freed\":${bsgen.options.clear_uploads(0)}}"))
+    }
+    .None
+}

@@ -1,0 +1,81 @@
+namespace bsgen.rules
+
+priv fn ints(v: std.json.Value, key: str) -> Vec<i64> { [x.as_i64() ?? 0 for x in bsgen.js.list(v, key)] }
+
+fn setup_from(v: std.json.Value, end: i64) -> Setup {
+    let floor = ints(v, "floor")
+    let fast = ints(v, "fast")
+    let hand = ints(v, "hand")
+    let cross = ints(v, "cross")
+    let copy = ints(v, "copy")
+    let timed = v.get_view("times") is .Some(t) && !t.is_null()
+    Setup {
+        end, swings: bsgen.js.flag(v, "swings"), objects: bsgen.js.int_or(v, "objects", 0), max_loop: bsgen.js.int_or(v, "max_loop", 0), behind: bsgen.js.int_or(v, "behind", 0)
+        dry: bsgen.js.num_or(v, "dry", 0.0), turn: bsgen.js.num_or(v, "turn", 0.0), copy: if copy.len() == 2 { .Some((copy[0], copy[1])) } else { .None }, hold: bsgen.js.num_or(v, "hold", 0.0)
+        times: if timed { .Some(ints(v, "times")) } else { .None }, double_gap: bsgen.js.int_or(v, "double_gap", 0), cell_gap: bsgen.js.int_or(v, "cell_gap", 0)
+        swing_gap: bsgen.js.int_or(v, "swing_gap", 0), uncross: bsgen.js.flag(v, "uncross"), near_gap: bsgen.js.int_or(v, "near_gap", 0), wall_gap: bsgen.js.int_or(v, "wall_gap", 0)
+        vision_gap: bsgen.js.int_or(v, "vision_gap", 0), slide_gap: bsgen.js.int_or(v, "slide_gap", 0), floor_rate: floor[0], floor_min: floor[1], floor_far: floor[2]
+        fast_cap: fast[0], fast_gap: fast[1], fast_span: fast[2], air_cue: fast[3], hand_cap: hand[0], hand_gap: hand[1], hand_span: hand[2], air_any: bsgen.js.int_or(v, "air_any", 0)
+        double_floor: bsgen.js.int_or(v, "double_floor", 0), cross_gap: cross[0], cross_rate: cross[1], pair_off: cross[2], pair_crossed: cross[3], stair_gap: bsgen.js.int_or(v, "stair_gap", 0)
+    }
+}
+
+/// Where the rules differ from the original's at this step, if they do.
+priv fn differs(mut r: Rules, want: Vec<f64>) -> Option<str> {
+    let ok = r.mask()
+    let n: f64 = 0.0
+    let squares: f64 = 0.0
+    for i in 0..ok.len() {
+        if ok[i] {
+            n += 1.0
+            squares += (i * i).to_f64()
+        }
+    }
+    if n != want[0] || squares != want[1] { return .Some("mask $n $squares, not ${want[0]} ${want[1]}") }
+    let sums: Map<u64, f64> = Map.new()
+    for p in r.penalties() { sums.insert(p.token, (sums.get_cloned(p.token) ?? 0.0) + p.amount) }
+    let total: f64 = 0.0
+    for t in sums.keys() { total += (sums.get_cloned(t) ?? 0.0) * (t % 97 + 1).to_f64() }
+    if (total - want[3]).abs() > 1e-4 { return .Some("penalties ${sums.len()} $total, not ${want[2]} ${want[3]}") }
+    let merged: u64 = 0
+    for (to, from) in r.reset_merge() { merged += to * 10000 + from }
+    if merged.to_f64() != want[4] { return .Some("merge $merged, not ${want[4]}") }
+    if want[5] >= 0.0 && r.way_on().to_f64() != want[5] { return .Some("way ${r.way_on()}, not ${want[5]}") }
+    if r.between() != (want[6] != 0.0) { return .Some("between") }
+    .None
+}
+
+test "the rules allow and push away what the original does" {
+    provide { std.sys.SystemFs } {
+        let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/rules.json")?)?
+        let bad: u64 = 0
+        let steps: u64 = 0
+        let songs = bsgen.js.items(all)
+        for i in 0..songs.len() {
+            let one = songs[i]
+            let .Some(setup) = one.get_view("setup") else { continue }
+            let ev: Vec<bsgen.tokens.Event> = []
+            let windows = bsgen.js.list(one, "windows")
+            for w in 0..windows.len() {
+                let win = windows[w]
+                let t0 = bsgen.js.int_or(win, "t0", 0)
+                let r = Rules.new(setup_from(setup, bsgen.js.int_or(win, "end", 0)), ev)
+                r.begin(t0, t0 + 767)
+                let tokens = ints(win, "tokens")
+                let rows = bsgen.js.list(win, "rows")
+                for k in 0..rows.len() {
+                    if differs(mut r, bsgen.js.nums(rows[k])) is .Some(why) {
+                        dbg("walk $i window $w step $k: $why")
+                        bad += 1
+                        break
+                    }
+                    steps += 1
+                    if k < tokens.len() && tokens[k] >= 0 { r.push(tokens[k].to_u64()) }
+                }
+                let line: Vec<u32> = [t.to_u32() for t in tokens if t >= 0]
+                ev.append_move(bsgen.tokens.decode(line, t0))
+            }
+        }
+        assert bad == 0 && steps > 9000
+    }
+}

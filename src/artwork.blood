@@ -1,0 +1,449 @@
+/// A map's cover: the picture in the song's file, or the song's artwork found online, or a plain one; always with the app's mark on it.
+namespace bsgen.artwork
+
+pub const SIDE: u64 = 512
+const MAX_IMAGE: u64 = 12 * 1024 * 1024
+const NO_ARTIST_S: f64 = 1.0
+
+/// What a song's file says about it.
+pub struct About {
+    pub title: str
+    pub artist: str
+    pub seconds: Option<f64>
+    pub picture: Option<Vec<u8>>
+}
+
+const JUNK: str = "official(?: (?:audio|video|music video|visualizer))?|lyrics?|lyric video|explicit|clean|audio|hq|hd|unreleased|best version|[0-9]{2,4}k|(?:19|20)[0-9][0-9]|(?:ft\\.?|feat\\.?|featuring) [^)\\]]*"
+
+pub fn clean_title(title: str) -> str {
+    let s = bsgen.words.swap("(?i)[(\\[]\\s*(?:$JUNK)\\s*[)\\]]", title, "")
+    s = bsgen.words.swap("(?i)\\s+(?:ft\\.?|feat\\.?)\\s+.*$", s, "")
+    bsgen.words.bare_ends(bsgen.words.tidy(s))
+}
+
+priv fn tag(all: std.json.Value, name: str) -> str {
+    for k in bsgen.js.keys(all) { if k.lower() == name { return bsgen.js.text_or(all, k, "") } }
+    ""
+}
+
+/// The name of a file without its folder and its ending.
+pub fn stem(path: str) -> str {
+    let b = std.bytes.of_str(path)
+    let from: u64 = 0
+    for i in 0..b.len() { if b[i] == '/' || b[i] == 92u8 { from = i + 1 } }
+    let to = b.len()
+    for i in from + 1..std.num.max(b.len(), from + 1) { if b[i] == '.' { to = i } }
+    path[from..to].clone()
+}
+
+/// Reads the tags and the picture of a song's file, or takes its name apart.
+pub fn song_info(path: str) -> About needs { std.sys.Process } {
+    let out = About { title: stem(path), artist: "", seconds: .None, picture: .None }
+    let tagged = false
+    let cmd = std.sys.command("ffprobe")
+    for a in ["-v", "error", "-show_format", "-show_streams", "-of", "json", path.clone()] { std.sys.arg(mut cmd, a) }
+    let said: Option<std.json.Value> = try { bsgen.js.parse_bytes(std.sys.run_bytes(cmd, 16_000_000)?.stdout) } catch { _ => .None }
+    if said is .Some(v) {
+        let title = ""
+        for s in bsgen.js.list(v, "streams") {
+            if bsgen.js.text_or(s, "codec_type", "") == "audio" && s.get_view("tags") is .Some(t) {
+                title = tag(t, "title")
+                out.artist = tag(t, "artist")
+                break
+            }
+        }
+        if v.get_view("format") is .Some(f) {
+            if f.get_view("tags") is .Some(t) {
+                if tag(t, "title").len() > 0 { title = tag(t, "title") }
+                if tag(t, "artist").len() > 0 { out.artist = tag(t, "artist") }
+            }
+            let s = bsgen.js.float(bsgen.js.text_or(f, "duration", "")) ?? 0.0
+            if s > 0.0 { out.seconds = .Some(s) }
+        }
+        if bsgen.words.has("^\\s*[0-9]{1,3}\\s*$", out.artist) { out.artist = "" }
+        if title.len() > 0 {
+            tagged = true
+            out.title = title
+        }
+        for s in bsgen.js.list(v, "streams") {
+            let .Some(d) = s.get_view("disposition") else { continue }
+            if !bsgen.js.flag(d, "attached_pic") { continue }
+            let i = bsgen.js.int_or(s, "index", 0)
+            let png = bsgen.audio.ffmpeg(["-v", "error", "-i", path.clone(), "-map", "0:$i", "-frames:v", "1", "-vf", "scale=512:512:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "-"]) catch { _ => break }
+            out.picture = .Some(png)
+            break
+        }
+    }
+    if !tagged {
+        // the number of the song on its album
+        out.title = bsgen.words.unnumbered("^\\s*(?:[0-9]{1,3}\\s*[-.)]|0[0-9]\\s)", out.title)
+        if out.title.len() == 0 { out.title = stem(path) }
+    }
+    if out.artist.len() == 0 && std.text.contains(out.title, " - ") {
+        let cut = out.title.split_once(" - ") catch { _ => return out }
+        out.artist = cut.before.clone()
+        out.title = cut.after.clone()
+    }
+    if !tagged { out.title = bsgen.words.swap("(?i)[_ ][0-9]{2,4}(?:kbps|k)\\b", out.title, "") }
+    out.title = clean_title(out.title)
+    out.artist = out.artist.trim()
+    out
+}
+
+/// A song that a catalog knows.
+struct Hit {
+    title: str
+    artist: str
+    seconds: Option<f64>
+    cover: str
+}
+
+priv fn bare(title: str) -> str {
+    let s = bsgen.words.swap("[(\\[][^)\\]]*[)\\]]", title, "").trim()
+    if s.len() > 0 { s } else { title.clone() }
+}
+
+/// The one of the songs found that is surely this one.
+priv fn pick(found: Vec<Hit>, title: str, artist: str, seconds: Option<f64>) -> Option<Hit> {
+    let want = bare(title)
+    let best: Option<u64> = .None
+    let least = std.f64.INFINITY
+    let who: Option<str> = .None
+    for i in 0..found.len() {
+        let f: view Hit = found[i]
+        if bsgen.words.alike(want, bare(f.title)) < 0.85 || f.cover.len() == 0 { continue }
+        let off = if seconds is .Some(s) && f.seconds is .Some(t) { (t - s).abs() } else { 0.0 }
+        if artist.len() > 0 {
+            let (a, b) = (bsgen.words.plain(f.artist), bsgen.words.plain(artist))
+            if bsgen.words.alike(artist, f.artist) < 0.85 && !std.text.contains(b, a) && !std.text.contains(a, b) { continue }
+        } else {
+            // without a name to go by, it has to be just as long, and by one artist only
+            if seconds is .None || f.seconds is .None || off > NO_ARTIST_S { continue }
+            let a = bsgen.words.plain(f.artist)
+            if who is .Some(w) && w != a { return .None }
+            who = .Some(a)
+        }
+        if off < least {
+            least = off
+            best = .Some(i)
+        }
+    }
+    let .Some(i) = best else { return .None }
+    let f: view Hit = found[i]
+    .Some(Hit { title: f.title.clone(), artist: f.artist.clone(), seconds: f.seconds, cover: f.cover.clone() })
+}
+
+priv fn asked(url: str, params: [(str, str)]) -> str {
+    let s = url.clone()
+    for i in 0..params.len() {
+        s.push(if i == 0 { "?" } else { "&" })
+        s.push(params[i].0)
+        s.push("=")
+        std.url.encode_component(mut s, params[i].1)
+    }
+    s
+}
+
+priv fn json(url: str) -> std.json.Value needs { bsgen.Web } fails { bsgen.NoWeb } {
+    let data = bsgen.Web.fetch(url, .None, 5)?
+    let .Some(v) = bsgen.js.parse_bytes(data) else { fail bsgen.NoWeb { code: 0, why: "the answer makes no sense" } }
+    v
+}
+
+priv fn inner(v: std.json.Value, part: str, key: str) -> str {
+    let .Some(x) = v.get_view(part) else { return "" }
+    bsgen.js.text_or(x, key, "")
+}
+
+priv fn search(title: str, artist: str, seconds: Option<f64>) -> Option<Hit> needs { bsgen.Web } {
+    let q = "$artist ${bare(title)}".trim()
+    let first: Option<std.json.Value> = try { .Some(json(asked("https://api.deezer.com/search", [("q", q.clone()), ("limit", "10")]))?) } catch { _ => .None }
+    if first is .Some(v) {
+        let found = [Hit { title: bsgen.js.text_or(d, "title", ""), artist: inner(d, "artist", "name"), seconds: bsgen.js.num(d, "duration"), cover: inner(d, "album", "cover_xl") } for d in bsgen.js.list(v, "data")]
+        if pick(found, title, artist, seconds) is .Some(_) { return pick(found, title, artist, seconds) }
+    }
+    let second: Option<std.json.Value> = try { .Some(json(asked("https://itunes.apple.com/search", [("term", q.clone()), ("entity", "song"), ("limit", "10")]))?) } catch { _ => .None }
+    let .Some(v) = second else { return .None }
+    let found: Vec<Hit> = []
+    for d in bsgen.js.list(v, "results") {
+        let ms = bsgen.js.num_or(d, "trackTimeMillis", 0.0)
+        found.push(Hit { title: bsgen.js.text_or(d, "trackName", ""), artist: bsgen.js.text_or(d, "artistName", ""), seconds: if ms > 0.0 { .Some(ms / 1000.0) } else { .None }, cover: std.text.replace(bsgen.js.text_or(d, "artworkUrl100", ""), "100x100bb", "600x600bb") })
+    }
+    pick(found, title, artist, seconds)
+}
+
+priv fn quoted(s: str) -> str {
+    let out = "\""
+    for c in std.text.chars(s) {
+        for x in std.text.chars("+-!(){}[]^\"~*?:\\/|&") { if x == c { out.push("\\") } }
+        std.text.push_scalar(mut out, c)
+    }
+    out.push("\"")
+    out
+}
+
+/// MusicBrainz lets a program ask once a second.
+priv fn catalog(query: str) -> std.json.Value needs { bsgen.Web, std.sys.Clock } fails { bsgen.NoWeb } {
+    let url = asked("https://musicbrainz.org/ws/2/recording/", [("fmt", "json"), ("query", query.clone()), ("limit", "10")])
+    std.sys.Clock.sleep(std.time.millis(1100))
+    json(url) catch {
+        bsgen.NoWeb { code, why } => {
+            if code != 429 && code != 503 { fail bsgen.NoWeb { code, why } }
+            std.sys.Clock.sleep(std.time.millis(2500))
+            json(url)?
+        }
+    }
+}
+
+/// The names in a credit, each and all together.
+priv fn credited(credits: Vec<view std.json.Value>) -> (Vec<str>, str) {
+    let names: Vec<str> = []
+    let whole = ""
+    for c in credits {
+        let n = bsgen.js.text_or(c, "name", inner(c, "artist", "name"))
+        whole.push(n)
+        whole.push(bsgen.js.text_or(c, "joinphrase", ""))
+        names.push(n)
+    }
+    (names, whole)
+}
+
+priv fn by(artist: str, credits: Vec<view std.json.Value>) -> bool {
+    let (names, whole) = credited(credits)
+    bsgen.words.alike(artist, whole) >= 0.9 || names.len() > 0 && bsgen.words.alike(artist, names[0]) >= 0.9
+}
+
+struct Release {
+    order: (bool, bool, str)
+    url: str
+}
+
+/// Looks for the front of the album at MusicBrainz and its cover archive.
+priv fn lookup(title: str, artist: str, seconds: Option<f64>) -> Option<Vec<u8>> needs { bsgen.Web, std.sys.Clock } {
+    if bsgen.words.plain(title).len() == 0 { return .None }
+    let query = "recording:${quoted(title)}"
+    if artist.len() > 0 { query.push(" AND artist:${quoted(artist)}") }
+    if seconds is .Some(s) { query.push(" AND dur:[${std.num.max((s - 8.0) * 1000.0, 0.0).to_i64()} TO ${((s + 8.0) * 1000.0).to_i64()}]") }
+    let v = catalog(query) catch { _ => return .None }
+    let matches: Vec<view std.json.Value> = []
+    let who = ""
+    for r in bsgen.js.list(v, "recordings") {
+        let credits = bsgen.js.list(r, "artist-credit")
+        if bsgen.js.flag(r, "video") || bsgen.words.alike(title, bsgen.js.text_or(r, "title", "")) < 0.9 { continue }
+        if artist.len() > 0 && !by(artist, credits) { continue }
+        if seconds is .Some(s) && bsgen.js.num(r, "length") is .Some(ms) && (s - ms / 1000.0).abs() > 8.0 { continue }
+        let (_, whole) = credited(credits)
+        if matches.len() == 0 { who = whole.clone() }
+        if artist.len() == 0 && bsgen.words.plain(whole) != bsgen.words.plain(who) { return .None }
+        matches.push(r)
+    }
+    let expected = if artist.len() > 0 { artist.clone() } else { who }
+    let releases: Vec<Release> = []
+    for m in matches {
+        for r in bsgen.js.list(m, "releases") {
+            if bsgen.js.text_or(r, "status", "Official") != "Official" { continue }
+            let kinds: Vec<str> = []
+            let group = ""
+            if r.get_view("release-group") is .Some(g) {
+                group = bsgen.js.text_or(g, "id", "")
+                for k in bsgen.js.list(g, "secondary-types") { kinds.push(k.as_str() ?? "") }
+            }
+            if kinds.view_of().any({ k => k == "Compilation" || k == "DJ-mix" }) { continue }
+            let credits = bsgen.js.list(r, "artist-credit")
+            if credits.len() > 0 && !by(expected, credits) { continue }
+            let url = if group.len() > 0 { "https://coverartarchive.org/release-group/$group/front-500" } else { "https://coverartarchive.org/release/${bsgen.js.text_or(r, "id", "")}/front-500" }
+            releases.push(Release { order: (bsgen.words.alike(title, bsgen.js.text_or(r, "title", "")) < 0.9, kinds.len() > 0, bsgen.js.text_or(r, "date", "9999")), url })
+        }
+    }
+    releases.sort_by({ a, b => a.order.cmp(b.order) })
+    let urls: Vec<str> = []
+    for r in releases { if !urls.view_of().any({ u => u == r.url }) { urls.push(r.url.clone()) } }
+    for i in 0..std.num.min(urls.len(), 3) { if picture(urls[i]) is .Some(p) { return .Some(p) } }
+    .None
+}
+
+/// Downloads a picture, if it is one.
+priv fn picture(url: str) -> Option<Vec<u8>> needs { bsgen.Web } {
+    let data = bsgen.Web.fetch(url, .None, 15) catch { _ => return .None }
+    if data.len() > MAX_IMAGE { return .None }
+    let _ = image.decode(data, image.Caps.default()) catch { _ => return .None }
+    .Some(data)
+}
+
+/// How a camera held its picture, 1 to 8, from a JPEG file.
+priv fn turned(d: [u8]) -> u64 {
+    if d.len() < 4 || d[0] != 0xff || d[1] != 0xd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= d.len() && d[at] == 0xff && d[at + 1] != 0xda {
+        let size = d[at + 2].to_u64() * 256 + d[at + 3].to_u64()
+        if size < 2 || at + 2 + size > d.len() { return 1 }
+        if d[at + 1] == 0xe1 && size > 16 && d[at + 4] == 'E' && d[at + 5] == 'x' && d[at + 6] == 'i' && d[at + 7] == 'f' { return orientation(d[at + 10..at + 2 + size]) }
+        at += 2 + size
+    }
+    1
+}
+
+priv fn word(t: [u8], at: u64, n: u64, little: bool) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v * 256 + t[if little { at + n - 1 - i } else { at + i }].to_u64() }
+    v
+}
+
+priv fn orientation(t: [u8]) -> u64 {
+    if t.len() < 14 { return 1 }
+    let little = t[0] == 'I'
+    let at = word(t, 4, 4, little)
+    if at + 2 > t.len() { return 1 }
+    for k in 0..word(t, at, 2, little) {
+        let e = at + 2 + 12 * k
+        if e + 12 > t.len() { return 1 }
+        if word(t, e, 2, little) == 0x112 {
+            let v = word(t, e + 8, 2, little)
+            return if v >= 1 && v <= 8 { v } else { 1 }
+        }
+    }
+    1
+}
+
+/// Turns a picture the way its camera was held.
+priv fn upright(p: image.Image, how: u64) -> image.Image {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let (nw, nh) = if how >= 5 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(p.pixels.len())
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match how {
+                2 => (w - 1 - x, y)
+                3 => (w - 1 - x, h - 1 - y)
+                4 => (x, h - 1 - y)
+                5 => (y, x)
+                6 => (y, h - 1 - x)
+                7 => (w - 1 - y, h - 1 - x)
+                8 => (w - 1 - y, x)
+                _ => (x, y)
+            }
+            let i = (sy * w + sx) * 4
+            for k in 0..4u64 { out.push(p.pixels[i + k]) }
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels: out }
+}
+
+/// As large as fits into so much room, never larger than it was.
+priv fn fitted(p: image.Image, w: f64, h: f64) -> image.Image fails { image.Error } {
+    let by = std.num.min(std.num.min(w / p.w.to_f64(), h / p.h.to_f64()), 1.0)
+    let (nw, nh) = (std.num.max(bsgen.num.round_i(p.w.to_f64() * by), 1), std.num.max(bsgen.num.round_i(p.h.to_f64() * by), 1))
+    image.resample(p, nw.to_u32(), nh.to_u32(), .Lanczos)?
+}
+
+/// The app's mark without the empty room around it.
+priv fn logo(w: f64, h: f64) -> image.Image needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
+    let p = image.decode(std.sys.Fs.read("${bsgen.hub.root()}/assets/logo.png")?, image.Caps.default())?
+    let (x0, y0, x1, y1) = (p.w, p.h, 0u32, 0u32)
+    for y in 0..p.h {
+        for x in 0..p.w {
+            if p.pixels[(y.to_u64() * p.w.to_u64() + x.to_u64()) * 4 + 3] == 0 { continue }
+            x0 = std.num.min(x0, x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, x + 1)
+            y1 = std.num.max(y1, y + 1)
+        }
+    }
+    if x1 > x0 && y1 > y0 { p = image.crop(p, image.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })? }
+    fitted(p, w, h)?
+}
+
+/// Lays `top` over a picture that nothing shines through.
+priv fn lay(mut on: image.Image, top: image.Image, x: u64, y: u64) {
+    for j in 0..top.h.to_u64() {
+        for i in 0..top.w.to_u64() {
+            let (a, b) = ((j * top.w.to_u64() + i) * 4, ((y + j) * on.w.to_u64() + x + i) * 4)
+            let t = top.pixels[a + 3].to_u64()
+            for k in 0..3u64 { on.pixels[b + k] = ((top.pixels[a + k].to_u64() * t + on.pixels[b + k].to_u64() * (255 - t) + 127) / 255).to_u8() }
+        }
+    }
+}
+
+/// How much of a pixel lies inside a box with round corners.
+priv fn inside(x: f64, y: f64, w: f64, h: f64, r: f64) -> f64 {
+    let dx = std.num.max(std.num.max(r - x, x - (w - r)), 0.0)
+    let dy = std.num.max(std.num.max(r - y, y - (h - r)), 0.0)
+    bsgen.num.clip(r + 0.5 - (dx * dx + dy * dy).sqrt(), 0.0, 1.0)
+}
+
+/// A square cover from any picture, with the app's mark in its corner.
+pub fn badge(data: [u8]) -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
+    let given = image.decode(data, image.Caps.default())?
+    let p = image.flatten_rgba(fitted(upright(given, turned(data)), 1024.0, 1024.0)?, 0)?
+    let side = std.num.min(p.w, p.h)
+    p = image.resample_region(p, image.Rect { x: (p.w - side) / 2, y: (p.h - side) / 2, w: side, h: side }, SIDE.to_u32(), SIDE.to_u32(), .Lanczos)?
+    let mark = logo(180.0, 54.0)?
+    let (x, y) = (30u64, SIDE - 30 - mark.h.to_u64())
+    let (w, h) = (mark.w.to_u64() + 29, mark.h.to_u64() + 23)
+    // a dark plate under the mark, so that it can be seen on any picture
+    for j in 0..h {
+        for i in 0..w {
+            let dark = inside(i.to_f64() + 0.5, j.to_f64() + 0.5, w.to_f64(), h.to_f64(), 11.0) * 180.0 / 255.0
+            let at = ((y - 11 + j) * SIDE + x - 14 + i) * 4
+            for k in 0..3u64 { p.pixels[at + k] = bsgen.num.round_i(p.pixels[at + k].to_f64() * (1.0 - dark)).to_u8() }
+        }
+    }
+    lay(mut p, mark, x, y)
+    image.jpeg_encode_420(p, 92)?
+}
+
+/// The cover of songs without a picture.
+pub fn plain() -> Vec<u8> needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(SIDE * SIDE * 4)
+    let at = bsgen.num.linspace(-1.0, 1.0, SIDE)
+    for y in at {
+        for x in at {
+            let red = (-((x + 0.9) * (x + 0.9) + y * y) / 0.5).exp()
+            let blue = (-((x - 0.9) * (x - 0.9) + y * y) / 0.5).exp()
+            for c in [16.0 + red * 90.0 + blue * 10.0, 16.0 + red * 10.0 + blue * 30.0, 20.0 + red * 20.0 + blue * 100.0] { out.push(bsgen.num.clip(c, 0.0, 255.0).to_u8()) }
+            out.push(255)
+        }
+    }
+    let p = image.Image { w: SIDE.to_u32(), h: SIDE.to_u32(), pixels: out }
+    let mark = logo(340.0, 340.0)?
+    let (x, y) = ((SIDE - mark.w.to_u64()) / 2, (SIDE - mark.h.to_u64()) / 2)
+    lay(mut p, mark, x, y)
+    image.jpeg_encode_420(p, 92)?
+}
+
+/// A cover, and who made the song when a catalog knew.
+pub struct Cover {
+    pub jpeg: Vec<u8>
+    pub artist: Option<str>
+}
+
+/// Why not even the plain cover could be made.
+pub struct NoCover { pub why: str }
+
+/// A cover for a song. `online` lets it look the song up.
+pub fn prepare(title: str, artist: str, seconds: Option<f64>, given: Option<Vec<u8>>, online: bool) -> Cover needs { bsgen.Web, bsgen.Watch, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { NoCover } {
+    let hit: Option<Hit> = .None
+    if online { hit = search(title, artist, seconds) }
+    let who: Option<str> = .None
+    if hit is .Some(h) { who = .Some(h.artist.clone()) }
+    if given is .Some(p) {
+        let made: Option<Vec<u8>> = try { .Some(badge(p)?) } catch { _ => .None }
+        if made is .Some(jpeg) { return Cover { jpeg, artist: who } }
+        bsgen.Watch.say("cover: couldn't read the supplied image")
+    }
+    if online {
+        let found: Option<Vec<u8>> = .None
+        if hit is .Some(h) { found = picture(h.cover) }
+        if found is .None { found = lookup(title, artist, seconds) }
+        if found is .Some(p) {
+            let made: Option<Vec<u8>> = try { .Some(badge(p)?) } catch { _ => .None }
+            if made is .Some(jpeg) {
+                bsgen.Watch.say("cover: ready")
+                return Cover { jpeg, artist: who }
+            }
+        }
+        bsgen.Watch.say("cover: no confident match; using the plain cover (add an image in Options for another)")
+    }
+    let jpeg = plain() catch { _ => fail NoCover { why: "The app's own picture, assets/logo.png, can't be read." } }
+    Cover { jpeg, artist: who }
+}

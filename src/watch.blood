@@ -1,0 +1,30 @@
+/// How long work is followed and stopped: whoever started it says where the news goes.
+namespace bsgen
+
+/// The one who asked for the work does not want it any more.
+@derive(Copy, Show)
+pub struct Stopped {}
+
+pub shareable service Watch default Watch.Quiet {
+    /// Fails when the work should stop.
+    fn check() -> () fails { Stopped };
+    /// A line for the log.
+    fn say(line: str) -> ();
+    /// `done` of `total` of the part called `name`.
+    fn progress(name: str, done: f64, total: f64) -> ();
+    /// The difficulties that are made, once the song was heard.
+    fn levels(names: [str], stars: [f64]) -> () {
+        let _ = (names.len(), stars.len())
+    }
+}
+
+/// Nobody is watching.
+pub layer Watch.Quiet: Watch {
+    fn check() -> () {}
+    fn say(line: str) -> () { let _ = line }
+    fn progress(name: str, done: f64, total: f64) -> () {
+        let _ = name
+        let _ = done
+        let _ = total
+    }
+}

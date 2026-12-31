@@ -1,0 +1,16 @@
+/// BSGen 2: Beat Saber maps from any song, on your own computer.
+Package {
+    name: "bsgen"
+    version: "2.0.0"
+    src: "src"
+    toolchain: "0.0.28"
+    entry: "bsgen.main"
+    // only to start itself again after an update
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "regex", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

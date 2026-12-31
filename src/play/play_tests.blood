@@ -1,0 +1,235 @@
+/// The player, the judge of its cuts, and replays, compared with the Python original.
+namespace bsgen.play_check
+
+struct Case {
+    all: std.json.Value
+    io: bsgen.nn.Params
+    level: bsgen.beatmap.Level
+    course: bsgen.botplay.Course
+}
+
+priv fn nums(v: std.json.Value, key: str) -> Vec<f64> { if v.get_view(key) is .Some(x) { bsgen.js.nums(x) } else { [] } }
+
+priv fn part(v: std.json.Value, key: str) -> std.json.Value {
+    let .Some(x) = v.get_view(key) else { return .Null }
+    x.to_owned()
+}
+
+priv fn case_() -> Case needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.json.Bad, std.Malformed, bsgen.nn.BadModel, bsgen.beatmap.BadMap } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/play.json")?)?
+    let level = bsgen.beatmap.load("tests/golden/play.zip")?
+    let hands = bsgen.labeler.load("tests/golden/labeler.safetensors")?
+    let course = bsgen.botplay.course(level, "Expert", .Some(hands))?
+    Case { all, io: bsgen.golden.open("play_io")?, level, course }
+}
+
+test "how hands turn, and what comes at the player" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let info = c.level.info()?
+        let d = c.level.difficulty(info, "Standard", "Expert")?
+        let hands = bsgen.labeler.load("tests/golden/labeler.safetensors")?
+        let notes = d.parts.notes.clone()
+        let plan = hands.label(notes, d.parts.bombs)
+        assert bsgen.golden.gap([x.to_f64() for x in plan], nums(c.all, "plan")) == 0.0
+        let at = bsgen.labeler.order(notes)
+        let (owner, swings) = bsgen.labeler.to_swings([notes[i] for i in at], [plan[i] for i in at], 0.0)
+        let want = part(c.all, "swings")
+        assert bsgen.golden.gap([if x is .Some(i) { i.to_f64() } else { -1.0 } for x in owner], nums(want, "owner")) == 0.0
+        assert bsgen.golden.gap([s.0.to_f64() for s in swings], nums(want, "hand")) == 0.0
+        assert bsgen.golden.gap([if s.1 { 1.0 } else { 0.0 } for s in swings], nums(want, "fore")) == 0.0
+        assert bsgen.golden.gap([s.2 for s in swings], nums(want, "beat")) < 1e-6
+        // twelve times the same, so that the model has to look at it in stretches
+        let long: Vec<bsgen.Note> = []
+        for k in 0..12 {
+            for n in notes {
+                let m = n
+                m.beat += (k * 60).to_f64()
+                m.time += (k * 30).to_f64()
+                long.push(m)
+            }
+        }
+        let again = hands.label(long, [])
+        let order = bsgen.labeler.order(long)
+        assert bsgen.golden.gap([again[i].to_f64() for i in order], nums(c.all, "long")) == 0.0
+        assert c.course.njs == bsgen.js.num_or(c.all, "njs", 0.0)
+        let things = bsgen.js.list(c.all, "things")
+        assert things.len() == c.course.things.len()
+        for i in 0..things.len() {
+            let t = c.course.things[i]
+            let row = [t.time, t.end, t.kind.to_f64(), t.line.to_f64(), t.layer.to_f64(), t.dir.to_f64(), t.width.to_f64(), t.height.to_f64(), t.plan.to_f64(), t.off_x, t.off_y, t.scoring.to_f64(), t.last_x.to_f64(), t.last_y.to_f64()]
+            let far = bsgen.golden.gap(row, bsgen.js.nums(things[i]))
+            if far > 1e-6 { dbg("thing $i is $far off") }
+            assert far <= 1e-6
+        }
+    }
+}
+
+test "the judge sees what the original sees" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let f = bsgen.judge.field(c.course.things, c.course.njs)
+        for name in ["good", "poor"] {
+            let m = bsgen.golden.list(c.io, name)
+            let want = part(part(c.all, "judged"), name)
+            let hits = f.hits(m)
+            let none = -1.0
+            for i in 0..hits.len() {
+                let h = hits[i]
+                let (g, b) = (if h.good is .Some(x) { x.to_f64() } else { none }, if h.bad is .Some(x) { x.to_f64() } else { none })
+                let (wg, wb) = (nums(want, "good")[i], nums(want, "bad")[i])
+                let same = g == wg && b == wb && (b == none || h.saber.to_f64() == nums(want, "saber")[i])
+                if !same { dbg("$name note $i: good $g bad $b saber ${h.saber}, not $wg $wb ${nums(want, "saber")[i]}") }
+                assert same
+            }
+            let events = f.events(m, 1.6, hits)
+            events.append_move(f.bomb_events(m))
+            let rows = bsgen.js.list(want, "events")
+            assert rows.len() == events.len()
+            for i in 0..rows.len() {
+                let e = events[i]
+                let row = [e.time, e.line.to_f64(), e.layer.to_f64(), e.color.to_f64(), e.dir.to_f64(), e.kind.to_f64(), e.at, e.saber.to_f64(), e.before, e.after, e.dist, e.speed, e.way[0], e.way[1], e.way[2], e.normal[0], e.normal[1], e.normal[2], e.scoring.to_f64()]
+                let far = bsgen.golden.gap(row, bsgen.js.nums(rows[i]))
+                if far > 2e-3 { dbg("$name event $i is $far off: ${bsgen.js.numbers(row)}, not ${rows[i].encode()}") }
+                assert far <= 2e-3
+            }
+            assert bsgen.judge.score(events) == bsgen.js.int_or(want, "score", 0)
+            assert bsgen.botplay.result(events).text() == bsgen.js.text_or(want, "text", "")
+        }
+    }
+}
+
+test "small slips are put right as in the original" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let f = bsgen.judge.field(c.course.things, c.course.njs)
+        let want = nums(c.all, "saved")
+        let m = bsgen.golden.list(c.io, "poor")
+        assert bsgen.botplay.touch_up(mut m, f).to_f64() == want[0]
+        let a = bsgen.golden.far(m, bsgen.golden.list(c.io, "touched"))
+        assert bsgen.botplay.clear_crossings(mut m, f).to_f64() == want[1]
+        let b = bsgen.golden.far(m, bsgen.golden.list(c.io, "cleared"))
+        assert bsgen.botplay.clear_walls(mut m, f).to_f64() == want[2]
+        let d = bsgen.golden.far(m, bsgen.golden.list(c.io, "walled"))
+        let e = bsgen.golden.far(bsgen.botplay.aim_cuts(m, f), bsgen.golden.list(c.io, "aimed"))
+        dbg("$a $b $d $e")
+        assert a < 1e-5 && b < 1e-5 && d < 1e-5
+        assert e < 1e-3
+    }
+}
+
+test "a replay is written and read as in the original" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let theirs = std.sys.Fs.read("tests/golden/poor.bsor")?
+        let (ours, result) = bsgen.botplay.replay(c.level, "Expert", bsgen.golden.list(c.io, "poor"), 1700000000)?
+        assert result.score == bsgen.js.int_or(part(c.all, "saved_replay"), "score", 0)
+        assert ours.len() == theirs.len()
+        let a = bsgen.bsor.read(ours)?
+        let b = bsgen.bsor.read(theirs)?
+        assert a.about.hash == b.about.hash
+        assert a.about.song == "Song" && a.about.environment == b.about.environment && a.about.player == b.about.player && a.about.version == b.about.version
+        assert !bsgen.bsor.outdated(ours)
+        assert a.frames.len() == b.frames.len() && a.notes.len() == b.notes.len()
+        let most: f64 = 0.0
+        for i in 0..a.frames.len() { for k in 0..3u64 { most = std.num.max(most, bsgen.golden.gap(a.frames[i].pose[k], b.frames[i].pose[k])) } }
+        dbg("frames are $most off")
+        assert most < 1e-4
+        let .Some(first) = c.all.get_view("stats") else { return assert false }
+        let .Some(mine) = bsgen.js.parse(bsgen.scorestats.statistics(b).json) else { return assert false }
+        let s = bsgen.golden.unlike(mine, first, 1e-6, "stats")
+        if s.len() > 0 { dbg(s.clone()) }
+        assert s == ""
+        // a stranger's replay with other kinds of notes, walls and pauses
+        let kinds: [i64; 8] = [3, 4, 5, 6, 7, 0, 1, 2]
+        for i in 0..40u64 { b.notes[i].scoring = kinds[i % 8] }
+        for i in 0..30u64 { b.notes[i].before = (b.notes[i].before * 0.9).to_f32().to_f64() }
+        b.walls = [bsgen.bsor.WallHit { time: 6.0, energy: 0.6, spawn: 0.0 }, bsgen.bsor.WallHit { time: 8.0, energy: 0.4, spawn: 0.0 }, bsgen.bsor.WallHit { time: 15.0, energy: 0.2, spawn: 0.0 }]
+        b.pauses = [(5.0, 3.0), (2.0, 900.0)]
+        b.heights = [(1.7, 0.0), (1.8, 3.0)]
+        let .Some(second) = c.all.get_view("stats2") else { return assert false }
+        let .Some(again) = bsgen.js.parse(bsgen.scorestats.statistics(b).json) else { return assert false }
+        let t = bsgen.golden.unlike(again, second, 1e-6, "stats2")
+        if t.len() > 0 { dbg(t.clone()) }
+        assert t == ""
+    }
+}
+
+test "pp and stars" {
+    provide { std.sys.SystemFs } {
+        let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/play.json")?)?
+        for x in bsgen.js.list(all, "pp") {
+            let .Some(g) = x.get_view("m") else { return assert false }
+            let m = bsgen.scorestats.Rated {
+                acc: bsgen.js.num_or(g, "acc", 0.0), pass: bsgen.js.num_or(g, "pass", 0.0), tech: bsgen.js.num_or(g, "tech", 0.0), stars: bsgen.js.num_or(g, "stars", 0.0)
+                predicted: bsgen.js.num_or(g, "predicted", 0.0), sliders: bsgen.js.num_or(g, "sliders", 0.0), notes: bsgen.js.num_or(g, "notes", 0.0), span: bsgen.js.num(g, "span")
+            }
+            for a in bsgen.js.list(x, "at") {
+                let row = bsgen.js.items(a)
+                let acc = row[0].as_f64() ?? 0.0
+                let p = bsgen.scorestats.beatleader(acc, m)
+                let far = bsgen.golden.gap([p.total, p.pass, p.acc, p.tech], [bsgen.js.num_or(row[1], k, 0.0) for k in ["total", "pass", "acc", "tech"]])
+                if far > 1e-6 { dbg("pp at $acc is $far off: ${p.total}, not ${row[1].encode()}") }
+                assert far <= 1e-6
+            }
+            if bsgen.js.num(x, "stars") is .Some(s) { assert (bsgen.scorestats.new_stars(m) - s).abs() < 1e-6 }
+        }
+        for x in bsgen.js.list(all, "ss") {
+            let v = bsgen.js.nums(x)
+            assert (bsgen.scorestats.scoresaber(v[0], 9.5) - v[1]).abs() < 1e-6
+        }
+    }
+}
+
+fn rows_far(m: [f32], want: std.json.Value) -> f64 {
+    let rows = bsgen.js.list(want, "some")
+    let most = if m.len() / 27 == bsgen.js.int_or(want, "n", 0).to_u64() { 0.0 } else { std.f64.INFINITY }
+    for i in 0..rows.len() {
+        let r = bsgen.js.nums(rows[i])
+        for k in 0..27u64 { most = std.num.max(most, (m[i * 200 * 27 + k].to_f64() - r[k]).abs()) }
+    }
+    most
+}
+
+test "people's replays are cleaned up and checked" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let v = bsgen.paths.read("tests/golden/replays.json") ?? return assert false
+        let rep = bsgen.bsor.read(std.sys.Fs.read("tests/golden/poor.bsor")?)?
+        let whole = v.get_view("whole") ?? return assert false
+        let (m, t0) = bsgen.replays.steady(rep.frames) ?? return assert false
+        assert (t0 - bsgen.js.num_or(whole, "t0", 0.0)).abs() < 1e-9
+        assert rows_far(m, whole) < 1e-4
+        let cut = [f for f in rep.frames]
+        for _ in 0..40u64 { let _ = cut.remove(200)? }
+        for k in 3..7u64 { cut[900].pose[1][k] = -cut[900].pose[1][k] }
+        cut[1000].pose[0][0] = std.f64.NAN
+        cut[1100].time = cut[1099].time
+        let gap = v.get_view("cut") ?? return assert false
+        let (c, c0) = bsgen.replays.steady(cut) ?? return assert false
+        assert (c0 - bsgen.js.num_or(gap, "t0", 0.0)).abs() < 1e-9
+        assert rows_far(c, gap) < 1e-4
+        let heights = bsgen.js.nums(v.get_view("height") ?? return assert false)
+        assert (bsgen.replays.height_of(rep.about.height, m) - heights[0]).abs() < 1e-5
+        assert (bsgen.replays.height_of(0.0, m) - heights[1]).abs() < 1e-5
+        let t = bsgen.num.unique_f([h.spawn for h in rep.notes])
+        assert bsgen.replays.fits(rep.notes, t)
+        assert !bsgen.replays.fits(rep.notes, [x + 0.02 for x in t])
+        assert !bsgen.replays.fits(rep.notes, [t[i * 2] for i in 0..(t.len() + 1) / 2])
+        assert !bsgen.replays.sane(m)
+        for o in bsgen.js.list(v, "order") {
+            let got = bsgen.replays.order(bsgen.js.nums(o.get_view("acc") ?? return assert false), bsgen.js.int_or(o, "n", 0).to_u64(), bsgen.js.flag(o, "best"))
+            assert [x.to_f64() for x in got] == bsgen.js.nums(o.get_view("want") ?? return assert false)
+        }
+        let level = bsgen.beatmap.open(std.sys.Fs.read("tests/golden/play.zip")?)?
+        let course = bsgen.botplay.course(level, "Expert", .None)?
+        let hits = [bsgen.replays.hits(course.things, m, t0, 1.7, course.njs, s) for s in [0.0f64, 0.3, 0.6]]
+        assert hits == [x.as_bool() ?? false for x in bsgen.js.list(v, "hits")]
+        let spans = bsgen.player.hard_spans(course.things)
+        let want = bsgen.js.list(v, "spans")
+        for k in 0..4u64 {
+            let rows = bsgen.js.items(want[k])
+            assert rows.len() == spans[k].len()
+            for i in 0..rows.len() { assert bsgen.golden.gap(bsgen.js.nums(rows[i]), [spans[k][i].0, spans[k][i].1]) < 1e-5 }
+        }
+    }
+}

@@ -1,0 +1,266 @@
+/// What the pages about a finished map show.
+namespace bsgen.report
+
+/// When lights change, in beats, in any map version.
+fn light_beats(l: bsgen.beatmap.Level, file: str) -> Vec<f64> fails { bsgen.beatmap.BadMap } {
+    let d = l.json(file)?
+    let out: Vec<f64> = []
+    if !(d.get_view("_events") is .None) || !(d.get_view("_notes") is .None) {
+        for e in bsgen.js.list(d, "_events") {
+            let kind = bsgen.js.int_or(e, "_type", 0)
+            if !(kind == 100 || kind == 14 || kind == 15) { out.push(bsgen.js.num_or(e, "_time", 0.0)) }
+        }
+    } else {
+        for e in bsgen.js.list(d, "basicBeatmapEvents") { out.push(bsgen.js.num_or(e, "b", 0.0)) }
+        for k in bsgen.js.keys(d) {
+            if k.ends_with("EventBoxGroups") && k != "vfxEventBoxGroups" { for e in bsgen.js.list(d, k) { out.push(bsgen.js.num_or(e, "b", 0.0)) } }
+        }
+        if bsgen.js.text_or(d, "version", "").starts_with("4") {
+            let info = l.json("Info.dat")?
+            for b in bsgen.js.list(info, "difficultyBeatmaps") {
+                if bsgen.js.text_or(b, "beatmapDataFilename", "") != file { continue }
+                let show = bsgen.js.text_or(b, "lightshowDataFilename", "")
+                if show.len() == 0 { break }
+                let s = l.json(show)?
+                for e in bsgen.js.list(s, "basicEvents") { out.push(bsgen.js.num_or(e, "b", 0.0)) }
+                for e in bsgen.js.list(s, "eventBoxGroups") { out.push(bsgen.js.num_or(e, "b", 0.0)) }
+                break
+            }
+        }
+    }
+    bsgen.num.sorted(out)
+}
+
+fn r3(x: f64) -> str { bsgen.js.number(bsgen.num.round_to(x, 3)) }
+fn r4(x: f64) -> str { bsgen.js.number(bsgen.num.round_to(x, 4)) }
+fn row(xs: [f64]) -> str { bsgen.js.array([r3(x) for x in xs]) }
+fn counts(xs: [u64]) -> str { bsgen.js.array(["$x" for x in xs]) }
+
+/// How many of `xs` are in each step from edge to edge; the last one holds its upper edge too.
+fn spread(xs: [f64], edges: [f64]) -> Vec<u64> {
+    let out = Vec.filled(edges.len() - 1, 0u64)
+    for x in xs {
+        for i in 0..out.len() { if x >= edges[i] && (x < edges[i + 1] || (i + 1 == out.len() && x == edges[i + 1])) { out[i] += 1 } }
+    }
+    out
+}
+
+/// The outline of the sound in `k` steps, from 0 to 1.
+pub fn wave(s: bsgen.audio.Sound, k: u64) -> str {
+    let hop = std.num.max(s.data.len() / k, 1)
+    let peak: Vec<f64> = []
+    for i in 0..s.data.len() / hop {
+        let m = 0.0f64
+        for x in s.data.view_of()[i * hop..(i + 1) * hop] { m = std.num.max(m, x.to_f64().abs()) }
+        peak.push(m)
+    }
+    let top = std.num.max(if peak.len() > 0 { bsgen.num.max_f(peak) } else { 0.0 }, 1e-6)
+    row([p / top for p in peak])
+}
+
+/// How loud the low, middle and high sounds are in `k` steps. `mean_first`: the mean of the roots, not the root of the mean.
+pub fn bands(m: bsgen.song.Mel, k: u64, mean_first: bool) -> str {
+    let out: Vec<str> = []
+    let frames = m.frames()
+    for (a, b) in [(0u64, 10u64), (10, 40), (40, m.bands)] {
+        let e: Vec<f64> = []
+        for i in 0..frames {
+            let sum = 0.0f64
+            for x in m.row(i)[a..b] { sum += 10.0f64.pow(x.to_f64() / 10.0) }
+            e.push(if mean_first { (sum / (b - a).to_f64()).sqrt() } else { sum })
+        }
+        let r: Vec<f64> = []
+        for i in 0..k {
+            let from = (frames.to_f64() * i.to_f64() / k.to_f64()).trunc().to_u64()
+            let to = std.num.max((frames.to_f64() * (i + 1).to_f64() / k.to_f64()).trunc().to_u64(), from + 1)
+            if from >= frames { r.push(0.0) } else {
+                let x = bsgen.num.mean(e.view_of()[from..std.num.min(to, frames)])
+                r.push(if mean_first { x } else { x.sqrt() })
+            }
+        }
+        let top = std.num.max(bsgen.num.max_f(r), 1e-9)
+        out.push(row([x / top for x in r]))
+    }
+    bsgen.js.array(out)
+}
+
+fn side_of(path: str) -> str { "${path[..path.len() - 4]}/details.json" }
+
+fn details_of(path: str) -> std.json.Value needs { std.sys.Fs } { bsgen.paths.read(side_of(path)) ?? (bsgen.js.parse("{}") ?? std.json.Value.from_i64(0)) }
+
+fn level_of(details: std.json.Value, name: str) -> Option<std.json.Value> {
+    for x in bsgen.js.list(details, "levels") { if bsgen.js.text_or(x, "difficulty", "") == name { return .Some(x.to_owned()) } }
+    .None
+}
+
+fn raw(v: std.json.Value, key: str, other: str) -> str { if v.get_view(key) is .Some(x) && bsgen.js.truthy(x) { x.encode() } else { other.clone() } }
+
+/// Everything the map page shows, for one map zip.
+pub fn full(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { std.sys.IoError, bsgen.beatmap.BadMap, bsgen.audio.NoSound, bsgen.Stopped } {
+    let details = details_of(path)
+    let l = bsgen.beatmap.load(path)?
+    let info = l.info()?
+    let o = bsgen.js.Obj.new()
+    o.text("name", bsgen.paths.stem(path))
+    let rest = bsgen.js.Obj.new()
+    for k in bsgen.js.keys(details) { if k != "levels" && details.get_view(k) is .Some(v) { rest.raw(k, v.encode()) } }
+    o.raw("details", rest.done())
+    o.text("title", info.song_name)
+    o.text("artist", info.song_author)
+    o.text("mapper", info.mapper)
+    o.num("bpm", bsgen.num.round_to(info.bpm, 3))
+    let sound = bsgen.generate.heard(l.file(info.audio_file)?)?
+    let seconds = sound.seconds()
+    o.num("seconds", bsgen.num.round_to(seconds, 2))
+    let mel = bsgen.audio.picture(sound)
+    let accents = bsgen.rhythm.accents(mel).at
+    o.raw("wave", wave(sound, 1400))
+    o.raw("bands", bands(mel, 360, false))
+    let norms = bsgen.norms.load("${bsgen.hub.root()}/assets/norms.json")
+    let crew = bsgen.Crew.new()
+    crew.want_ratings()?
+    let levels: Vec<(f64, str)> = []
+    let set: Vec<(str, f64, Option<f64>)> = []
+    let beats = ""
+    for meta in info.difficulties {
+        if meta.characteristic != "Standard" { continue }
+        let d = l.difficulty(info, "Standard", meta.difficulty)?
+        let p = d.parts.clone()
+        p.set_times(d.tempo)
+        bsgen.sort_notes(mut p.notes)
+        let notes = p.notes.clone()
+        if notes.len() < 2 { continue }
+        let m = bsgen.analysis.measure(p, d.njs, info.bpm, meta.difficulty, accents, d.njs_offset)
+        let sw = bsgen.checks.swings(notes)
+        let rated: Option<bsgen.rating.Rating> = if crew.rater is .Some(r) { r.rate(notes, d.njs) } else { .None }
+        let stars: Option<f64> = if rated is .Some(r) { .Some(r.stars) } else { .None }
+        let mine = level_of(details, meta.difficulty)
+        let rows = bsgen.analysis.against_people(m, norms, stars)
+        let end = notes[notes.len() - 1].time
+        let lv = bsgen.ranked.Level {
+            name: meta.difficulty.clone(), parts: p.clone(), tempo: d.tempo.clone(), njs: d.njs, njs_offset: d.njs_offset, bpm: info.bpm, version: d.version.clone(), stars, seconds
+            lights: [d.tempo.to_seconds(b) for b in light_beats(l, meta.file)?], twice: m.twice.clone()
+        }
+        let st = bsgen.analysis.swing_stats(notes, sw)
+        let half = if d.njs != 0.0 { bsgen.checks.half_jump(d.njs, info.bpm, d.njs_offset) } else { 0.5 }
+        let j = bsgen.js.Obj.new()
+        j.text("name", meta.difficulty)
+        j.text("label", bsgen.analysis.short(meta.difficulty))
+        j.num("njs", d.njs)
+        j.num("njs_offset", bsgen.num.round_to(d.njs_offset, 3))
+        j.int("reaction", bsgen.num.round_i(1000.0 * half))
+        j.num("jump", bsgen.num.round_to(2.0 * half * d.njs, 1))
+        j.maybe_num("stars", if rated is .Some(r) { .Some(bsgen.num.round_to(r.stars, 2)) } else { .None })
+        j.maybe_num("tech", if rated is .Some(r) { .Some(bsgen.num.round_to(r.tech, 2)) } else { .None })
+        j.maybe_num("passing", if rated is .Some(r) { .Some(bsgen.num.round_to(r.pass, 2)) } else { .None })
+        j.maybe_num("asked", if mine is .Some(x) { bsgen.js.num(x, "asked") } else { .None })
+        let n_swings = sw[0].len() + sw[1].len()
+        j.raw("counts", "{\"notes\":${notes.len()},\"swings\":$n_swings,\"bombs\":${p.bombs.len()},\"walls\":${p.walls.len()},\"arcs\":${p.arcs.len()},\"chains\":${p.chains.len()}}")
+        j.raw("metrics", bsgen.js.array([r.json() for r in rows]))
+        if bsgen.analysis.human_score(rows) is .Some(s) { j.int("score", s) } else { j.null("score") }
+        j.raw("problems", bsgen.js.array([x.json() for x in bsgen.analysis.problems(notes, p.bombs, d.njs)]))
+        j.raw("critic", if mine is .Some(x) { raw(x, "critic", "[]") } else { "[]" })
+        let rules = bsgen.js.Obj.new()
+        for s in bsgen.ranked.sites() { rules.raw(s.key, bsgen.js.array([r.json() for r in bsgen.ranked.check(s, lv)])) }
+        j.raw("rules", rules.done())
+        j.raw("fixes", if mine is .Some(x) { raw(x, "fixes", "[]") } else { "[]" })
+        let sps = bsgen.num.round_to(bsgen.ranked.sps(notes, sw), 3)
+        j.num("sps", sps)
+        let hands: Vec<Vec<bsgen.Note>> = [[n for n in notes if n.color == h] for h in [0i64, 1]]
+        j.raw("density", bsgen.js.array([row(bsgen.analysis.series([n.time for n in h], end, 2.0, 4.0)) for h in hands]))
+        j.num("step", 2.0)
+        let grid: Vec<str> = []
+        let cuts: Vec<str> = []
+        for h in hands {
+            let g = [[0u64; 4]; 3]
+            let c = [0u64; 9]
+            for n in h {
+                if n.line >= 0 && n.line < 4 && n.layer >= 0 && n.layer < 3 { g[n.layer.to_u64()][n.line.to_u64()] += 1 }
+                if n.dir >= 0 && n.dir < 9 { c[n.dir.to_u64()] += 1 }
+            }
+            grid.push(bsgen.js.array([counts(x) for x in g]))
+            cuts.push(counts(c))
+        }
+        j.raw("grid", bsgen.js.array(grid))
+        j.raw("cuts", bsgen.js.array(cuts))
+        j.raw("speed", counts(spread(st.speed, [20.0 * i.to_f64() for i in 0..21u64])))
+        j.raw("angles", counts(spread(st.angle, [0.0, 22.5, 67.5, 112.5, 157.5, 181.0])))
+        j.raw("notes", bsgen.js.array(["[${r4(n.time)},${n.line},${n.layer},${n.color},${n.dir}]" for n in notes]))
+        j.raw("bombs", bsgen.js.array(["[${r4(b.time)},${b.line},${b.layer}]" for b in p.bombs]))
+        j.raw("walls", bsgen.js.array(["[${r4(w.time)},${r4(w.end - w.time)},${w.line},${w.layer},${w.width},${w.height}]" for w in p.walls]))
+        j.raw("arcs", bsgen.js.array(["[${r4(d.tempo.to_seconds(a.beat))},${a.line},${a.layer},${a.dir},${r4(d.tempo.to_seconds(a.tail_beat))},${a.tail_line},${a.tail_layer},${a.tail_dir},${a.color}]" for a in p.arcs]))
+        j.raw("chains", bsgen.js.array(["[${r4(d.tempo.to_seconds(c.beat))},${c.line},${c.layer},${c.dir},${r4(d.tempo.to_seconds(c.tail_beat))},${c.tail_line},${c.tail_layer},${c.slices},${c.color}]" for c in p.chains]))
+        levels.push((stars ?? 0.0, j.done()))
+        set.push((bsgen.analysis.short(meta.difficulty), sps, stars))
+        if beats.len() == 0 {
+            let n = d.tempo.to_beats(seconds).trunc()
+            beats = row([d.tempo.to_seconds(i.to_f64()) for i in 0..std.num.max(n, 0.0).to_u64() + 1])
+        }
+    }
+    let by: Vec<u64> = [i for i in 0..levels.len()]
+    by.sort_by({ a, b => bsgen.num.cmp_f(levels[a].0, levels[b].0) })
+    o.raw("levels", bsgen.js.array([levels[i].1.clone() for i in by]))
+    if beats.len() > 0 { o.raw("beats", beats) }
+    if levels.len() > 0 {
+        let both: Vec<(str, f64, Option<f64>)> = [set[i].clone() for i in by]
+        let sites = bsgen.js.Obj.new()
+        for s in bsgen.ranked.sites() {
+            let x = bsgen.js.Obj.new()
+            x.text("name", s.name)
+            x.text("url", s.url)
+            x.raw("set", bsgen.js.array([r.json() for r in bsgen.ranked.spread(s, both, seconds)]))
+            x.raw("by_hand", bsgen.js.strings(bsgen.ranked.by_hand(s.key)))
+            sites.raw(s.key, x.done())
+        }
+        o.raw("ranked", sites.done())
+        o.text("ranked_note", bsgen.ranked.AI_NOTE)
+    }
+    o.done()
+}
+
+pub struct Card {
+    pub name: str
+    pub title: str
+    pub made: f64
+    /// Whether it has difficulties that are played with two sabers.
+    pub standard: bool
+    pub fields: bsgen.js.Obj
+    pub levels: Vec<(str, str)>
+}
+
+/// The few facts a library card needs, without decoding the audio.
+pub fn card(path: str) -> Card needs { std.sys.Fs } fails { std.sys.IoError, bsgen.beatmap.BadMap } {
+    let details = details_of(path)
+    let s = std.sys.Fs.stat(path)?
+    let info = bsgen.beatmap.load(path)?.info()?
+    let title = if info.song_name.ends_with(" (AI map)") { info.song_name[..info.song_name.len() - 9].clone() } else { info.song_name.clone() }
+    let o = bsgen.js.Obj.new()
+    o.text("name", bsgen.paths.stem(path))
+    o.text("title", title)
+    o.text("artist", info.song_author)
+    o.num("bpm", bsgen.num.round_to(info.bpm, 3))
+    o.maybe_num("seconds", bsgen.js.num(details, "seconds"))
+    o.count("size", s.len)
+    o.maybe_num("seed", bsgen.js.num(details, "seed"))
+    let replays = bsgen.js.Obj.new()
+    for r in bsgen.shelf.replays_of(path) { replays.text(r.difficulty, r.file) }
+    o.raw("replays", replays.done())
+    let levels: Vec<(str, str)> = []
+    for d in info.difficulties {
+        let j = bsgen.js.Obj.new()
+        j.text("name", d.difficulty)
+        j.text("mode", d.characteristic)
+        j.text("label", bsgen.analysis.short(d.difficulty))
+        j.num("njs", d.njs)
+        j.maybe_num("est", if level_of(details, d.difficulty) is .Some(x) { bsgen.js.num(x, "est") } else { .None })
+        levels.push((d.characteristic.clone(), j.done()))
+    }
+    Card { name: bsgen.paths.stem(path), title, made: bsgen.paths.seconds(s.modified.ns), standard: levels.view_of().any({ x => std.text.eq_ignore_ascii_case(x.0, "standard") }), fields: o, levels }
+}
+
+pub fn Card.json(move c: Card, only_standard: bool) -> str {
+    let o = c.fields
+    o.num("made", c.made)
+    o.raw("levels", bsgen.js.array([x.1.clone() for x in c.levels if !only_standard || std.text.eq_ignore_ascii_case(x.0, "standard")]))
+    o.done()
+}

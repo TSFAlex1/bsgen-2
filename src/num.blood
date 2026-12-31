@@ -1,0 +1,407 @@
+/// The numeric helpers the map engine is written in: the parts of numpy it needs, with numpy's rounding and tie rules.
+namespace bsgen.num
+
+/// `a / b` rounded down, for ticks before the first beat.
+pub fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+/// The remainder that goes with `floor_div`: it has the sign of `b`.
+pub fn floor_mod(a: i64, b: i64) -> i64 { a - floor_div(a, b) * b }
+
+pub fn ceil_div(a: i64, b: i64) -> i64 { -floor_div(-a, b) }
+
+/// Half goes to the even neighbour, like numpy's `round`.
+pub fn round_i(x: f64) -> i64 { x.round_ties_even().to_i64() }
+
+/// `x` times a power of ten as the nearest whole number, going by the exact value of `x` as Python's `round` does.
+fn scaled(x: f64, p: f64) -> f64 {
+    let y = x * p
+    let off = std.f64.fma(x, p, -y)
+    if (y - y.trunc()).abs() == 0.5 && off != 0.0 { return if off > 0.0 { y.ceil() } else { y.floor() } }
+    y.round_ties_even()
+}
+
+/// `x` rounded to `digits` decimals.
+pub fn round_to(x: f64, digits: u64) -> f64 {
+    let p: f64 = 1.0
+    for _ in 0..digits { p *= 10.0 }
+    scaled(x, p) / p
+}
+
+/// The remainder with the sign of `m`, like Python's `%`.
+pub fn fmod(x: f64, m: f64) -> f64 {
+    let r = x - (x / m).floor() * m
+    if r >= m || r < 0.0 { 0.0 } else { r }
+}
+
+pub fn clip(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn clip_i(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn min_f(xs: [f64]) -> f64 {
+    let out: f64 = std.f64.INFINITY
+    for x in xs { if x < out { out = x } }
+    out
+}
+
+pub fn max_f(xs: [f64]) -> f64 {
+    let out: f64 = std.f64.NEG_INFINITY
+    for x in xs { if x > out { out = x } }
+    out
+}
+
+/// The first place of the largest value.
+pub fn argmax(xs: [f64]) -> u64 {
+    let at: u64 = 0
+    for i in 1..xs.len() { if xs[i] > xs[at] { at = i } }
+    at
+}
+
+pub fn argmin(xs: [f64]) -> u64 {
+    let at: u64 = 0
+    for i in 1..xs.len() { if xs[i] < xs[at] { at = i } }
+    at
+}
+
+pub fn sum(xs: [f64]) -> f64 {
+    let out: f64 = 0.0
+    for x in xs { out += x }
+    out
+}
+
+pub fn mean(xs: [f64]) -> f64 {
+    if xs.len() == 0 { 0.0 } else { sum(xs) / xs.len().to_f64() }
+}
+
+pub fn std_dev(xs: [f64]) -> f64 {
+    if xs.len() == 0 { return 0.0 }
+    let m = mean(xs)
+    let s: f64 = 0.0
+    for x in xs { s += (x - m) * (x - m) }
+    (s / xs.len().to_f64()).sqrt()
+}
+
+pub fn sorted(xs: [f64]) -> Vec<f64> {
+    let out = xs.to_vec()
+    std.slice.sort_f64(mut out.view_of_mut())
+    out
+}
+
+/// The percentile `q` (0 to 100) with linear steps between the values.
+pub fn percentile(xs: [f64], q: f64) -> f64 {
+    if xs.len() == 0 { return std.f64.NAN }
+    percentile_sorted(sorted(xs), q)
+}
+
+pub fn percentile_sorted(s: [f64], q: f64) -> f64 {
+    let at = q / 100.0 * (s.len() - 1).to_f64()
+    let i = at.floor().to_u64()
+    if i + 1 >= s.len() { return s[s.len() - 1] }
+    let t = at - i.to_f64()
+    s[i] + (s[i + 1] - s[i]) * t
+}
+
+pub fn median(xs: [f64]) -> f64 {
+    if xs.len() == 0 { return std.f64.NAN }
+    let s = sorted(xs)
+    let n = s.len()
+    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+/// How many of the sorted `xs` are below `x`.
+pub fn search_left(xs: [f64], x: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// How many of the sorted `xs` are at or below `x`.
+pub fn search_right(xs: [f64], x: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] <= x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn search_left_i(xs: [i64], x: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = xs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn search_right_i(xs: [i64], x: i64) -> u64 { search_left_i(xs, x + 1) }
+
+/// The line through the points (`xs`, `ys`) at `x`, flat outside them.
+pub fn interp(x: f64, xs: [f64], ys: [f64]) -> f64 {
+    let n = xs.len()
+    if x.is_nan() { return x }
+    if x <= xs[0] { return ys[0] }
+    if x >= xs[n - 1] { return ys[n - 1] }
+    let j = search_right(xs, x)
+    let x0 = xs[j - 1]
+    let slope = (ys[j] - ys[j - 1]) / (xs[j] - x0)
+    slope * (x - x0) + ys[j - 1]
+}
+
+pub fn arange(n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(n)
+    for i in 0..n { out.push(i.to_f64()) }
+    out
+}
+
+pub fn linspace(lo: f64, hi: f64, n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(n)
+    if n == 1 {
+        out.push(lo)
+        return out
+    }
+    let step = (hi - lo) / (n - 1).to_f64()
+    for i in 0..n { out.push(if i + 1 == n { hi } else { lo + i.to_f64() * step }) }
+    out
+}
+
+pub fn diff(xs: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 1..xs.len() { out.push(xs[i] - xs[i - 1]) }
+    out
+}
+
+/// Slope and intercept of the best line through the points; no slope when every `x` is the same.
+pub fn line_fit(xs: [f64], ys: [f64]) -> (f64, f64) {
+    let mx = mean(xs)
+    let my = mean(ys)
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    for i in 0..xs.len() {
+        num += (xs[i] - mx) * (ys[i] - my)
+        den += (xs[i] - mx) * (xs[i] - mx)
+    }
+    if den == 0.0 { return (0.0, 0.0) }
+    let slope = num / den
+    (slope, my - slope * mx)
+}
+
+/// Sorted, each value once.
+pub fn unique(xs: [i64]) -> Vec<i64> {
+    let out = xs.to_vec()
+    std.slice.sort_i64(mut out.view_of_mut())
+    out.dedup()
+    out
+}
+
+/// The different numbers, in order.
+pub fn unique_f(xs: [f64]) -> Vec<f64> {
+    let s = sorted(xs)
+    s.dedup()
+    s
+}
+
+/// The order that sorts `xs`; equal values keep their order.
+pub fn argsort(xs: [f64]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(xs.len())
+    for i in 0..xs.len() { out.push(i) }
+    out.sort_by { a, b => cmp_f(xs[a], xs[b]) }
+    out
+}
+
+pub fn argsort_i(xs: [i64]) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(xs.len())
+    for i in 0..xs.len() { out.push(i) }
+    out.sort_by { a, b => xs[a].cmp(xs[b]) }
+    out
+}
+
+pub fn cmp_f(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+/// The part of the full convolution where both overlap completely.
+pub fn convolve_valid(xs: [f64], w: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if xs.len() < w.len() { return out }
+    for i in 0..xs.len() - w.len() + 1 {
+        let s: f64 = 0.0
+        for j in 0..w.len() { s += xs[i + j] * w[w.len() - 1 - j] }
+        out.push(s)
+    }
+    out
+}
+
+/// Counts between the rising `edges`; the last edge belongs to the last bin.
+pub fn histogram(xs: [f64], edges: [f64]) -> Vec<f64> {
+    let bins = edges.len() - 1
+    let out = Vec.filled<f64>(bins, 0.0)
+    for x in xs {
+        if x < edges[0] || x > edges[bins] { continue }
+        let j = search_right(edges, x)
+        out[if j > bins { bins - 1 } else { j - 1 }] += 1.0
+    }
+    out
+}
+
+/// Pearson's correlation, 0 when either side is flat.
+pub fn corr(a: [f64], b: [f64]) -> f64 {
+    let ma = mean(a)
+    let mb = mean(b)
+    let ab: f64 = 0.0
+    let aa: f64 = 0.0
+    let bb: f64 = 0.0
+    for i in 0..a.len() {
+        ab += (a[i] - ma) * (b[i] - mb)
+        aa += (a[i] - ma) * (a[i] - ma)
+        bb += (b[i] - mb) * (b[i] - mb)
+    }
+    if aa <= 0.0 || bb <= 0.0 { 0.0 } else { ab / (aa * bb).sqrt() }
+}
+
+/// The place of an index outside `0..n` mirrored back in, edge value twice (scipy's "reflect").
+fn mirror(i: i64, n: i64) -> u64 {
+    let m = floor_mod(i, 2 * n)
+    (if m < n { m } else { 2 * n - 1 - m }).to_u64()
+}
+
+/// scipy's `uniform_filter1d` over column `c` of rows of `stride` values: the mean of `size` neighbours, shifted by `origin`.
+pub fn uniform_filter(xs: [f64], size: i64, origin: i64) -> Vec<f64> {
+    let n = xs.len().to_i64()
+    let out = Vec.with_capacity<f64>(xs.len())
+    if n == 0 { return out }
+    let first = -(size / 2) - origin
+    let s: f64 = 0.0
+    for k in 0..size { s += xs[mirror(first + k, n)] }
+    let w = size.to_f64()
+    for i in 0..n {
+        out.push(s / w)
+        s += xs[mirror(first + i + size, n)] - xs[mirror(first + i, n)]
+    }
+    out
+}
+
+/// scipy's `maximum_filter1d`: the largest of `size` neighbours, shifted by `origin`.
+pub fn maximum_filter(xs: [f64], size: i64, origin: i64) -> Vec<f64> {
+    let n = xs.len().to_i64()
+    let out = Vec.with_capacity<f64>(xs.len())
+    if n == 0 { return out }
+    let first = -(size / 2) - origin
+    // places in the window that can still become its largest value, biggest first
+    let queue: Vec<i64> = []
+    let head: u64 = 0
+    for i in first..first + n + size - 1 {
+        let x = xs[mirror(i, n)]
+        while queue.len() > head && xs[mirror(queue[queue.len() - 1], n)] <= x { queue.truncate(queue.len() - 1) }
+        queue.push(i)
+        let from = i - size + 1
+        if from < first { continue }
+        while queue[head] < from { head += 1 }
+        out.push(xs[mirror(queue[head], n)])
+    }
+    out
+}
+
+/// A number the way Python's `%g` writes it: six digits, no trailing zeros.
+pub fn g(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    let digits = (5.0 - x.abs().log10().floor()).to_i64()
+    fixed_trim(x, clip_i(digits, 0, 12).to_u64())
+}
+
+/// `x` with exactly `digits` decimals.
+pub fn fixed(x: f64, digits: u64) -> str {
+    let p: u64 = 1
+    for _ in 0..digits { p *= 10 }
+    let v = scaled(x.abs(), p.to_f64()).to_u64()
+    let out = if x < 0.0 && v > 0 { "-" } else { "" }
+    out.push("${v / p}")
+    if digits > 0 {
+        let frac = "${v % p}"
+        out.push(".")
+        for _ in frac.len()..digits { out.push("0") }
+        out.push(frac)
+    }
+    out
+}
+
+fn fixed_trim(x: f64, digits: u64) -> str {
+    let s = fixed(x, digits)
+    if !s.contains(".") { return s }
+    let end = s.len()
+    while s.byte(end - 1) == '0' { end -= 1 }
+    if s.byte(end - 1) == '.' { end -= 1 }
+    s[..end].clone()
+}
+
+test "floor division goes down for ticks before the first beat" {
+    assert floor_div(-1, 48) == -1 && floor_mod(-1, 48) == 47
+    assert floor_div(96, 48) == 2 && ceil_div(97, 48) == 3
+}
+
+test "half rounds to even" {
+    assert round_i(0.5) == 0 && round_i(1.5) == 2 && round_i(-2.5) == -2
+}
+
+test "decimals go by the exact value" {
+    assert fixed(0.235, 2) == "0.23"
+    assert fixed(2.675, 2) == "2.67"
+    assert fixed(0.125, 2) == "0.12"
+    assert fixed(-1.005, 2) == "-1.00"
+}
+
+test "percentile and median step between values" {
+    let xs: [f64; 4] = [4.0, 1.0, 3.0, 2.0]
+    assert median(xs) == 2.5 && percentile(xs, 75.0) == 3.25
+}
+
+test "numbers read like Python's" {
+    assert g(7.5) == "7.5" && g(10.0) == "10" && g(-0.25) == "-0.25" && g(1234567.0) == "1234567"
+    assert fixed(1.005, 1) == "1.0" && fixed(-0.04, 1) == "0.0" && fixed(3.14159, 3) == "3.142"
+}
+
+test "filters mirror at the ends like scipy" {
+    let xs: [f64; 5] = [1.0, 5.0, 2.0, 4.0, 3.0]
+    let u = uniform_filter(xs, 3, 0)
+    assert (u[0] - 7.0 / 3.0).abs() < 1e-12 && (u[4] - 10.0 / 3.0).abs() < 1e-12
+    let m = maximum_filter(xs, 3, 0)
+    assert m[0] == 5.0 && m[2] == 5.0 && m[3] == 4.0 && m[4] == 4.0
+}
+
+/// How many of `xs` pass `keep`.
+@inline(always)
+pub fn count<T>(xs: [T], keep: T -> bool) -> u64 {
+    let n: u64 = 0
+    for x in xs { if keep(x) { n += 1 } }
+    n
+}
+
+/// The mean of the `size` values around each, where the ends go on for ever.
+pub fn level_mean(xs: [f64], size: u64) -> Vec<f64> {
+    let n = xs.len().to_i64()
+    let sums: Vec<f64> = [0.0]
+    for x in xs { sums.push(sums[sums.len() - 1] + x) }
+    let out: Vec<f64> = []
+    let before = (size / 2).to_i64()
+    for i in 0..n {
+        let lo = i - before
+        let hi = lo + size.to_i64()
+        let sum = sums[clip_i(hi, 0, n).to_u64()] - sums[clip_i(lo, 0, n).to_u64()]
+        if lo < 0 { sum += xs[0] * (std.num.min(-lo, size.to_i64())).to_f64() }
+        if hi > n { sum += xs[xs.len() - 1] * (std.num.min(hi - n, size.to_i64())).to_f64() }
+        out.push(sum / size.to_f64())
+    }
+    out
+}

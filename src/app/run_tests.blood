@@ -1,0 +1,197 @@
+/// Changing a training run while it goes on, and the rules that say when it stops. The steps here end when the test says so.
+namespace bsgen.training
+
+struct Drive {
+    room: bsgen.room.Room
+    page: std.json.Value
+    said: Vec<(str, str)> = []
+    ran: Vec<str> = []
+    looks: Vec<f64> = []
+    /// What the running step was told last.
+    told: str = ""
+    now: f64 = 1000.0
+}
+
+/// A run without the first step's downloads or anything else that is left out.
+fn drive(without: str, rules: str) -> Drive needs { std.sys.Fs, std.sys.Env } {
+    let steps: Vec<str> = [s.clone() for s in ["data", "rhythm", "map", "phrases", "check"] if !without.split(" ").view_of().any({ x => x == s })]
+    let r = Rules {}
+    r.set(bsgen.js.parse(rules) ?? nothing())
+    let d = Drive { room: bsgen.room.Room.new("x", 7860), page: bsgen.filters.page() }
+    d.room.run = .Some(Run.new(steps, r, false, [], [], d.now))
+    d.go()
+    d
+}
+
+fn Drive.run(d: Drive) -> Run { d.room.run.clone() ?? Run.new([], Rules {}, false, [], [], 0.0) }
+
+/// What the app does whenever nothing runs.
+fn Drive.go(mut d: Drive) {
+    let run = d.run()
+    if run.next(d.said, d.now) is .Start(id, given, ask) {
+        d.told = ask
+        d.looks.push(bsgen.js.num_or(given, "looks", 1.0))
+        d.ran.push(id.clone())
+        d.room.step = .Some(Step { id, given, log: "", began: d.now })
+    }
+    d.room.run = .Some(run)
+}
+
+fn Drive.running(d: Drive) -> str { if d.room.step is .Some(s) && s.running { s.id.clone() } else { "" } }
+
+/// The running step ends.
+fn Drive.end(mut d: Drive, code: i64) {
+    if d.room.step.clone() is .Some(s) {
+        let x = s.clone()
+        x.running = false
+        d.room.step = .Some(x)
+    }
+    let run = d.run()
+    run.ended(d.page, code, d.said)
+    d.room.run = .Some(run)
+    d.go()
+}
+
+/// Asks for a change the way the page does, and gives the answer's number.
+fn Drive.say(mut d: Drive, what: str) -> u16 {
+    let v = bsgen.js.parse(if what.contains("\"at\"") { "{$what}" } else { "{\"at\":${d.run().done.len()},$what}" }) ?? nothing()
+    let page = d.page.clone()
+    let code: u16 = try {
+        d.told = changed_run(mut d.room, page, v, false)?
+        200
+    } catch { No { status, .. } => status }
+    // a step that is skipped is stopped
+    if d.room.step.clone() is .Some(s) && s.running && s.kill { d.end(-15) } else if d.running().len() == 0 { d.go() }
+    code
+}
+
+fn list(xs: [str]) -> str { std.text.join(xs.to_vec(), " ") }
+
+test "what comes next can be switched" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("check", "{}")
+        // getting maps isn't something to do twice
+        assert d.say("\"then\":\"again\"") == 400
+        d.end(0)
+        for x in ["again", "stop", "again"] { assert d.say("\"then\":\"$x\"") == 200 }
+        d.end(0)
+        assert d.running() == "rhythm" && d.run().then == "on"
+        d.end(0)
+        assert d.running() == "map" && d.say("\"then\":\"stop\"") == 200
+        d.end(0)
+        assert list(d.ran) == "data rhythm rhythm map" && d.run().state == "done" && d.run().ended_by == .Some("you")
+        assert d.say("\"then\":\"on\"") == 409
+    }
+}
+
+test "a change meant for one step doesn't hit the next" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("", "{}")
+        d.end(0)
+        for x in ["\"then\":\"stop\"", "\"next\":true", "\"finish\":true", "\"more\":5"] { assert d.say("\"at\":0,$x") == 409 }
+        assert d.run().then == "on" && d.run().ending is .None && d.running() == "rhythm"
+    }
+}
+
+test "the step is told to pause, take longer and finish" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("data", "{\"patience\":3}")
+        assert d.told == "{\"pause\":false,\"finish\":false,\"more\":0,\"patience\":3}"
+        for x in ["\"more\":15", "\"more\":60", "\"pause\":true", "\"finish\":true", "\"rules\":{\"patience\":5}"] { assert d.say(x) == 200 }
+        assert d.told == "{\"pause\":true,\"finish\":true,\"more\":75,\"patience\":5}"
+        d.end(0)
+        // paused between two steps
+        assert d.running() == "" && d.say("\"more\":5") == 400
+        assert d.say("\"pause\":false") == 200 && d.running() == "map"
+        assert d.told == "{\"pause\":false,\"finish\":false,\"more\":0,\"patience\":5}"
+    }
+}
+
+test "steps can be left out, put back and skipped" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("", "{}")
+        for x in ["\"leave\":1", "\"leave\":3", "\"leave\":4", "\"leave\":3,\"out\":false", "\"leave\":0"] { assert d.say(x) == 200 }
+        assert d.run().skips == [1, 4]
+        d.end(0)
+        assert d.running() == "map" && d.say("\"next\":true") == 200 && d.running() == "phrases"
+        d.end(0)
+        assert list(d.ran) == "data map phrases" && d.run().skips == [1, 4, 2] && d.run().missed.len() == 0 && d.run().state == "done"
+    }
+}
+
+test "extra goes can be changed on the way" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("data check", "{\"goes\":0}")
+        d.said = [("rhythm", "same"), ("map", "better")]
+        d.end(0)
+        d.end(0)
+        assert d.say("\"rules\":{\"goes\":2}") == 200
+        d.end(0)
+        assert d.running() == "rhythm" && d.say("\"rules\":{\"goes\":1}") == 200
+        d.end(0)
+        assert d.run().go == 1 && d.ran.len() == 4 && d.run().state == "done"
+    }
+}
+
+test "a model that won is left alone" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("data check", "{\"enough\":true}")
+        d.end(0)
+        d.said = [("map", "better")]
+        d.end(0)
+        assert list(d.ran) == "rhythm map" && list(d.run().done) == "rhythm map phrases" && d.run().skips == [2]
+    }
+}
+
+test "when the time is up nothing follows" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("data", "{}")
+        d.now += 7300.0
+        assert d.say("\"rules\":{\"hours\":2}") == 200
+        d.end(0)
+        assert list(d.ran) == "rhythm" && d.run().state == "done" && d.run().ended_by == .Some("time")
+    }
+}
+
+test "what a failed step does" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        for (rule, ran, state) in [("stop", 1u64, "failed"), ("retry", 2u64, "failed"), ("skip", 2u64, "done")] {
+            let d = drive("data map check", "{\"failed\":\"$rule\"}")
+            for _ in 0..ran { d.end(if d.running() == "rhythm" { 1 } else { 0 }) }
+            assert d.ran.len() == ran && d.run().state == state && d.run().missed.len() == (if rule == "skip" { 1 } else { 0 })
+        }
+        // the replays are only asked for, so a run goes on without them
+        let d = drive("", "{}")
+        let run = Run.new(["replays", "rhythm"], Rules {}, false, [], [], 0.0)
+        d.room.run = .Some(run)
+        d.go()
+        d.end(1)
+        assert d.running() == "rhythm"
+    }
+}
+
+test "changing the plan never makes luck count for more" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        let d = drive("data check", "{\"goes\":0}")
+        d.said = [("rhythm", "same"), ("map", "same")]
+        for n in 1i64..10 {
+            let _ = d.say("\"rules\":{\"goes\":${n % 4 + n / 2}}")
+            let _ = d.say(if n % 2 == 1 { "\"then\":\"again\"" } else { "\"then\":\"on\"" })
+            d.end(0)
+        }
+        assert d.ran.len() >= 10
+        for s in d.run().spent { assert s.1 > 0.0 && s.1 < 1.0 }
+        for x in d.looks { assert x >= 1.0 }
+        let sum = 0.0f64
+        for i in 0..d.ran.len() { if d.ran[i] == "rhythm" { sum += 1.0 / d.looks[i] } }
+        assert (sum - time_of(d.run().spent, "rhythm")).abs() < 1e-3
+    }
+}
+
+test "odd rules are put right" {
+    for bad in ["{\"hours\":\"nan\"}", "{\"goes\":\"x\"}", "{\"failed\":\"explode\"}", "{\"patience\":null}", "{\"goes\":1e300}", "{\"goes\":-4}"] {
+        let r = Rules {}
+        r.set(bsgen.js.parse(bad) ?? nothing())
+        assert r.goes >= 0 && r.goes <= MOST_GOES && r.failed == "stop" && r.hours == 0.0 && r.patience == 0
+    }
+}

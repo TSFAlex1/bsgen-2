@@ -1,0 +1,198 @@
+/// Has the map model map stretches of songs people mapped, on the hit times those chose, so that what it does can be put next to what they did.
+namespace bsgen.fakes
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const WINDOW: i64 = bsgen.tokens.WINDOW
+const CONTEXT: i64 = bsgen.tokens.CONTEXT
+pub const WINDOWS: i64 = 3
+pub const DRAWS: u64 = 4
+
+/// The drafts of one difficulty: windows of a stretch whose first beat is beat `lo` of the song. Ticks count from there.
+pub struct Fakes { pub lo: i64, pub seen: Vec<bsgen.sample.Seen> }
+
+fn bit(b: bool) -> u8 { if b { 1 } else { 0 } }
+fn row_of(e: bsgen.tokens.Event) -> str { "[${e.tick},${e.kind},${e.hand},${bit(e.forehand)},${bit(e.air)},${e.cell},${e.dir},${e.note},${e.shape},${e.dur}]" }
+
+fn pack(ev: [bsgen.tokens.Event]) -> str {
+    bsgen.js.array([row_of(e) for e in ev])
+}
+
+fn unpack(v: std.json.Value) -> Vec<bsgen.tokens.Event> {
+    let out: Vec<bsgen.tokens.Event> = []
+    for x in bsgen.js.items(v) {
+        let r: Vec<i64> = [y.to_i64() for y in bsgen.js.nums(x)]
+        if r.len() == 10 { out.push(bsgen.tokens.Event { tick: r[0], kind: r[1], hand: r[2], forehand: r[3] == 1, air: r[4] == 1, cell: r[5], dir: r[6], note: r[7], shape: r[8], dur: r[9] }) }
+    }
+    out
+}
+
+pub fn Fakes.json(f: Fakes) -> str {
+    let all: Vec<str> = []
+    for s in f.seen { all.push("{\"new0\":${s.new0},\"end\":${s.end},\"prev\":${pack(s.prev)},\"drafts\":${bsgen.js.array([pack(d) for d in s.drafts])}}") }
+    "{\"lo\":${f.lo},\"seen\":${bsgen.js.array(all)}}"
+}
+
+pub fn load(path: str) -> Option<Fakes> needs { std.sys.Fs } {
+    let .Some(v) = bsgen.paths.read(path) else { return .None }
+    let out = Fakes { lo: bsgen.js.int_or(v, "lo", 0), seen: [] }
+    let none = std.json.Value.from_i64(0)
+    for s in bsgen.js.list(v, "seen") {
+        let prev: view std.json.Value = s.get_view("prev") ?? none
+        out.seen.push(bsgen.sample.Seen { new0: bsgen.js.int_or(s, "new0", 0), end: bsgen.js.int_or(s, "end", 0), prev: unpack(prev), drafts: [unpack(d) for d in bsgen.js.list(s, "drafts")] })
+    }
+    .Some(out)
+}
+
+/// The map model and what plans its patterns, ready to write.
+pub struct Writer { pub author: bsgen.sample.Author, pub planner: Option<bsgen.pattern.Planner> }
+
+pub fn writer(path: str) -> Writer needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    let author = bsgen.sample.load(path) catch { _ => fail bsgen.train.unread("map model at $path") }
+    let planner: Option<bsgen.pattern.Planner> = .None
+    if author.pattern {
+        let p = bsgen.hub.fetch("pattern_plan.npz")?
+        planner = .Some(bsgen.pattern.load(p) catch { _ => fail bsgen.train.unread("pattern plan") })
+    }
+    Writer { author, planner }
+}
+
+/// How the drafts are asked for: as in the app, only with more variety.
+fn wish_for(d: bsgen.maps.Diff, times: Vec<i64>, move pattern: Option<bsgen.pattern.Plan>, draws: u64) -> bsgen.sample.Wish {
+    let (temp, top_p) = bsgen.sample.map_sampling(d.stars)
+    let w = bsgen.sample.Wish.new(.Some(d.stars))
+    w.njs = if d.njs > 0.0 { .Some(d.njs) } else { .None }
+    w.times = .Some(times.clone())
+    w.pattern = pattern
+    w.taste = bsgen.sample.Taste { temp, top_p, xtc: 0.3, xtc_floor: bsgen.sample.xtc_floor(d.stars), top_bias: bsgen.sample.top_bias(d.stars) }
+    w.candidates = draws
+    w.dry = 1.0
+    w.repeat = 4.0
+    w.copy_notes = 4.0
+    w.fast = .Some(d.stars)
+    w
+}
+
+/// Drafts for a stretch from anywhere in the song.
+pub fn write(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: i64, draws: u64) -> Option<Fakes> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let ticks = bsgen.train.hit_ticks(file.levels[0].notes, d.offset)
+    let rng = std.rand.seeded(std.hash.crc32(std.bytes.of_str("${d.id}${d.name}")).to_u64())
+    let s = bsgen.train.along(file, d.offset)
+    let plan: Option<bsgen.pattern.Plan> = .None
+    if w.planner is .Some(p) {
+        let r: Option<std.rand.Rng> = .Some(std.rand.seeded(rng.next()))
+        plan = p.plan(ticks, s, d.stars, bsgen.songstars.features(s.mel), 0.0, mut r)
+    }
+    // the grid is moved so that beat `lo` becomes beat 0: whole pattern sections, so bars stay bars
+    let span = CONTEXT + 2 + WINDOW * windows
+    let lo = rng.range_i64(0, std.num.max(d.n_beats - span, 8)) / 8 * 8
+    if plan is .Some(given) {
+        let p = given.clone()
+        p.first -= lo / bsgen.pattern.SECTION
+        plan = .Some(p)
+    }
+    s.offset += lo.to_f64()
+    let wish = wish_for(d, [t - lo * TICKS for t in ticks], plan, draws)
+    let got = bsgen.sample.generate(w.author, s, std.num.min(span, d.n_beats - lo), wish, d.name, .None, bsgen.sample.Judges { record: true, dice: true }, mut rng) catch {
+        bsgen.Stopped {} => fail bsgen.Stopped {}
+        bsgen.sample.NoMapper { .. } => return .None
+    }
+    .Some(Fakes { lo, seen: got.seen })
+}
+
+/// One difficulty per song, the harder ones more often.
+pub fn choose(rows: [bsgen.maps.Diff], songs: u64, seed: u64) -> Vec<bsgen.maps.Diff> {
+    let rng = std.rand.seeded(seed)
+    let ids: Vec<str> = []
+    let by: Map<str, Vec<u64>> = Map.new()
+    for i in 0..rows.len() {
+        let had = by.remove(rows[i].id) ?? []
+        if had.len() == 0 { ids.push(rows[i].id.clone()) }
+        had.push(i)
+        let _ = by.insert(rows[i].id.clone(), had)
+    }
+    let out: Vec<bsgen.maps.Diff> = []
+    for k in bsgen.train.first_of(bsgen.train.mixed_up(ids.len(), mut rng), songs) {
+        let of: Vec<u64> = by.get_cloned_str(ids[k]) ?? []
+        let w: Vec<f64> = [if rows[i].stars >= 4.0 { 1.0 } else { 0.4 } for i in of]
+        out.push(rows[of[bsgen.train.weighted(w, 1, mut rng)[0]]].clone())
+    }
+    out
+}
+
+/// Writes drafts for `songs` songs into the folder of the split, for the critic. Songs that are there already stay.
+pub fn gather(data: str, split: str, songs: u64, map: Option<str>) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.train.CantTrain, bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    let to = "$data/fakes/$split"
+    std.sys.Fs.make_dir_all(to)?
+    let todo = [d for d in move choose(bsgen.maps.split(data, split), songs, 0) if !bsgen.hub.is_file("$to/${d.id}_${d.name}.json")]
+    let path = if map is .Some(p) { p } else { bsgen.hub.model("map")? }
+    let w = writer(path)?
+    let count = bsgen.pace.Count.new("fakes", todo.len(), 0, 0.0, "work")
+    let step = std.num.max(std.tasks.Tasks.width(), 1)
+    let done: u64 = 0
+    let said: u64 = 0
+    while done < todo.len() && !bsgen.live.over() {
+        let some = todo.view_of()[done..std.num.min(done + step, todo.len())].to_vec()
+        for x in move std.tasks.par_map(some, { d => one(data, to, w, d) }) { if x is .Some(line) { bsgen.Watch.say(line) } }
+        done += some.len()
+        count.at(done)
+        if done / 10 > said || done == todo.len() {
+            said = done / 10
+            bsgen.Watch.say("$done/${todo.len()} songs")
+        }
+    }
+    count.done(done)
+    if done < todo.len() { bsgen.Watch.say("Ended early, as you asked") }
+}
+
+/// Writes the drafts of one difficulty; what went wrong, if anything did.
+fn one(data: str, to: str, w: Writer, d: bsgen.maps.Diff) -> Option<str> needs { std.sys.Fs, std.tasks.Tasks, bsgen.Watch } {
+    let .Some(file) = bsgen.train.song_of(data, d) else { return .None }
+    try { if write(w, file, d, WINDOWS, DRAWS)? is .Some(f) { bsgen.paths.write("$to/${d.id}_${d.name}.json", f.json())? } } catch {
+        bsgen.Stopped {} => return .None
+        std.sys.IoError { .. } => return .Some("${d.id} ${d.name}: couldn't be written")
+    }
+    .None
+}
+
+// phrases: the model goes on from many places of a person's map
+
+/// Beats where a window can start with music and notes on both sides.
+fn places(ev: [bsgen.tokens.Event], n_beats: i64, mut rng: std.rand.Rng, n: u64) -> Vec<i64> {
+    let t: Vec<f64> = [e.tick.to_f64() / TICKS.to_f64() for e in ev if e.kind == bsgen.tokens.NOTE]
+    if t.len() == 0 { return [] }
+    let lo = bsgen.num.min_f(t).to_i64() - CONTEXT + 4
+    let hi = std.num.min(bsgen.num.max_f(t).to_i64(), n_beats) - CONTEXT - WINDOW
+    let out: Vec<i64> = []
+    if hi <= lo { return out }
+    for k in bsgen.train.mixed_up((hi - lo + 1).to_u64(), mut rng) {
+        let b = lo + k.to_i64()
+        if out.len() == n { break }
+        if out.any({ o => (b - o).abs() < WINDOW / 2 }) { continue }
+        if bsgen.num.count(t, { x => x >= (b + CONTEXT).to_f64() && x < (b + CONTEXT + WINDOW).to_f64() }) >= 16 { out.push(b) }
+    }
+    out
+}
+
+/// The model's own phrases after the beats before beat `b`, and how badly each plays.
+pub struct Phrase { pub b: i64, pub bad: Vec<f64>, pub drafts: Vec<Vec<bsgen.tokens.Event>> }
+
+/// Both the person and the model go on from the same notes on the same hits, 32 beats each: what differs is only what each of them did.
+pub fn phrases(w: Writer, move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, windows: u64, draws: u64, seed: u64, move table: Option<bsgen.playtest.Table>) -> Vec<Phrase> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let ev = bsgen.train.human_events(file.levels[0], d.offset)
+    let s = bsgen.train.along(file, d.offset)
+    let rng = std.rand.seeded(std.hash.crc32(std.bytes.of_str("${d.id}${d.name}$seed")).to_u64())
+    let look = bsgen.playtest.Picker { song: s.clone(), njs: if d.njs > 0.0 { d.njs } else { 18.0 }, table, limits: bsgen.critic.Limits { all: [] } }
+    let out: Vec<Phrase> = []
+    for b in places(ev, d.n_beats, mut rng, windows) {
+        let wish = wish_for(d, bsgen.train.note_ticks(ev), if w.author.pattern { .Some(bsgen.pattern.levels(ev)) } else { .None }, draws)
+        let got = bsgen.sample.generate(w.author, s, b + CONTEXT + WINDOW + 2, wish, d.name, .Some((ev.clone(), b)), bsgen.sample.Judges { record: true }, mut rng) catch {
+            bsgen.Stopped {} => fail bsgen.Stopped {}
+            bsgen.sample.NoMapper { .. } => return out
+        }
+        if got.seen.len() == 0 { continue }
+        let drafts = got.seen[0].drafts.clone()
+        let near = [e for e in ev if e.tick >= (b + CONTEXT - 8) * TICKS && e.tick < (b + CONTEXT) * TICKS]
+        out.push(Phrase { b, bad: [look.bad(near, x) for x in drafts], drafts })
+    }
+    out
+}

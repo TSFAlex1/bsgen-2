@@ -1,0 +1,259 @@
+/// Settings of the app itself. What only changes how the page looks is kept by the browser.
+namespace bsgen.options
+
+pub struct Options {
+    pub game_folder: str = ""
+    pub game_copy: bool = false
+    pub credit: str = ""
+    pub threads: i64 = 0
+    pub sites: bool = true
+    pub polite: bool = false
+    pub port: i64 = 7860
+    pub open_browser: bool = true
+    pub uploads_days: i64 = 0
+}
+
+const IN_GAME: [str; 8] = [".dat", ".json", ".egg", ".ogg", ".wav", ".jpg", ".jpeg", ".png"]
+const LEVELS: str = "Beat Saber_Data/CustomLevels"
+
+fn no(why: str) -> bsgen.shelf.No { bsgen.shelf.No { why: why.clone() } }
+
+fn file() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/options.json" }
+
+pub fn Options.json(o: Options) -> str {
+    let j = bsgen.js.Obj.new()
+    j.text("game_folder", o.game_folder)
+    j.flag("game_copy", o.game_copy)
+    j.text("credit", o.credit)
+    j.int("threads", o.threads)
+    j.flag("sites", o.sites)
+    j.flag("polite", o.polite)
+    j.int("port", o.port)
+    j.flag("open_browser", o.open_browser)
+    j.int("uploads_days", o.uploads_days)
+    j.done()
+}
+
+pub fn get() -> Options needs { std.sys.Fs, std.sys.Env } {
+    let o = Options {}
+    let .Some(v) = bsgen.paths.read(file()) else { return o }
+    Options {
+        game_folder: word(v, "game_folder", o.game_folder), game_copy: yes(v, "game_copy", o.game_copy), credit: word(v, "credit", o.credit), threads: whole(v, "threads", o.threads), sites: yes(v, "sites", o.sites)
+        polite: yes(v, "polite", o.polite), port: whole(v, "port", o.port), open_browser: yes(v, "open_browser", o.open_browser), uploads_days: whole(v, "uploads_days", o.uploads_days)
+    }
+}
+
+fn word(v: std.json.Value, k: str, other: str) -> str { if v.get_view(k) is .Some(x) && x.as_str() is .Some(s) { s.clone() } else { other.clone() } }
+fn yes(v: std.json.Value, k: str, other: bool) -> bool { if v.get_view(k) is .Some(x) && x.as_bool() is .Some(b) { b } else { other } }
+fn whole(v: std.json.Value, k: str, other: i64) -> i64 { if v.get_view(k) is .Some(x) && x.as_i64() is .Some(n) { n } else { other } }
+
+fn a_word(v: std.json.Value) -> str fails { bsgen.shelf.No } { v.as_str() ?? fail no("That value doesn't fit this setting.") }
+fn a_yes(v: std.json.Value) -> bool fails { bsgen.shelf.No } { v.as_bool() ?? fail no("That value doesn't fit this setting.") }
+fn a_whole(v: std.json.Value) -> i64 fails { bsgen.shelf.No } { v.as_i64() ?? fail no("That value doesn't fit this setting.") }
+
+/// Checks and keeps what is given. When something is wrong, nothing is changed.
+pub fn put(want: std.json.Value) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bsgen.shelf.No, std.sys.IoError } {
+    let o = get()
+    let first = Options {}
+    for k in bsgen.js.keys(want) {
+        let .Some(v) = want.get_view(k) else { continue }
+        let empty = v.is_null()
+        match k {
+            "game_folder" => {
+                let s = if empty { "" } else { a_word(v)? }
+                o.game_folder = if s.trim().len() > 0 { levels_folder(s)? } else { "" }
+            }
+            "game_copy" => o.game_copy = if empty { first.game_copy } else { a_yes(v)? }
+            "credit" => o.credit = if empty { "" } else { bsgen.words.first(bsgen.words.swap("[\\x00-\\x1f]", a_word(v)?, "").trim(), 60) }
+            "threads" => {
+                o.threads = if empty { 0 } else { a_whole(v)? }
+                if o.threads < 0 || o.threads > std.tasks.Tasks.width().to_i64() { fail no("This processor has ${std.tasks.Tasks.width()} threads.") }
+            }
+            "sites" => o.sites = if empty { first.sites } else { a_yes(v)? }
+            "polite" => o.polite = if empty { first.polite } else { a_yes(v)? }
+            "port" => {
+                o.port = if empty { first.port } else { a_whole(v)? }
+                if o.port < 1024 || o.port > 65000 { fail no("Use a port from 1024 to 65000.") }
+            }
+            "open_browser" => o.open_browser = if empty { first.open_browser } else { a_yes(v)? }
+            "uploads_days" => {
+                o.uploads_days = if empty { 0 } else { a_whole(v)? }
+                if ![0i64, 7, 30, 90].any({ d => d == o.uploads_days }) { fail no("That value doesn't fit this setting.") }
+            }
+            _ => ()
+        }
+    }
+    if o.game_copy && o.game_folder.len() == 0 { fail no("Choose the game's folder first.") }
+    std.sys.Fs.make_dir_all(bsgen.paths.home())?
+    bsgen.paths.write(file(), o.json())?
+}
+
+// the game
+
+/// The folder for custom maps, from that folder itself or from the game's own.
+pub fn levels_folder(text: str) -> str needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No } {
+    let p = std.text.replace(text.trim(), "\"", "")
+    if p.starts_with("~/") { p = "${std.sys.Env.var_non_empty("HOME") ?? ""}${p[1..]}" }
+    while p.len() > 1 && p.ends_with("/") { p = p[..p.len() - 1].clone() }
+    if !p.starts_with("/") || !bsgen.wire.folder_there(p) { fail no("There is no folder at that place.") }
+    for q in ["$p/$LEVELS", "$p/CustomLevels"] { if bsgen.wire.folder_there(q) { return q.clone() } }
+    let n = bsgen.paths.name(p)
+    if n != "CustomLevels" && n != "CustomWIPLevels" { fail no("That isn't Beat Saber's folder. Choose the one named CustomLevels, or the folder the game is in.") }
+    p
+}
+
+/// The places Beat Saber is installed at on this computer, as far as Steam says so.
+pub fn find_game() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let out: Vec<str> = []
+    for s in ["$home/.steam/steam", "$home/.local/share/Steam", "$home/.var/app/com.valvesoftware.Steam/.local/share/Steam"] {
+        let places: Vec<str> = [s.clone()]
+        let text: str = std.sys.Fs.read_text("$s/steamapps/libraryfolders.vdf") catch { _ => "" }
+        for line in text.split("\n") { if bsgen.words.groups("\"path\"\\s+\"([^\"]+)\"", line) is .Some(g) && g[1] is .Some(x) { places.push(std.text.replace(x, "\\\\", "\\")) } }
+        for p in places {
+            let g = "$p/steamapps/common/Beat Saber/$LEVELS"
+            if !bsgen.wire.folder_there(g) { continue }
+            if !out.view_of().any({ x => x == g }) { out.push(g) }
+        }
+    }
+    out
+}
+
+/// Unpacks a map next to the game's others. Nothing that is there is ever written over. Gives the folder and whether it is new.
+pub fn to_game(zip_path: str) -> (str, bool) needs { std.sys.Fs, std.sys.Env } fails { bsgen.shelf.No, std.sys.IoError } {
+    let root = get().game_folder
+    if root.len() == 0 || !bsgen.wire.folder_there(root) { fail no("Beat Saber's folder isn't there. Choose it under More, Settings.") }
+    let bytes = std.sys.Fs.read(zip_path)?
+    let files = bsgen.beatmap.unpack(bytes, IN_GAME) catch { bsgen.beatmap.BadMap { .. } => fail no("That zip doesn't hold a Beat Saber map.") }
+    let name = bsgen.words.bare_ends(bsgen.words.swap("[<>:\"/\\\\|?*\\x00-\\x1f]", bsgen.paths.stem(zip_path), "_"))
+    if name.len() == 0 { name = "map" }
+    let out = "$root/$name"
+    let k = 1u64
+    while std.sys.Fs.exists(out) ?? false {
+        let same = true
+        for (n, data) in files { same = same && ((try { std.sys.Fs.read("$out/$n")?.view_of() == data.view_of() } catch { _ => false })) }
+        if same { return (out, false) }
+        k += 1
+        out = "$root/$name $k"
+    }
+    std.sys.Fs.make_dir_all(out)?
+    for (n, data) in files { std.sys.Fs.write("$out/$n", data)? }
+    (out, true)
+}
+
+/// After a map is made: a line for its log. A folder that went away mustn't make a good map look failed.
+pub fn finished(zip_path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if !get().game_copy { return .None }
+    try { .Some("copied into the game: ${to_game(zip_path)?.0}") } catch {
+        bsgen.shelf.No { why } => .Some("couldn't copy it into the game: $why")
+        std.sys.IoError { .. } => .Some("couldn't copy it into the game: a file couldn't be written")
+    }
+}
+
+// the computer
+
+/// Deletes copies of songs that were added, but not those younger than `days`. Gives the bytes that are free now.
+pub fn clear_uploads(days: i64) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let freed = 0u64
+    let before = std.sys.Clock.wall().ns - days * 86_400_000_000_000
+    for d in bsgen.paths.files(bsgen.paths.uploads()) {
+        if !d.folder || !bsgen.words.has("^[0-9a-f]{12}$", d.name) || (days > 0 && d.at >= before) { continue }
+        let n = bsgen.paths.size(d.path)
+        std.sys.Fs.remove_tree(d.path) ?? ()
+        freed += n - std.num.min(bsgen.paths.size(d.path), n)
+    }
+    freed
+}
+
+/// Opens one of the app's folders in the file manager.
+pub fn show(what: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { bsgen.shelf.No } {
+    let p = match what {
+        "home" => bsgen.paths.home()
+        "library" => bsgen.paths.library()
+        "runs" => bsgen.paths.runs()
+        "dataset" => bsgen.paths.data()
+        "game" => get().game_folder
+        _ => fail no("There is no such folder.")
+    }
+    if p.len() == 0 || !bsgen.wire.folder_there(p) { fail no("That folder isn't there yet.") }
+    for prog in ["xdg-open", "open"] {
+        let c = std.sys.command(prog)
+        std.sys.arg(mut c, p)
+        std.sys.timeout(mut c, 10_000_000_000)
+        let ok = try { std.sys.run_bytes(c, 4096)?.status is .Code { code: 0 } } catch { _ => false }
+        if ok { return }
+    }
+    fail no("No file manager was found. The folder is $p")
+}
+
+// versions
+
+fn git(args: [str], wait: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("git")
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, bsgen.hub.root())
+    std.sys.timeout(mut c, wait * 1_000_000_000)
+    let r = std.sys.run_bytes(c, 1_048_576) catch { _ => return .Err("git wasn't found on this computer, or GitHub took too long to answer.") }
+    if r.status is .Code { code: 0 } { return .Ok(std.text.from_utf8_lossy(r.stdout.view_of()).trim().clone()) }
+    let said = bsgen.words.tidy(std.text.from_utf8_lossy(r.stderr.view_of()))
+    .Err(if said.len() > 0 { said } else { "git stopped without saying why." })
+}
+
+fn ask(args: [str], wait: u64) -> Option<str> needs { std.sys.Process, std.sys.Env } { if git(args, wait) is .Ok(s) { .Some(s.clone()) } else { .None } }
+
+pub struct Build { pub commit: str, pub date: str, pub change: str, pub branch: str }
+
+/// Which state of the code this is. None when the app wasn't got with git.
+pub fn build() -> Option<Build> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !(std.sys.Fs.exists("${bsgen.hub.root()}/.git") ?? false) { return .None }
+    let .Some(s) = ask(["log", "-1", "--format=%h|%cs|%s"], 8) else { return .None }
+    let .Some((commit, rest)) = bsgen.words.cut(s, "|") else { return .None }
+    let .Some((date, change)) = bsgen.words.cut(rest, "|") else { return .None }
+    .Some(Build { commit: commit.clone(), date: date.clone(), change: change.clone(), branch: ask(["rev-parse", "--abbrev-ref", "HEAD"], 8) ?? "" })
+}
+
+pub fn Build.json(b: Option<Build>) -> str {
+    let j = bsgen.js.Obj.new()
+    if b is .Some(x) {
+        j.text("commit", x.commit)
+        j.text("date", x.date)
+        j.text("change", x.change)
+        j.text("branch", x.branch)
+    }
+    j.done()
+}
+
+pub struct News { pub state: str, pub say: str, pub news: Vec<str> = [], pub there: str = "" }
+
+pub fn News.json(n: News, move more: bsgen.js.Obj) -> str {
+    more.text("state", n.state)
+    more.text("say", n.say)
+    more.raw("news", bsgen.js.strings(n.news))
+    more.done()
+}
+
+fn changes(there: str) -> Vec<str> needs { std.sys.Process, std.sys.Env } {
+    let s = ask(["log", "--no-merges", "-50", "--format=%s", "HEAD..$there"], 8) ?? ""
+    [x.clone() for x in s.split("\n") if x.len() > 0]
+}
+
+/// Asks where the code came from whether there is something newer. The app stays as it is.
+pub fn update() -> News needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(b) = build() else { return News { state: "unknown", say: "This copy wasn't made with git, so it can't be compared. Get the newest one from where you got this." } }
+    let .Some(there) = ask(["ls-remote", "origin", "refs/heads/${b.branch}"], 20) else { return News { state: "unknown", say: "GitHub couldn't be asked. Check the internet connection." } }
+    if there.len() == 0 { return News { state: "unknown", say: "This branch isn't on GitHub." } }
+    let id = std.text.split_whitespace(there)[0].clone()
+    if ask(["rev-parse", "HEAD"], 8) is .Some(h) && h == id { return News { state: "newest", say: "You have the newest version." } }
+    if !(ask(["merge-base", "--is-ancestor", id.clone(), "HEAD"], 8) is .None) { return News { state: "newest", say: "You have the newest version." } }
+    let got = !(ask(["fetch", "origin", "refs/heads/${b.branch}"], 120) is .None)
+    News { state: "newer", say: "There is a newer version.", news: if got { changes(id) } else { [] }, there: id.clone() }
+}
+
+/// Gets the newest version, puts it in place and builds it. Only ever moves forward: nothing that was changed or added here is thrown away.
+pub fn install() -> News needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { bsgen.shelf.No } {
+    let now = update()
+    if now.state != "newer" { fail no(now.say) }
+    if ask(["merge-base", "--is-ancestor", "HEAD", now.there.clone()], 8) is .None { fail no("This copy has changes of its own that were committed with git, so it can't update by itself. Nothing was changed.") }
+    if git(["merge", "--ff-only", "--no-edit", now.there.clone()], 300) is .Err(why) { fail no("The update couldn't be put in place. git says: ${bsgen.words.first(why, 400)}") }
+    News { state: "updated", say: "Updated. Restart the app to use it.", news: now.news.clone() }
+}

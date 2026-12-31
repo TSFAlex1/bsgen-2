@@ -1,0 +1,382 @@
+/// The things mappers call mistakes, counted: blocks hidden behind others, hands that clash, wrists turned too far, bombs in the way.
+namespace bsgen.checks
+
+const ARROW_DEG: [f64; 9] = [180.0, 0.0, 270.0, 90.0, 225.0, 135.0, 315.0, 45.0, 0.0]
+const DOT: i64 = 8
+/// Notes this close in seconds are one moment.
+const SAME: f64 = 0.01
+const SWING_GAP: f64 = 0.07
+
+const WRIST_ERR: f64 = 45.0
+const WRIST_WARN: f64 = 90.0
+const WRIST_TURN: f64 = 90.0
+/// How far each hand has turned at each cut: left forehand, left backhand, right forehand, right backhand.
+const FACE_ROT: [[f64; 8]; 4] = [
+    [180.0, 0.0, -90.0, 90.0, -135.0, 135.0, -45.0, 45.0]
+    [0.0, 180.0, 90.0, -90.0, 45.0, -45.0, 135.0, -135.0]
+    [-180.0, 0.0, -90.0, 90.0, -135.0, 135.0, -45.0, 45.0]
+    [0.0, -180.0, 90.0, -90.0, 45.0, -45.0, 135.0, -135.0]
+]
+
+/// Seconds a block is visible before it has to be cut.
+pub fn half_jump(njs: f64, bpm: f64, offset: f64 = 0.0) -> f64 {
+    let beat = 60.0 / bpm
+    let half: f64 = 4.0
+    while njs * beat * half > 17.999 { half /= 2.0 }
+    std.num.max(half + offset, 0.25) * beat
+}
+
+/// The angle between two directions, 0 to 180.
+pub fn turn(a: f64, b: f64) -> f64 { (bsgen.num.fmod(a - b + 180.0, 360.0) - 180.0).abs() }
+
+priv fn away(ax: i64, ay: i64, bx: i64, by: i64) -> f64 { std.f64.hypot((ax - bx).to_f64(), (ay - by).to_f64()) }
+
+/// Whether the arrow `d` at (x, y) points at (tx, ty), give or take `tol` degrees.
+pub fn points_at(x: i64, y: i64, d: i64, tx: i64, ty: i64, tol: f64) -> bool {
+    if d == DOT { return false }
+    let to = std.f64.atan2((ty - y).to_f64(), (tx - x).to_f64()) * 180.0 / std.f64.PI + 90.0
+    turn(ARROW_DEG[d.to_u64()], to) <= tol
+}
+
+priv fn facing(ax: i64, ay: i64, ad: i64, bx: i64, by: i64, bd: i64, tol: f64) -> bool { points_at(ax, ay, ad, bx, by, tol) && points_at(bx, by, bd, ax, ay, tol) }
+priv fn parting(ax: i64, ay: i64, ad: i64, bx: i64, by: i64, bd: i64, tol: f64) -> bool {
+    !points_at(ax, ay, ad, bx, by, tol - 1e-3) && !points_at(bx, by, bd, ax, ay, tol - 1e-3)
+}
+
+/// Whether two blocks cut together make the hands hit each other.
+pub fn clap(ax: i64, ay: i64, ad: i64, bx: i64, by: i64, bd: i64) -> bool {
+    if ad == DOT || bd == DOT { return false }
+    let d = away(ax, ay, bx, by)
+    (d <= 1.0 && facing(ax, ay, ad, bx, by, bd, 45.0)) || (d <= 1.5 && facing(ax, ay, ad, bx, by, bd, 30.0)) || (d <= 2.0 && facing(ax, ay, ad, bx, by, bd, 15.0))
+        || (d <= 1.0 && parting(ax, ay, ad, bx, by, bd, 135.0)) || (d <= 1.5 && parting(ax, ay, ad, bx, by, bd, 160.0))
+}
+
+/// Whether one of two blocks lies where the other hand's saber comes from.
+pub fn in_path(ax: i64, ay: i64, ad: i64, bx: i64, by: i64, bd: i64) -> bool {
+    if away(ax, ay, bx, by) > 2.0 { return false }
+    (ad != DOT && !points_at(ax, ay, ad, bx, by, 150.0)) || (bd != DOT && !points_at(bx, by, bd, ax, ay, 150.0))
+}
+
+/// The notes each hand cuts in one go, as places in `notes`, which are in order of time.
+pub fn swings(notes: [bsgen.Note]) -> [Vec<Vec<u64>>; 2] {
+    let out: [Vec<Vec<u64>>; 2] = [[], []]
+    for h in 0..2 {
+        let now: Vec<u64> = []
+        for i in 0..notes.len() {
+            let n = notes[i]
+            if n.color != h.to_i64() { continue }
+            if now.len() > 0 {
+                let p = notes[now[now.len() - 1]]
+                let gap = n.time - p.time
+                let same = gap <= if away(n.line, n.layer, p.line, p.layer) > 1.8 { 0.08 } else { SWING_GAP }
+                let turned = gap > 0.005 && n.dir != DOT && now.any({ j => notes[j].dir != DOT && turn(ARROW_DEG[notes[j].dir.to_u64()], ARROW_DEG[n.dir.to_u64()]) > 90.0 })
+                let inline = now.any({ j => away(n.line, n.layer, notes[j].line, notes[j].layer) <= 0.5 })
+                if !same || turned || inline { out[h].push(std.mem.take(mut now)) }
+            }
+            now.push(i)
+        }
+        if now.len() > 0 { out[h].push(now) }
+    }
+    out
+}
+
+/// How long after a block in front of the face the next ones are still hidden, in seconds.
+pub fn hidden_for(difficulty: str) -> (f64, f64) {
+    match difficulty {
+        "Easy" => (0.025, 1.2)
+        "Normal" => (0.05, 1.0)
+        "Hard" => (0.08, 0.75)
+        "Expert" => (0.1, 0.625)
+        _ => (0.1, 0.5)
+    }
+}
+
+/// Notes of the same hand, notes of the other hand and bombs that come up behind a block in front of the face.
+pub fn vision(notes: [bsgen.Note], bombs: [bsgen.Bomb], difficulty: str, visible: f64) -> (u64, u64, u64) {
+    let (lo, most) = hidden_for(difficulty)
+    let hi = std.num.min(most, visible)
+    let same = Vec.filled(notes.len(), false)
+    let other = Vec.filled(notes.len(), false)
+    let bomb = Vec.filled(bombs.len(), false)
+    for f in notes {
+        if f.layer != 1 || (f.line != 1 && f.line != 2) { continue }
+        for j in 0..notes.len() {
+            let dt = notes[j].time - f.time
+            if dt >= lo && dt <= hi && (notes[j].line <= 1) == (f.line == 1) {
+                if notes[j].color == f.color { same[j] = true } else { other[j] = true }
+            }
+        }
+        for j in 0..bombs.len() {
+            let dt = bombs[j].time - f.time
+            if dt >= lo && dt <= hi && (bombs[j].line <= 1) == (f.line == 1) { bomb[j] = true }
+        }
+    }
+    (same.count({ x => x }), other.count({ x => x }), bomb.count({ x => x }))
+}
+
+pub fn handclap(notes: [bsgen.Note]) -> u64 {
+    let n: u64 = 0
+    for a in notes {
+        if a.color != 0 || a.dir == DOT { continue }
+        if notes.any({ b => b.color == 1 && (b.time - a.time).abs() <= SAME && clap(a.line, a.layer, a.dir, b.line, b.layer, b.dir) }) { n += 1 }
+    }
+    n
+}
+
+/// Notes a bomb lies right in front of or right behind.
+pub fn hammer(notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> u64 {
+    let count: u64 = 0
+    for n in notes {
+        if n.dir == DOT { continue }
+        if bombs.any({ b => b.time >= n.time - 0.125 && b.time <= n.time + 0.075 && away(n.line, n.layer, b.line, b.layer) <= 2.0
+            && (points_at(n.line, n.layer, n.dir, b.line, b.layer, 15.0) || !points_at(n.line, n.layer, n.dir, b.line, b.layer, 165.0 - 1e-3)) }) { count += 1 }
+    }
+    count
+}
+
+/// Notes the other hand's block lies in the way of, and notes a bomb does.
+pub fn hitbox_path(notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> (u64, u64) {
+    let by_note: u64 = 0
+    let by_bomb: u64 = 0
+    for n in notes {
+        if n.dir == DOT { continue }
+        if notes.any({ o => o.color != n.color && (o.time - n.time).abs() <= SAME && in_path(n.line, n.layer, n.dir, o.line, o.layer, o.dir) }) { by_note += 1 }
+        if bombs.any({ b => (b.time - n.time).abs() <= SAME && away(b.line, b.layer, n.line, n.layer) <= 2.0 && !points_at(n.line, n.layer, n.dir, b.line, b.layer, 150.0) }) { by_bomb += 1 }
+    }
+    (by_note, by_bomb)
+}
+
+/// Where a hand's saber ended up: when, the cell it moved on to, and how long that hand had before.
+@derive(Copy)
+struct Follow {
+    time: f64
+    x: i64
+    y: i64
+    gap: f64
+}
+
+/// Notes that sit where the other hand's saber has just gone.
+pub fn hitbox_stair(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2]) -> u64 {
+    let order: Vec<(f64, u64, u64)> = []
+    for h in 0..2 { for i in 0..sw[h].len() { order.push((notes[sw[h][i][0]].time, h, i)) } }
+    order.sort_by({ a, b => bsgen.num.cmp_f(a.0, b.0) })
+    let last: [Option<Follow>; 2] = [.None, .None]
+    let before: [Option<f64>; 2] = [.None, .None]
+    let count: u64 = 0
+    for (t, h, i) in order {
+        if last[1 - h] is .Some(f) {
+            if sw[h][i].any({ k =>
+                let n = notes[k]
+                let after = n.time - f.time
+                after > SAME && after < std.num.min(0.15, f.gap) && n.line == f.x && n.layer == f.y
+            }) { count += 1 }
+        }
+        let end = notes[sw[h][i][sw[h][i].len() - 1]]
+        let dir = DOT
+        for k in sw[h][i] { if notes[k].dir != DOT { dir = notes[k].dir } }
+        let gap: f64 = match before[h] {
+            .Some(p) => t - p
+            .None => 1.0
+        }
+        last[h] = .None
+        if dir != DOT {
+            let (dx, dy) = bsgen.tokens.dir_step(dir)
+            last[h] = .Some(Follow { time: end.time, x: end.line + dx, y: end.layer + dy, gap })
+        }
+        before[h] = .Some(t)
+    }
+    count
+}
+
+/// Notes in a cell the other hand was in just before.
+pub fn hitbox_inline(notes: [bsgen.Note], njs: f64) -> u64 {
+    let limit = 1.425 / std.num.max(njs, 1.0)
+    bsgen.num.count(notes, { n => notes.any({ p => p.color != n.color && p.time < n.time - 1e-4 && p.time >= n.time - limit && away(p.line, p.layer, n.line, n.layer) <= 0.5 }) })
+}
+
+/// Swings no wrist can turn to, and swings that ask a lot of one, with their times.
+pub struct Wrist {
+    pub errors: u64
+    pub warnings: u64
+    pub times: Vec<f64>
+}
+
+priv fn goes_forward(hand: u64, dir: i64) -> bool { dir == 1 || dir == 6 || dir == 7 || dir == if hand == 0 { 3 } else { 2 } }
+
+pub fn wrist(notes: [bsgen.Note], bombs: [bsgen.Bomb], sw: [Vec<Vec<u64>>; 2]) -> Wrist {
+    let out = Wrist { errors: 0, warnings: 0, times: [] }
+    for h in 0..2 {
+        let lo: f64 = if h == 0 { -155.0 } else { -195.0 }
+        let hi: f64 = if h == 0 { 195.0 } else { 155.0 }
+        // 0 after a forehand, 1 after a backhand
+        let state: Option<u64> = .None
+        let rot: f64 = 0.0
+        let prev: f64 = -1e9
+        for s in sw[h] {
+            let t = notes[s[0]].time
+            let now = state
+            for b in bombs {
+                if b.time > prev && b.time <= t + 1e-3 && b.line == (if h == 1 { 2 } else { 1 }) && (b.layer == 0 || b.layer == 2) {
+                    now = .Some(if b.layer == 0 { 1 } else { 0 })
+                    rot = 0.0
+                }
+            }
+            prev = t
+            let dir: Option<i64> = .None
+            for i in s { if notes[i].dir != DOT { dir = .Some(notes[i].dir) } }
+            let .Some(d) = dir else {
+                if now is .Some(f) { state = .Some(1 - f) }
+                continue
+            }
+            let .Some(was) = now else {
+                let face: u64 = if goes_forward(h, d) { 0 } else { 1 }
+                state = .Some(face)
+                rot = FACE_ROT[h * 2 + face][d.to_u64()]
+                continue
+            }
+            let face = 1 - was
+            let need = FACE_ROT[h * 2 + face][d.to_u64()]
+            let turned = (rot - need).abs()
+            if turned > 180.0 || need < lo + WRIST_ERR || need > hi - WRIST_ERR {
+                out.errors += 1
+                out.times.push(t)
+                state = .Some(was)
+                rot = FACE_ROT[h * 2 + was][d.to_u64()]
+                continue
+            }
+            if need < lo + WRIST_WARN || need > hi - WRIST_WARN || turned > WRIST_TURN {
+                out.warnings += 1
+                out.times.push(t)
+            }
+            state = .Some(face)
+            rot = need
+        }
+    }
+    out
+}
+
+pub fn bombs_near(notes: [bsgen.Note], bombs: [bsgen.Bomb], beat_s: f64) -> u64 {
+    bsgen.num.count(bombs, { b => notes.any({ n => (n.time - b.time).abs() <= beat_s / 4.0 && away(n.line, n.layer, b.line, b.layer) <= 1.0 }) })
+}
+
+pub fn fast_swings(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2], bpm: f64) -> u64 {
+    let limit = std.num.min(350.0, 2.0 * bpm)
+    let n: u64 = 0
+    for h in 0..2 {
+        for i in 1..sw[h].len() {
+            let gap = notes[sw[h][i][0]].time - notes[sw[h][i - 1][0]].time
+            if 60.0 / (2.0 * std.num.max(gap, 1e-6)) > limit { n += 1 }
+        }
+    }
+    n
+}
+
+/// Moments both hands cut at, and all moments.
+pub fn doubles(notes: [bsgen.Note]) -> (u64, u64) {
+    let seen: Map<i64, (bool, bool)> = Map.new()
+    for n in notes {
+        let k = bsgen.num.round_i(n.time / SAME)
+        let (l, r) = seen.get_cloned(k) ?? (false, false)
+        seen.insert(k, (l || n.color == 0, r || n.color == 1))
+    }
+    (seen.values().count({ v => v.0 && v.1 }), seen.len())
+}
+
+/// Moments where hands in the outer lanes both cut towards the middle.
+pub fn wide_inward(notes: [bsgen.Note]) -> u64 {
+    bsgen.num.count(notes, { a => a.color == 0 && a.line == 0 && (a.dir == 3 || a.dir == 5 || a.dir == 7)
+        && notes.any({ b => b.color == 1 && b.line == 3 && (b.dir == 2 || b.dir == 4 || b.dir == 6) && (b.time - a.time).abs() <= SAME }) })
+}
+
+/// Cuts across the face, with the hand on the wrong side up high.
+pub fn face_punch(notes: [bsgen.Note]) -> u64 {
+    bsgen.num.count(notes, { n => n.layer == 2 && ((n.color == 0 && n.line == 3 && (n.dir == 3 || n.dir == 5)) || (n.color == 1 && n.line == 0 && (n.dir == 2 || n.dir == 4))) })
+}
+
+/// The stretches of time a player has to duck.
+pub fn crouches(walls: [bsgen.Wall]) -> Vec<(f64, f64)> {
+    let spans: Vec<(f64, f64)> = [(w.time, w.end) for w in walls if w.layer >= 2 && w.line <= 1 && w.line + w.width >= 3 && w.end - w.time > 0.0]
+    spans.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.0, b.0)
+        if first is .Equal { bsgen.num.cmp_f(a.1, b.1) } else { first }
+    })
+    let out: Vec<(f64, f64)> = []
+    for (a, b) in spans {
+        let n = out.len()
+        if n > 0 && a <= out[n - 1].1 + 0.05 { out[n - 1] = (out[n - 1].0, std.num.max(out[n - 1].1, b)) } else { out.push((a, b)) }
+    }
+    out
+}
+
+pub fn short_walls(walls: [bsgen.Wall]) -> u64 { bsgen.num.count(walls, { w => w.end - w.time > 0.0 && w.end - w.time < 0.015 }) }
+
+/// Every count for one difficulty.
+pub struct Report {
+    pub notes: u64
+    pub swings: u64
+    pub vision_same: u64
+    pub vision_other: u64
+    pub vision_bomb: u64
+    pub handclap: u64
+    pub hammer: u64
+    pub hitbox_path: u64
+    pub bomb_path: u64
+    pub hitbox_stair: u64
+    pub hitbox_inline: u64
+    pub wrist_error: u64
+    pub wrist_warn: u64
+    pub bomb_near: u64
+    pub fast_swing: u64
+    pub wide_inward: u64
+    pub face_punch: u64
+    pub double_share: f64
+    pub crouches: u64
+    pub crouch_soon: u64
+    pub crouch_long: u64
+    pub top_after_crouch: u64
+    pub short_walls: u64
+    pub first_s: f64
+    pub njs: f64
+    pub rt: f64
+}
+
+priv fn compare(a: (i64, i64, i64, i64), b: (i64, i64, i64, i64)) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Checks a difficulty whose notes, bombs and walls already have their times.
+pub fn report(all_notes: [bsgen.Note], all_bombs: [bsgen.Bomb], walls: [bsgen.Wall], difficulty: str, njs: f64, bpm: f64, beat_s: f64, njs_offset: f64 = 0.0) -> Report {
+    let notes = all_notes.to_vec()
+    notes.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.time, b.time)
+        if first is .Equal { compare((a.line, a.layer, a.color, a.dir), (b.line, b.layer, b.color, b.dir)) } else { first }
+    })
+    let bombs = all_bombs.to_vec()
+    bombs.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(a.time, b.time)
+        if first is .Equal { compare((a.line, a.layer, 0, 0), (b.line, b.layer, 0, 0)) } else { first }
+    })
+    let sw = swings(notes)
+    let visible = if njs > 0.0 { half_jump(njs, bpm, njs_offset) } else { 0.5 }
+    let (same, other, bomb) = vision(notes, bombs, difficulty, visible)
+    let turned = wrist(notes, bombs, sw)
+    let (both, hit) = doubles(notes)
+    let ducks = crouches(walls)
+    let soon: u64 = 0
+    let top: u64 = 0
+    for i in 0..ducks.len() {
+        if i > 0 && ducks[i].0 - ducks[i - 1].1 < 2.0 { soon += 1 }
+        let up = ducks[i].1
+        top += bsgen.num.count(notes, { n => n.layer == 2 && n.time > up && n.time <= up + 0.5 })
+    }
+    let (by_note, by_bomb) = hitbox_path(notes, bombs)
+    let first: f64 = 99.0
+    if notes.len() > 0 { first = notes[0].time }
+    if bombs.len() > 0 { first = std.num.min(first, bombs[0].time) }
+    Report {
+        notes: notes.len(), swings: sw[0].len() + sw[1].len(), vision_same: same, vision_other: other, vision_bomb: bomb
+        handclap: handclap(notes), hammer: hammer(notes, bombs), hitbox_path: by_note, bomb_path: by_bomb, hitbox_stair: hitbox_stair(notes, sw)
+        hitbox_inline: hitbox_inline(notes, if njs == 0.0 { 16.0 } else { njs }), wrist_error: turned.errors, wrist_warn: turned.warnings
+        bomb_near: bombs_near(notes, bombs, beat_s), fast_swing: fast_swings(notes, sw, bpm), wide_inward: wide_inward(notes), face_punch: face_punch(notes)
+        double_share: both.to_f64() / std.num.max(hit, 1).to_f64(), crouches: ducks.len(), crouch_soon: soon, crouch_long: ducks.count({ d => d.1 - d.0 > 3.0 })
+        top_after_crouch: top, short_walls: short_walls(walls), first_s: first, njs, rt: visible
+    }
+}

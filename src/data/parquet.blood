@@ -1,0 +1,550 @@
+/// Reads columns of a Parquet file: numbers, words and lists of words, packed with Snappy, gzip or Zstandard.
+namespace bsgen.parquet
+
+pub struct BadTable { pub why: str }
+
+const MOST: u64 = 1_073_741_824
+
+// the file's own description, in Thrift's compact form
+
+enum Node { Whole(i64), Real, Yes(bool), Bytes(Vec<u8>), List(Vec<Node>), Of(Vec<(i64, Node)>) }
+
+struct Reader { d: Vec<u8>, at: u64, deep: u64 = 0 }
+
+fn cut() -> BadTable { BadTable { why: "the list of maps is cut off or damaged" } }
+
+fn Reader.byte(mut r: Reader) -> u8 fails { BadTable } {
+    if r.at >= r.d.len() { fail cut() }
+    r.at += 1
+    r.d[r.at - 1]
+}
+
+fn Reader.whole(mut r: Reader) -> u64 fails { BadTable } {
+    let out = 0u64
+    let shift = 0u64
+    loop {
+        let b = r.byte()?.to_u64()
+        if shift < 64 { out = out | (b % 128) << shift }
+        shift += 7
+        if b < 128 { return out }
+        if shift > 70 { fail cut() }
+    }
+}
+
+/// The same 64 bits as a number that can be below zero.
+fn signed(v: u64) -> i64 { if v < 9223372036854775808 { v.to_i64() } else { -(18446744073709551615 - v).to_i64() - 1 } }
+
+fn zigzag(x: u64) -> i64 { if x % 2 == 0 { (x / 2).to_i64() } else { -(x / 2).to_i64() - 1 } }
+
+fn Reader.node(mut r: Reader, kind: u8) -> Node fails { BadTable } {
+    match kind {
+        1 => .Yes(true)
+        2 => .Yes(false)
+        3 => .Whole(r.byte()?.to_i64())
+        4 | 5 | 6 => .Whole(zigzag(r.whole()?))
+        7 => {
+            r.at += 8
+            .Real
+        }
+        8 => {
+            let n = r.whole()?
+            if n > r.d.len() - std.num.min(r.at, r.d.len()) { fail cut() }
+            r.at += n
+            .Bytes(r.d.view_of()[r.at - n..r.at].to_vec())
+        }
+        9 | 10 => {
+            let head = r.byte()?
+            let n = (head / 16).to_u64()
+            if n == 15 { n = r.whole()? }
+            if n > r.d.len() { fail cut() }
+            let out: Vec<Node> = []
+            for _ in 0..n { out.push(if head % 16 < 3 { .Yes(r.byte()? == 1) } else { r.node(head % 16)? }) }
+            .List(out)
+        }
+        12 => .Of(r.fields()?)
+        _ => fail cut()
+    }
+}
+
+fn Reader.fields(mut r: Reader) -> Vec<(i64, Node)> fails { BadTable } {
+    r.deep += 1
+    if r.deep > 32 { fail cut() }
+    let out: Vec<(i64, Node)> = []
+    let id = 0i64
+    loop {
+        let head = r.byte()?
+        if head == 0 { break }
+        id = if head >= 16 { id + (head / 16).to_i64() } else { zigzag(r.whole()?) }
+        out.push((id, r.node(head % 16)?))
+    }
+    r.deep -= 1
+    out
+}
+
+fn Node.of(n: view Node, id: i64) -> Option<view Node> from { n } {
+    if n is .Of(fs) {
+        for f in fs { if f.0 == id { return .Some(f.1) } }
+    }
+    .None
+}
+
+fn Node.int(n: Node, id: i64, other: i64) -> i64 { if n.of(id) is .Some(x) && x is .Whole(v) { v } else { other } }
+fn Node.yes(n: Node, id: i64, other: bool) -> bool { if n.of(id) is .Some(x) && x is .Yes(v) { v } else { other } }
+fn Node.word(n: Node, id: i64) -> str { if n.of(id) is .Some(x) && x is .Bytes(b) { std.text.from_utf8_lossy(b.view_of()) } else { "" } }
+
+// columns
+
+struct Column {
+    name: str
+    kind: i64
+    size: u64
+    /// How often it may be missing, and how often it may repeat, from the top down.
+    def: u64
+    rep: u64
+    /// The step at which an entry of a list is there, even an empty one.
+    entry: u64
+    /// For a moment in time: how many of its units are in a second.
+    unit: i64
+}
+
+struct Chunk { at: u64, len: u64, codec: i64, values: u64 }
+
+pub struct Table { d: Vec<u8>, columns: Vec<Column>, groups: Vec<Vec<Chunk>>, pub rows: u64 }
+
+pub fn open(move d: Vec<u8>) -> Table fails { BadTable } {
+    let n = d.len()
+    if n < 12 || d.view_of()[n - 4..] != std.bytes.of_str("PAR1").view_of() { fail BadTable { why: "this isn't a Parquet file" } }
+    let len = d[n - 8].to_u64() + d[n - 7].to_u64() * 256 + d[n - 6].to_u64() * 65536 + d[n - 5].to_u64() * 16777216
+    if len + 8 > n { fail cut() }
+    let r = Reader { d: d.view_of()[n - 8 - len..n - 8].to_vec(), at: 0 }
+    let meta: Node = .Of(r.fields()?)
+    let columns: Vec<Column> = []
+    if meta.of(2) is .Some(list) && list is .List(all) {
+        let at = 1u64
+        while at < all.len() { at = leaves(all, at, "", 0, 0, 0, mut columns)? }
+    }
+    let groups: Vec<Vec<Chunk>> = []
+    if meta.of(4) is .Some(list) && list is .List(all) {
+        for g in all {
+            let chunks: Vec<Chunk> = []
+            if g.of(1) is .Some(cs) && cs is .List(cs) {
+                for c in cs {
+                    let .Some(m) = c.of(3) else { fail cut() }
+                    let (data, dict) = (m.int(9, 0), m.int(11, 0))
+                    let from = if dict > 0 && dict < data { dict } else { data }
+                    let len = m.int(7, 0)
+                    if from < 4 || len < 0 || (from + len).to_u64() > n { fail cut() }
+                    chunks.push(Chunk { at: from.to_u64(), len: len.to_u64(), codec: m.int(4, 0), values: std.num.max(m.int(5, 0), 0).to_u64() })
+                }
+            }
+            if chunks.len() != columns.len() { fail cut() }
+            groups.push(chunks)
+        }
+    }
+    Table { d, columns, groups, rows: std.num.max(meta.int(3, 0), 0).to_u64() }
+}
+
+fn leaves(all: Vec<Node>, at: u64, path: str, def: u64, rep: u64, entry: u64, mut out: Vec<Column>) -> u64 fails { BadTable } {
+    if at >= all.len() || out.len() > 4096 { fail cut() }
+    let e: view Node = all[at]
+    let kind = e.int(3, 0)
+    let def = if kind > 0 { def + 1 } else { def }
+    let rep = if kind == 2 { rep + 1 } else { rep }
+    let entry = if kind == 2 { def } else { entry }
+    let name = if path.len() > 0 { "$path.${e.word(4)}" } else { e.word(4) }
+    let kids = e.int(5, 0)
+    if kids <= 0 {
+        let unit = match e.int(6, -1) {
+            9 => 1_000i64
+            10 => 1_000_000
+            _ => 0
+        }
+        if e.of(10) is .Some(l) && l.of(8) is .Some(t) && t.of(2) is .Some(u) { unit = if u.of(1) is .Some(_) { 1_000 } else if u.of(2) is .Some(_) { 1_000_000 } else { 1_000_000_000 } }
+        out.push(Column { name, kind: e.int(1, 0), size: std.num.max(e.int(2, 0), 0).to_u64(), def, rep, entry, unit })
+        return at + 1
+    }
+    let next = at + 1
+    for _ in 0..kids { next = leaves(all, next, name, def, rep, entry, mut out)? }
+    next
+}
+
+fn Table.column(t: Table, name: str) -> u64 fails { BadTable } {
+    for i in 0..t.columns.len() {
+        let n = t.columns[i].name
+        if n == name || (n.starts_with("$name.") && t.columns[i].rep > 0) { return i }
+    }
+    fail BadTable { why: "the list of maps has no column $name" }
+}
+
+// packing
+
+pub fn snappy(d: [u8]) -> Vec<u8> fails { BadTable } {
+    let i = 0u64
+    let size = 0u64
+    let shift = 0u64
+    loop {
+        if i >= d.len() || shift > 35 { fail cut() }
+        size += (d[i] % 128).to_u64() << shift
+        shift += 7
+        i += 1
+        if d[i - 1] < 128 { break }
+    }
+    if size > MOST { fail cut() }
+    let out: Vec<u8> = []
+    out.reserve(size)
+    while i < d.len() {
+        let tag = d[i].to_u64()
+        i += 1
+        let kind = tag % 4
+        if kind == 0 {
+            let len = tag / 4 + 1
+            if len > 60 {
+                let more = len - 60
+                if i + more > d.len() { fail cut() }
+                len = 1
+                for k in 0..more { len += d[i + k].to_u64() << (8 * k) }
+                i += more
+            }
+            if i + len > d.len() || out.len() + len > size { fail cut() }
+            out.append_copy(d[i..i + len].to_vec())
+            i += len
+            continue
+        }
+        let bytes = [0u64, 1, 2, 4][kind]
+        if i + bytes > d.len() { fail cut() }
+        let back = 0u64
+        for k in 0..bytes { back += d[i + k].to_u64() << (8 * k) }
+        i += bytes
+        let len = if kind == 1 { tag / 4 % 8 + 4 } else { tag / 4 + 1 }
+        if kind == 1 { back += tag / 32 * 256 }
+        if back == 0 || back > out.len() || out.len() + len > size { fail cut() }
+        let from = out.len() - back
+        for k in 0..len { out.push(out[from + k]) }
+    }
+    if out.len() != size { fail cut() }
+    out
+}
+
+fn unpacked(codec: i64, d: [u8], size: u64) -> Vec<u8> fails { BadTable } {
+    match codec {
+        0 => d.to_vec()
+        1 => snappy(d)?
+        2 => std.compress.gzip.decompress(d, size) catch { _ => fail cut() }
+        6 => std.compress.zstd.decompress(d, size) catch { _ => fail cut() }
+        _ => fail BadTable { why: "the list of maps is packed in a way this app can't read" }
+    }
+}
+
+/// Small numbers of `width` bits, as runs or side by side. Gives as many as `n`.
+fn runs(d: [u8], width: u64, n: u64) -> Vec<u32> fails { BadTable } {
+    let out: Vec<u32> = []
+    if width == 0 { return Vec.filled(n, 0u32) }
+    if width > 32 { fail cut() }
+    out.reserve(n)
+    let r = Reader { d: d.to_vec(), at: 0 }
+    while out.len() < n {
+        let head = r.whole()?
+        if head % 2 == 0 {
+            let v = 0u64
+            for k in 0..(width + 7) / 8 { v += r.byte()?.to_u64() << (8 * k) }
+            for _ in 0..std.num.min(head / 2, n - out.len()) { out.push(v.to_u32()) }
+            if head == 0 { fail cut() }
+        } else {
+            let many = head / 2 * 8
+            bits(r.d.view_of(), r.at, width, std.num.min(many, n - out.len()), mut out)?
+            r.at += head / 2 * width
+        }
+    }
+    out
+}
+
+fn bits(d: [u8], from: u64, width: u64, n: u64, mut out: Vec<u32>) fails { BadTable } {
+    if from + (n * width + 7) / 8 > d.len() { fail cut() }
+    let have = 0u64
+    let held = 0u64
+    let at = from + 0
+    let mask = if width >= 64 { 18446744073709551615 } else { (1u64 << width) - 1 }
+    for _ in 0..n {
+        while have < width {
+            held = held | d[at].to_u64() << have
+            at += 1
+            have += 8
+        }
+        out.push((held & mask).to_u32())
+        held = held >> width
+        have -= width
+    }
+}
+
+/// Numbers kept as steps from one to the next. Gives them and where they end.
+fn steps(d: [u8]) -> (Vec<i64>, u64) fails { BadTable } {
+    let r = Reader { d: d.to_vec(), at: 0 }
+    let block = r.whole()?
+    let minis = r.whole()?
+    let total = r.whole()?
+    let last = zigzag(r.whole()?)
+    if minis == 0 || block == 0 || block / minis % 32 != 0 || total > MOST { fail cut() }
+    let each = block / minis
+    let out: Vec<i64> = []
+    if total > 0 { out.push(last) }
+    while out.len() < total {
+        let least = zigzag(r.whole()?)
+        let widths = [r.byte()?.to_u64() for _ in 0..minis]
+        for w in widths {
+            if out.len() >= total { break }
+            if w > 64 || r.at + each * w / 8 > r.d.len() { fail cut() }
+            for k in 0..std.num.min(each, total - out.len()) {
+                let v = 0u64
+                for b in 0..w {
+                    let i = k * w + b
+                    if (r.d[r.at + i / 8].to_u64() >> (i % 8)) % 2 == 1 { v = v | 1u64 << b }
+                }
+                last = last.wrapping_add(least).wrapping_add(signed(v))
+                out.push(last)
+            }
+            r.at += each * w / 8
+        }
+    }
+    (out, r.at)
+}
+
+// values
+
+/// One of the two is filled, by what the column holds.
+struct Values { words: Vec<str> = [], numbers: Vec<f64> = [] }
+
+fn plain(d: [u8], c: Column, n: u64) -> Values fails { BadTable } {
+    if c.kind == 6 || c.kind == 7 {
+        let out: Vec<str> = []
+        let at = 0u64
+        for _ in 0..n {
+            let len = c.size + 0
+            if c.kind == 6 {
+                if at + 4 > d.len() { fail cut() }
+                len = d[at].to_u64() + d[at + 1].to_u64() * 256 + d[at + 2].to_u64() * 65536 + d[at + 3].to_u64() * 16777216
+                at += 4
+            }
+            if at + len > d.len() { fail cut() }
+            out.push(std.text.from_utf8_lossy(d[at..at + len]))
+            at += len
+        }
+        return Values { words: out }
+    }
+    if c.kind == 0 {
+        if (n + 7) / 8 > d.len() { fail cut() }
+        return Values { numbers: [if d[i / 8].to_u64() >> (i % 8) & 1 == 1 { 1.0 } else { 0.0 } for i in 0..n] }
+    }
+    let size = match c.kind {
+        1 | 4 => 4u64
+        2 | 5 => 8
+        _ => fail BadTable { why: "the list of maps has a kind of number this app can't read" }
+    }
+    if n * size > d.len() { fail cut() }
+    let out: Vec<f64> = []
+    out.reserve(n)
+    for i in 0..n {
+        let v = 0u64
+        for k in 0..size { v = v | d[i * size + k].to_u64() << (8 * k) }
+        out.push(match c.kind {
+            1 => (if v >= 2147483648 { v.to_i64() - 4294967296 } else { v.to_i64() }).to_f64()
+            2 => signed(v).to_f64()
+            4 => f32.from_bits(v.to_u32()).to_f64()
+            _ => f64.from_bits(v)
+        })
+    }
+    Values { numbers: out }
+}
+
+fn Values.add(mut v: Values, move more: Values) {
+    v.words.append_move(more.words)
+    v.numbers.append_move(more.numbers)
+}
+
+fn decode(d: [u8], c: Column, encoding: i64, n: u64, dict: Option<Values>) -> Values fails { BadTable } {
+    match encoding {
+        0 => plain(d, c, n)?
+        2 | 8 => {
+            let .Some(book) = dict else { fail cut() }
+            if n == 0 { return Values {} }
+            if d.len() == 0 { fail cut() }
+            let at = runs(d[1..], d[0].to_u64(), n)?
+            let out = Values {}
+            for i in at {
+                if i.to_u64() >= std.num.max(book.words.len(), book.numbers.len()) { fail cut() }
+                if book.words.len() > 0 { out.words.push(book.words[i.to_u64()].clone()) } else { out.numbers.push(book.numbers[i.to_u64()]) }
+            }
+            out
+        }
+        3 => {
+            if d.len() < 4 { fail cut() }
+            Values { numbers: [x.to_f64() for x in runs(d[4..], 1, n)?] }
+        }
+        5 => Values { numbers: [x.to_f64() for x in steps(d)?.0] }
+        6 => {
+            let (len, from) = steps(d)?
+            Values { words: words(d[from..], len, [])? }
+        }
+        7 => {
+            let (same, from) = steps(d)?
+            let (len, after) = steps(d[from..])?
+            Values { words: words(d[from + after..], len, same)? }
+        }
+        _ => fail BadTable { why: "the list of maps is written in a way this app can't read" }
+    }
+}
+
+fn words(d: [u8], len: Vec<i64>, same: Vec<i64>) -> Vec<str> fails { BadTable } {
+    let out: Vec<str> = []
+    let last: Vec<u8> = []
+    let at = 0u64
+    for i in 0..len.len() {
+        if len[i] < 0 || at + len[i].to_u64() > d.len() { fail cut() }
+        let n = len[i].to_u64()
+        if i < same.len() {
+            if same[i] < 0 || same[i].to_u64() > last.len() { fail cut() }
+            last.truncate(same[i].to_u64())
+        } else { last.clear() }
+        last.append_copy(d[at..at + n].to_vec())
+        out.push(std.text.from_utf8_lossy(last.view_of()))
+        at += n
+    }
+    out
+}
+
+fn width_of(most: u64) -> u64 {
+    let w = 0u64
+    while (1u64 << w) <= most { w += 1 }
+    w
+}
+
+struct Read { values: Values, defs: Vec<u32>, reps: Vec<u32> }
+
+/// All values of a column that are there, and how deep each entry goes.
+fn Table.read(t: Table, i: u64) -> Read fails { BadTable } {
+    let c: view Column = t.columns[i]
+    let out = Read { values: Values {}, defs: [], reps: [] }
+    for g in t.groups {
+        let k = g[i]
+        let dict: Option<Values> = .None
+        let at = k.at + 0
+        let end = k.at + k.len
+        let seen = 0u64
+        while at < end && seen < k.values {
+            let r = Reader { d: t.d.view_of()[at..std.num.min(at + 65536, end)].to_vec(), at: 0 }
+            let head: Node = .Of(r.fields()?)
+            let (full, packed) = (std.num.max(head.int(2, 0), 0).to_u64(), std.num.max(head.int(3, 0), 0).to_u64())
+            at += r.at
+            if at + packed > end || full > MOST { fail cut() }
+            let body = t.d.view_of()[at..at + packed]
+            at += packed
+            match head.int(1, -1) {
+                2 => if head.of(7) is .Some(h) { dict = .Some(plain(unpacked(k.codec, body, full)?.view_of(), c, std.num.max(h.int(1, 0), 0).to_u64())?) }
+                0 => {
+                    let .Some(h) = head.of(5) else { fail cut() }
+                    let n = std.num.max(h.int(1, 0), 0).to_u64()
+                    let d = unpacked(k.codec, body, full)?
+                    let from = 0u64
+                    let there = n + 0
+                    for (most, level) in [(c.rep, false), (c.def, true)] {
+                        if most == 0 { continue }
+                        if from + 4 > d.len() { fail cut() }
+                        let len = d[from].to_u64() + d[from + 1].to_u64() * 256 + d[from + 2].to_u64() * 65536 + d[from + 3].to_u64() * 16777216
+                        if from + 4 + len > d.len() { fail cut() }
+                        let got = runs(d.view_of()[from + 4..from + 4 + len], width_of(most), n)?
+                        from += 4 + len
+                        if level { there = count(got, most) }
+                        (if level { out.defs.append_copy(got) } else { out.reps.append_copy(got) })
+                    }
+                    out.values.add(decode(d.view_of()[from..], c, h.int(2, 0), there, dict)?)
+                    seen += n
+                }
+                3 => {
+                    let .Some(h) = head.of(8) else { fail cut() }
+                    let n = std.num.max(h.int(1, 0), 0).to_u64()
+                    let (dl, rl) = (std.num.max(h.int(5, 0), 0).to_u64(), std.num.max(h.int(6, 0), 0).to_u64())
+                    if dl + rl > body.len() || dl + rl > full { fail cut() }
+                    let there = n + 0
+                    if c.rep > 0 { out.reps.append_copy(runs(body[..rl], width_of(c.rep), n)?) }
+                    if c.def > 0 {
+                        let got = runs(body[rl..rl + dl], width_of(c.def), n)?
+                        there = count(got, c.def)
+                        out.defs.append_copy(got)
+                    }
+                    let d = if h.yes(7, true) { unpacked(k.codec, body[rl + dl..], full - rl - dl)? } else { body[rl + dl..].to_vec() }
+                    out.values.add(decode(d.view_of(), c, h.int(4, 0), there, dict)?)
+                    seen += n
+                }
+                _ => ()
+            }
+        }
+        if seen < k.values { fail cut() }
+    }
+    out
+}
+
+fn count(xs: Vec<u32>, want: u64) -> u64 {
+    let n = 0u64
+    for x in xs { if x.to_u64() == want { n += 1 } }
+    n
+}
+
+/// A column of numbers, with NaN where there is none; yes and no are 1 and 0.
+pub fn Table.numbers(t: Table, name: str) -> Vec<f64> fails { BadTable } {
+    let i = t.column(name)?
+    let r = t.read(i)?
+    let v: view Vec<f64> = r.values.numbers
+    let most = t.columns[i].def
+    if most == 0 { return v.to_owned() }
+    let at = 0u64
+    let out: Vec<f64> = []
+    for d in r.defs {
+        if d.to_u64() == most {
+            if at >= v.len() { fail cut() }
+            out.push(v[at])
+            at += 1
+        } else { out.push(0.0 / 0.0) }
+    }
+    out
+}
+
+/// A column of words, empty where there is none. Moments in time are written out like 2024-05-06 07:08:09.
+pub fn Table.words(t: Table, name: str) -> Vec<str> fails { BadTable } {
+    let i = t.column(name)?
+    let c: view Column = t.columns[i]
+    let r = t.read(i)?
+    let v: Vec<str> = if c.kind == 6 || c.kind == 7 { r.values.words.clone() } else if c.unit > 0 { [moment(x / c.unit.to_f64()) for x in r.values.numbers] } else { [bsgen.js.number(x) for x in r.values.numbers] }
+    if c.def == 0 { return v }
+    let at = 0u64
+    let out: Vec<str> = []
+    for d in r.defs {
+        if d.to_u64() == c.def {
+            if at >= v.len() { fail cut() }
+            out.push(v[at].clone())
+            at += 1
+        } else { out.push("") }
+    }
+    out
+}
+
+fn moment(sec: f64) -> str { if sec.abs() < 1e11 { std.time.format_civil(std.time.utc(std.time.Timestamp { ns: sec.floor().to_i64() * 1_000_000_000 }), "%Y-%m-%d %H:%M:%S") } else { "" } }
+
+/// A column with a list of words in every row.
+pub fn Table.lists(t: Table, name: str) -> Vec<Vec<str>> fails { BadTable } {
+    let i = t.column(name)?
+    let c: view Column = t.columns[i]
+    let r = t.read(i)?
+    let v: view Vec<str> = r.values.words
+    if c.rep != 1 || r.reps.len() != r.defs.len() { fail BadTable { why: "$name should be a list" } }
+    let out: Vec<Vec<str>> = []
+    let at = 0u64
+    for k in 0..r.defs.len() {
+        if r.reps[k] == 0 { out.push([]) }
+        if out.len() == 0 { fail cut() }
+        if r.defs[k].to_u64() == c.def {
+            if at >= v.len() { fail cut() }
+            out[out.len() - 1].push(v[at].clone())
+            at += 1
+        }
+    }
+    out
+}

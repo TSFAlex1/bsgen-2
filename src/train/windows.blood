@@ -1,0 +1,210 @@
+/// Training windows for the map model, built from the same things it is given when it writes a map.
+namespace bsgen.train
+
+const WINDOW: i64 = bsgen.tokens.WINDOW
+const CONTEXT: i64 = bsgen.tokens.CONTEXT
+const NOTE: i64 = bsgen.tokens.NOTE
+const MAX_TOKENS: u64 = 1536
+const MIRROR_DIR: [i64; 9] = [0, 1, 3, 2, 5, 4, 7, 6, 8]
+
+/// A person's map as the map model writes one.
+pub fn human_events(l: bsgen.songfile.Level, offset: f64) -> Vec<bsgen.tokens.Event> {
+    let ev = bsgen.tokens.events(l.notes, l.owner, l.swings, offset, l.bombs, l.walls, l.arcs)
+    let (out, _) = bsgen.tokens.add_chains(ev, l.chains, offset)
+    out
+}
+
+/// The same map in a mirror: hands swapped, columns and cuts flipped.
+pub fn mirror(ev: Vec<bsgen.tokens.Event>) -> Vec<bsgen.tokens.Event> {
+    let out: Vec<bsgen.tokens.Event> = []
+    for e in ev {
+        let m = e
+        if e.hand < 2 { m.hand = 1 - e.hand }
+        if e.cell >= 0 { m.cell = e.cell / 4 * 4 + 3 - e.cell % 4 }
+        if e.dir >= 0 { m.dir = MIRROR_DIR[e.dir.to_u64()] }
+        if e.kind == bsgen.tokens.WALL {
+            let (x, y, w, h) = bsgen.tokens.shape_of(e.shape)
+            let .Some(k) = bsgen.tokens.wall_shape(4 - x - w, y, w, h) else { continue }
+            m.shape = k.to_i64()
+        }
+        out.push(m)
+    }
+    bsgen.tokens.sort_events(mut out)
+    out
+}
+
+/// What was learned from a window: what the model hears, the tokens a person wrote, which of them to learn, and at which places which
+/// tokens would break a rule.
+pub struct Window {
+    pub audio: bsgen.map_model.Audio
+    pub tokens: Vec<u32>
+    pub mask: Vec<f32>
+    pub bad: Vec<(u32, u32)> = []
+}
+
+/// Which tokens belong to the beats after the context.
+pub fn loss_mask(tk: [u32], t0: i64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let tick: Option<i64> = .None
+    for x in tk {
+        let k = x.to_u64()
+        if k >= bsgen.tokens.TIME0 && k < bsgen.tokens.SWING0 { tick = .Some(t0 + (k - bsgen.tokens.TIME0).to_i64()) }
+        let late = if tick is .Some(t) { t >= t0 + CONTEXT * TICKS && k >= bsgen.tokens.TIME0 } else { false }
+        out.push(if k == bsgen.tokens.EOS || late { 1.0 } else { 0.0 })
+    }
+    out
+}
+
+/// Seconds one tick takes in the 32 beats from `beat` on.
+fn tick_seconds(beats: [f64], beat: f64) -> f64 {
+    let a = bsgen.num.clip_i(beat.to_i64(), 0, beats.len().to_i64() - 2).to_u64()
+    let z = std.num.min(a + WINDOW.to_u64(), beats.len() - 1)
+    (beats[z] - beats[a]) / (z - a).to_f64() / TICKS.to_f64()
+}
+
+/// How often maps have walls and bombs a minute, and arcs and chains a note.
+fn amount_rates(d: bsgen.maps.Diff) -> [f64; 4] {
+    let notes = std.num.max(d.notes, 1).to_f64()
+    let minutes = std.num.max(notes / std.num.max(d.nps, 0.001) / 60.0, 0.25)
+    [d.walls.to_f64() / minutes, d.bombs.to_f64() / minutes, d.arcs.to_f64() / notes, d.chains.to_f64() / notes]
+}
+
+/// The major and minor number of a map's format.
+fn format_of(version: str) -> (i64, i64) {
+    let g: Vec<i64> = []
+    for p in version.split(".") { g.push((bsgen.js.whole(p) ?? 0).to_i64()) }
+    (if g.len() > 0 && g[0] > 0 { g[0] } else { 2 }, if g.len() > 1 { g[1] } else { 0 })
+}
+
+/// How much of each object a map has, as it would be asked for; 4 where the map's format can't say.
+pub fn amounts_of(d: bsgen.maps.Diff, a: bsgen.sample.Author) -> [u64; 4] {
+    let (major, minor) = format_of(d.version)
+    let holds: [bool; 4] = [true, true, major > 2 || (major == 2 && minor >= 6), major >= 3]
+    let rates = amount_rates(d)
+    let out: [u64; 4] = [4, 4, 4, 4]
+    for f in 0..4u64 {
+        if !holds[f] { continue }
+        if rates[f] <= 0.0 {
+            out[f] = 0
+            continue
+        }
+        let e = a.edges.get_cloned_str(bsgen.tokens.AMOUNT_FIELDS[f]) ?? []
+        if e.len() == 0 { continue }
+        let (lo, hi) = e[bsgen.num.clip_i((d.stars / 2.0).floor().to_i64(), 0, e.len().to_i64() - 1).to_u64()]
+        out[f] = 1 + (if rates[f] > lo { 1 } else { 0 }) + (if rates[f] > hi { 1 } else { 0 })
+    }
+    out
+}
+
+/// What a map is, in the words it could have been asked for with. While training, things are left out now and then.
+pub fn cond_of(d: bsgen.maps.Diff, a: bsgen.sample.Author, train: bool, mut rng: std.rand.Rng) -> bsgen.tokens.Cond {
+    let name = std.text.trim(d.mapper).lower()
+    let objects = (if d.walls > 0 { bsgen.tokens.OBJ_WALLS } else { 0 }) + (if d.bombs > 0 { bsgen.tokens.OBJ_BOMBS } else { 0 }) + (if d.arcs > 0 { bsgen.tokens.OBJ_ARCS } else { 0 })
+    let amounts = amounts_of(d, a)
+    let c = bsgen.tokens.Cond {
+        stars: .Some(d.stars), controls: a.controls, mapper: .Some(a.mappers.find_index({ m => m == name }) ?? bsgen.tokens.MAX_MAPPERS), njs: if d.njs > 0.0 { .Some(d.njs) } else { .None }
+        nps: .Some(d.nps), objects: .Some(objects), pass: .Some(d.pass), tech: .Some(d.tech), amounts_known: a.amounts
+    }
+    if train {
+        let hide = rng.unit() < 0.1
+        if hide || rng.unit() < 0.15 { c.stars = .None }
+        if hide || rng.unit() < 0.5 { c.mapper = .None }
+        if hide || rng.unit() < 0.5 { c.njs = .None }
+        if hide || rng.unit() < 0.5 { c.nps = .None }
+        if rng.unit() < 0.2 { c.objects = .None }
+        if hide || rng.unit() < 0.5 { c.pass = .None }
+        if hide || rng.unit() < 0.5 { c.tech = .None }
+        for f in 0..4u64 { if rng.unit() < 0.3 { amounts[f] = 4 } }
+    }
+    c.amounts = .Some(amounts)
+    c
+}
+
+/// What the map model hears and knows about the song when it writes the window at beat `b` after the events before it. With `drop` some of it
+/// is missing now and then.
+pub fn inputs(shape: bsgen.map_model.Shape, ev: Vec<bsgen.tokens.Event>, s: bsgen.song.Song, b: i64, drop: bool, mut rng: std.rand.Rng) -> bsgen.map_model.Audio {
+    let t0 = b * TICKS
+    let past: Vec<bsgen.tokens.Event> = [e for e in ev if e.tick < t0 + CONTEXT * TICKS]
+    let no_memory = drop && rng.unit() < 0.1
+    let no_hits = drop && rng.unit() < 0.05
+    let no_pattern = drop && rng.unit() < 0.15
+    let first: Option<i64> = .None
+    if !no_memory { for e in past { if e.kind == NOTE && first is .None { first = .Some(bsgen.num.floor_div(e.tick, TICKS)) } } }
+    let again: Option<bsgen.song.Match> = if first is .None { .None } else { bsgen.song.memory_match(s, first, b) }
+    let hits: Option<Vec<i64>> = if no_hits { .None } else { .Some(note_ticks(ev)) }
+    let plan: Option<bsgen.pattern.Plan> = if no_pattern { .None } else { .Some(bsgen.pattern.levels(ev)) }
+    bsgen.sample.hear(shape, s, bsgen.song.overview(s), past, again, hits, plan, b)
+}
+
+pub fn note_ticks(ev: Vec<bsgen.tokens.Event>) -> Vec<i64> { bsgen.num.unique([e.tick for e in ev if e.kind == NOTE]) }
+
+/// The song of a level, along its beats.
+pub fn along(move file: bsgen.songfile.SongFile, offset: f64) -> bsgen.song.Song {
+    let beats = file.levels[0].beats.clone()
+    bsgen.song.Song { mel: file.mel, beats, offset }
+}
+
+/// A window of a map: from anywhere in it while training, from its start for testing.
+pub fn window_of(move file: bsgen.songfile.SongFile, d: bsgen.maps.Diff, a: bsgen.sample.Author, train: bool, mirrored: f64, mut rng: std.rand.Rng) -> Window {
+    let ev = bsgen.meaning.in_order(human_events(file.levels[0], d.offset))
+    if train && rng.unit() < mirrored { ev = mirror(ev) }
+    let s = along(file, d.offset)
+    let t = note_ticks(ev)
+    let first = bsgen.num.floor_div(t[0], TICKS)
+    let last = bsgen.num.floor_div(t[t.len() - 1], TICKS)
+    let span = std.num.max(last - first - WINDOW / 2, 1)
+    let b = first - CONTEXT + if train { rng.range_i64(0, span) } else { 0 }
+    let t0 = b * TICKS
+    let c = cond_of(d, a, train, mut rng)
+    let seen = if train && rng.unit() < 0.1 { [e for e in ev if e.tick < t0 || e.tick >= t0 + CONTEXT * TICKS] } else { ev.clone() }
+    let tk = bsgen.tokens.encode(seen, t0, c)
+    if tk.len() > MAX_TOKENS { tk.truncate(MAX_TOKENS) }
+    let audio = inputs(a.model.shape, ev, s, b, train, mut rng)
+    let mask = loss_mask(tk, t0)
+    // what the mapper did against the rules isn't learned
+    let (what, broke) = bsgen.meaning.teach(tk, tick_seconds(s.beats, (b + CONTEXT).to_f64() + d.offset), if d.njs > 0.0 { d.njs } else { 16.0 })
+    for i in 0..mask.len() { if broke[i] { mask[i] = 0.0 } }
+    Window { audio, bad: [w for w in what if mask[w.0.to_u64()] > 0.0], tokens: tk, mask }
+}
+
+/// The surprise at one window's tokens, how often a rule would be broken, and with `by` what follows from both for the model.
+pub fn learn_window(m: bsgen.map_model.MapModel, mut g: bsgen.nn.Graph, w: Window, rules: f64, by: Option<f64>) -> (f64, f64) needs { std.tasks.Tasks } {
+    g.clear()
+    let far = m.encode(mut g, w.audio)
+    let y = m.decode(mut g, far, w.tokens.view_of()[..w.tokens.len() - 1].to_vec(), 1)
+    let cols = g.cols(y)
+    let (sum, seed) = surprise(g.value(y), cols, w.tokens.view_of()[1..], w.mask.view_of()[1..], by ?? 0.0)
+    let (pen, chance) = broken(g.value(y), cols, w, rules * (by ?? 0.0), mut seed)
+    if by is .Some(_) { g.backward(m.p, y, seed) }
+    (sum + rules * pen, chance)
+}
+
+/// How much the model believes in tokens that break a rule at their place: minus the log of the chance of all others, and the chance itself.
+/// It goes through the log chances of everything else, which stays exact where the forbidden ones are nearly certain.
+fn broken(scores: [f32], cols: u64, w: Window, by: f64, mut seed: [f32]) -> (f64, f64) {
+    let (sum, all) = (0.0f64, 0.0f64)
+    let i = 0u64
+    while i < w.bad.len() {
+        let at = w.bad[i].0
+        let out: Vec<u64> = []
+        while i < w.bad.len() && w.bad[i].0 == at {
+            out.push(w.bad[i].1.to_u64())
+            i += 1
+        }
+        if at == 0 { continue }
+        let r = at.to_u64() - 1
+        let x = scores[r * cols..(r + 1) * cols]
+        let (most, whole) = spread_of(x)
+        let rest = x.to_vec()
+        for k in out { rest[k] = -10000.0 }
+        let (most2, whole2) = spread_of(rest)
+        let pen = (most - most2).to_f64() + whole.ln() - whole2.ln()
+        let m = w.mask[at.to_u64()].to_f64()
+        sum += pen * m
+        all += (1.0 - (-pen).exp()) * m
+        if by == 0.0 || m == 0.0 { continue }
+        let k = (by * m).to_f32()
+        for j in 0..cols { seed[r * cols + j] += k * ((x[j] - most).exp().to_f64() / whole - (rest[j] - most2).exp().to_f64() / whole2).to_f32() }
+    }
+    (sum, all)
+}

@@ -1,0 +1,76 @@
+/// The map preview: BeatLeader's replayer (https://replayer.beatleader.com), run from this computer.
+///
+/// web_replayer/ is that site, built from https://github.com/BeatLeader/BeatLeader-Replayer (GPL-3.0-or-later). Running it here means it
+/// can read your maps without asking the browser, and a map that isn't on BeatSaver opens like any other. It has its own port, which keeps
+/// its code away from the app's controls. The game's stages are not part of it: like the site, it loads each one from BeatLeader the first
+/// time it is needed, and they are kept in workspace/stages. That is all it is allowed to load from anywhere else.
+namespace bsgen.relay
+
+const STAGES: str = "https://cdn.envs.beatleader.com/"
+const LOCAL: str = "default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data:; frame-ancestors 'self' http://"
+const EDITOR: str = "<body style='font:16px system-ui;background:#0b0c10;color:#eee;display:grid;place-content:center;height:100vh;margin:0;text-align:center'><p>The map editor isn't part of this copy. It is on <a style='color:#fff' target='_blank' rel='noopener' href='https://replayer.beatleader.com/editor'>replayer.beatleader.com</a>, where you can drop the map's zip.</p><a style='color:#fff' href='javascript:history.back()'>Back to the preview</a>"
+
+fn folder() -> str needs { std.sys.Env } { "${bsgen.paths.root()}/web_replayer" }
+
+/// Whether the replayer's files are here.
+pub fn there() -> bool needs { std.sys.Fs, std.sys.Env } { bsgen.hub.is_file("${folder()}/index.html") }
+
+/// The replayer asks BeatLeader who set a replay. The bot has no profile there, and nothing is asked anywhere else, so its name and picture
+/// are given here.
+fn who() -> str needs { std.sys.Fs, std.sys.Env } {
+    let icon: Vec<u8> = std.sys.Fs.read("${bsgen.paths.root()}/web/icon.svg") catch { _ => [] }
+    let bot = "{\"id\":\"\",\"name\":\"BSGen bot\",\"country\":\"\",\"avatar\":\"data:image/svg+xml;base64,${std.enc.base64_str(icon, .Standard)}\"}"
+    let s = "<style>#playerChip .cardLinks{display:none!important}#playerChip a{pointer-events:none}</style><script>{const ask=window.fetch,bot=$bot;"
+    s.push("window.fetch=(a,...b)=>/\\/player\\/0$$/.test(typeof a==='string'?a:a?.url||'')?Promise.resolve(new Response(JSON.stringify(bot),{headers:{'Content-Type':'application/json'}})):ask.call(window,a,...b)}</script>")
+    s
+}
+
+/// One of the game's stages, sounds or note shapes; the names hold a hash, so a file never changes.
+fn stage(name: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web } fails { bsgen.NoWeb, std.sys.IoError } {
+    let p = "${bsgen.paths.home()}/stages/$name"
+    if bsgen.hub.is_file(p) { return p }
+    let body = bsgen.Web.fetch("$STAGES$name", .None, 60)?
+    std.sys.Fs.make_dir_all("${bsgen.paths.home()}/stages")?
+    std.sys.Fs.write_atomic(p, body)?
+    p
+}
+
+pub fn answer(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, bsgen.Web } {
+    let host = bsgen.routes.bare(a.host)
+    let open = m.with({ mut r => r.open })
+    if (!open && !["127.0.0.1", "localhost", "[::1]"].any({ h => h == host })) || !bsgen.words.has("^[\\w.:\\[\\]-]+$", host) { return bsgen.wire.Reply.no(403, "Unknown host.") }
+    let r = page(m, a).with("Content-Security-Policy", "$LOCAL$host:*").with("Referrer-Policy", "no-referrer")
+    if r.has("Cache-Control") { r } else { r.with("Cache-Control", "no-cache") }
+}
+
+fn page(m: std.sync.Mutex<bsgen.room.Room>, a: bsgen.wire.Ask) -> bsgen.wire.Reply needs { std.sys.Fs, std.sys.Env, bsgen.Web } {
+    let none = bsgen.wire.Reply.no(404, "Not Found")
+    if a.method != "GET" && a.method != "HEAD" { return bsgen.wire.Reply.no(405, "Method Not Allowed") }
+    let p: view Vec<str> = a.parts
+    if p.len() == 0 {
+        let text = std.sys.Fs.read_text("${folder()}/index.html") catch { _ => return none }
+        let .Some((before, after)) = bsgen.words.cut(text, "<head>") else { return bsgen.wire.Reply.text(200, "text/html; charset=utf-8", text) }
+        return bsgen.wire.Reply.text(200, "text/html; charset=utf-8", "$before<head>${who()}$after")
+    }
+    if p.len() == 4 && p[0] == "bsgen" && p[3] == "map.zip" {
+        let .Some(zip) = bsgen.routes.on_shelf(p[1], p[2], ".zip") else { return none }
+        if bsgen.routes.readable(zip) is .Some(fixed) { return bsgen.wire.Reply.bytes("application/zip", fixed.clone()) }
+        return bsgen.wire.Reply.file(zip, a, .None)
+    }
+    if p.len() == 5 && p[0] == "bsgen" && p[3] == "replay" {
+        if !p[4].ends_with(".bsor") { return none }
+        let .Some(file) = bsgen.routes.on_shelf(p[1], p[4][..p[4].len() - 5], ".bsor") else { return none }
+        return bsgen.wire.Reply.file(file, a, .None)
+    }
+    if p.len() == 2 && p[0] == "data" {
+        if !bsgen.words.has("^[\\w-]+\\.[0-9a-f]{12}\\.(bsenv|bsobj|bssfx)\\.gz$", p[1]) { return none }
+        let got: Option<str> = try { .Some(stage(p[1])?) } catch { _ => .None }
+        m.with({ mut r => { r.cut_off = got is .None } })
+        let .Some(file) = got else { return bsgen.wire.Reply.no(502, "BeatLeader can't be reached.") }
+        let r = bsgen.wire.Reply.file(file, a, .None).with("Cache-Control", "max-age=31536000, immutable")
+        r.kind = "application/octet-stream"
+        return r
+    }
+    if p.len() == 1 && p[0] == "editor" { return bsgen.wire.Reply.text(200, "text/html; charset=utf-8", EDITOR) }
+    bsgen.wire.static(folder(), a)
+}

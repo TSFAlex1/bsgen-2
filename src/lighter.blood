@@ -1,0 +1,171 @@
+/// Light shows from the older lighting model, which fills in a window of the song little by little, and the scenes of the game.
+namespace bsgen.light_model
+
+pub const ENVS: [str; 23] = [
+    "DefaultEnvironment", "OriginsEnvironment", "TriangleEnvironment", "NiceEnvironment", "BigMirrorEnvironment", "DragonsEnvironment", "KDAEnvironment", "MonstercatEnvironment"
+    "CrabRaveEnvironment", "PanicEnvironment", "RocketEnvironment", "GreenDayEnvironment", "GreenDayGrenadeEnvironment", "TimbalandEnvironment", "FitBeatEnvironment", "LinkinParkEnvironment"
+    "BTSEnvironment", "KaleidoscopeEnvironment", "InterscopeEnvironment", "SkrillexEnvironment", "BillieEnvironment", "HalloweenEnvironment", "GagaEnvironment"
+]
+const AUTO: [str; 10] = [
+    "DefaultEnvironment", "BigMirrorEnvironment", "NiceEnvironment", "PanicEnvironment", "TriangleEnvironment", "DragonsEnvironment", "KaleidoscopeEnvironment", "BTSEnvironment", "OriginsEnvironment", "FitBeatEnvironment"
+]
+const TYPES: [i64; 9] = [0, 1, 2, 3, 4, 8, 9, 12, 13]
+const CONTEXT: u64 = 8
+const STEPS: u64 = 12
+const TEMP: f64 = 0.9
+
+/// One of the scenes the lights are best at, the same one for the same seed and song.
+pub fn auto_env(seed: u64, song: str) -> str {
+    let mix = std.hash.crc32(std.bytes.of_str(song)).to_u64()
+    let rng = std.rand.seeded(seed.wrapping_mul(1_000_003).wrapping_add(mix))
+    AUTO[std.num.min((rng.unit() * AUTO.len().to_f64()).to_u64(), AUTO.len() - 1)].clone()
+}
+
+fn per_beat(notes: [bsgen.Note]) -> f64 {
+    let b = [n.beat for n in notes]
+    notes.len().to_f64() / std.num.max(bsgen.num.max_f(b) - bsgen.num.min_f(b), 1.0)
+}
+
+fn colour_of(v: u32) -> Option<u64> { if v >= 2 && v < 14 { .Some(((v - 2) / 4).to_u64()) } else { .None } }
+
+/// Where a window that starts at tick `t0` is in a table with `size` values for every twelfth of a beat.
+fn heard(t0: u64, size: u64) -> (u64, u64) {
+    let first = t0 / TICKS_PER_BEAT * AUDIO_PER_BEAT * size
+    (first, first + WINDOW * AUDIO_PER_BEAT * size)
+}
+
+/// One colour a tick for all lights that are filled in now, as it is already there or as most of them want.
+fn one_colour_of(x: [u32], mut pick: [u32], fix: [bool], mut luck: bsgen.Luck) {
+    let any = false
+    for i in 0..x.len() { if i % CHANNELS < 5 && fix[i] && !(colour_of(pick[i]) is .None) { any = true } }
+    if !any { return }
+    for t in 0..x.len() / CHANNELS {
+        let votes: [f64; 3] = [luck.next(), luck.next(), luck.next()]
+        for c in 0..5u64 {
+            let i = t * CHANNELS + c
+            if fix[i] && colour_of(pick[i]) is .Some(k) { votes[k] += 1.0 }
+            if colour_of(x[i]) is .Some(k) { votes[k] += 100.0 }
+        }
+        let best = bsgen.num.argmax(votes).to_u32()
+        for c in 0..5u64 {
+            let i = t * CHANNELS + c
+            if fix[i] && !(colour_of(pick[i]) is .None) { pick[i] = 2 + 4 * best + (pick[i] - 2) % 4 }
+        }
+    }
+}
+
+/// Lets eight beats that sound like earlier ones look like them too.
+fn repeat_blocks(mut cells: Vec<u32>, mel: [f32], n_beats: u64, alike: f64) {
+    let k = n_beats / 8
+    let rows = n_beats * AUDIO_PER_BEAT
+    let mean = Vec.filled(MELS, 0.0f64)
+    let spread = Vec.filled(MELS, 0.0f64)
+    for i in 0..rows { for b in 0..MELS { mean[b] += mel[i * MELS + b].to_f64() / rows.to_f64() } }
+    for i in 0..rows { for b in 0..MELS { spread[b] += (mel[i * MELS + b].to_f64() - mean[b]) * (mel[i * MELS + b].to_f64() - mean[b]) / rows.to_f64() } }
+    let size = 8 * AUDIO_PER_BEAT * MELS
+    let f = Vec.with_capacity<f32>(k * size)
+    for i in 0..k * size { f.push(((mel[i].to_f64() - mean[i % MELS]) / (spread[i % MELS].sqrt() + 1e-6)).to_f32()) }
+    for i in 0..k {
+        let long = bsgen.nn.dot(f.view_of()[i * size..(i + 1) * size], f.view_of()[i * size..(i + 1) * size]).sqrt() + 1e-6
+        bsgen.nn.scale(mut f[i * size..(i + 1) * size], 1.0 / long)
+    }
+    let w = 8 * TICKS_PER_BEAT * CHANNELS
+    for i in 1..std.num.max(k, 1) {
+        let best = [bsgen.nn.dot(f.view_of()[i * size..(i + 1) * size], f.view_of()[j * size..(j + 1) * size]).to_f64() for j in 0..i]
+        let j = bsgen.num.argmax(best)
+        if best[j] < alike { continue }
+        for c in 0..w { cells[i * w + c] = cells[j * w + c] }
+    }
+}
+
+/// How alike eight beats have to sound to be lit the same.
+pub const ALIKE: f64 = 0.92
+
+/// A show for these notes, in this scene.
+pub fn Lighter.light(m: Lighter, s: bsgen.song.Song, notes: [bsgen.Note], env: str, alike: f64, mut luck: bsgen.Luck) -> Vec<bsgen.Light> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    if notes.len() == 0 { return [] }
+    let n_beats = std.num.max((bsgen.num.max_f([n.beat for n in notes]) - s.offset).ceil().to_i64() + 4, 1).to_u64()
+    let t = WINDOW * TICKS_PER_BEAT
+    let keep = CONTEXT * TICKS_PER_BEAT
+    let n_ticks = n_beats * TICKS_PER_BEAT
+    let mel = bsgen.song.beat_mel(s.mel, s.beats, s.offset, (n_beats + WINDOW) * AUDIO_PER_BEAT, AUDIO_PER_BEAT.to_i64())
+    let extra: Vec<f32> = if m.song { bsgen.lightseq.song_inputs(mel, n_beats * AUDIO_PER_BEAT) } else { [] }
+    let steps = bsgen.lightseq.note_steps(notes, s.offset, n_beats)
+    for _ in 0..t { steps.push(0) }
+    let cells = Vec.filled<u32>((n_ticks + t) * CHANNELS, 0)
+    let where_ = ENVS.len()
+    for i in 0..ENVS.len() { if ENVS[i] == env { where_ = i } }
+    let want = bsgen.num.interp(per_beat(notes), [0.5, 1.5, 2.5, 4.0], [3.7, 6.2, 9.0, 11.8])
+    let made: [f64; 8] = [1.5, 2.4, 2.9, 3.9, 6.5, 8.9, 8.4, 9.2]
+    let busy = bsgen.num.argmin([(x - want).abs() for x in made])
+    let starts = [i * (t - keep) for i in 0..(n_ticks + t - keep - 1) / (t - keep)]
+    let loud: Vec<f64> = []
+    for t0 in starts {
+        let (a, b) = heard(t0, MELS)
+        loud.push(bsgen.nn.sum(mel.view_of()[a..b]).to_f64() / (b - a).to_f64())
+    }
+    // loud parts look better with a little less going on
+    let calm = bsgen.num.percentile(loud, 50.0)
+    for w in 0..starts.len() {
+        let t0 = starts[w]
+        let (a, b) = heard(t0, MELS)
+        let (sa, sb) = heard(t0, SONG_INPUTS)
+        let x = Vec.filled<u32>(t * CHANNELS, MASK.to_u32())
+        if t0 > 0 { for i in 0..keep * CHANNELS { x[i] = cells[t0 * CHANNELS + i] } }
+        let scene = Scene {
+            cells: x, notes: [v.to_u32() for v in steps.view_of()[t0..t0 + t]], audio: mel.view_of()[a..b].to_vec(), env: [where_.to_u32()], beat0: [t0 / TICKS_PER_BEAT % 4]
+            busy: [(if loud[w] >= calm { std.num.max(busy, 2) - 2 } else { busy }).to_u32()], fade: [2], song: if m.song { extra.view_of()[sa..sb].to_vec() } else { [] }
+        }
+        m.fill(mut scene, mut luck)?
+        for i in 0..t * CHANNELS { cells[t0 * CHANNELS + i] = scene.cells[i] }
+    }
+    repeat_blocks(mut cells, mel, n_beats, alike)
+    let out: Vec<bsgen.Light> = []
+    for i in 0..n_ticks * CHANNELS {
+        if cells[i] == 0 { continue }
+        out.push(bsgen.Light { beat: bsgen.num.round_to((i / CHANNELS).to_f64() / TICKS_PER_BEAT.to_f64() + s.offset, 4), group: TYPES[i % CHANNELS], value: cells[i].to_i64() - 1 })
+    }
+    out
+}
+
+/// Fills in what is open in a scene, a random part of it at a time.
+priv fn Lighter.fill(m: Lighter, mut scene: Scene, mut luck: bsgen.Luck) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let n = scene.cells.len()
+    let open = [c == MASK.to_u32() for c in scene.cells]
+    let total = bsgen.num.count(open, { x => x })
+    for k in 0..STEPS {
+        bsgen.Watch.check()?
+        let g = bsgen.nn.Graph.new(false)
+        let id = m.score(mut g, scene)
+        let scores = g.value(id)
+        let pick = Vec.with_capacity<u32>(n)
+        for i in 0..n { pick.push(draw_value(scores[i * KINDS..(i + 1) * KINDS], i % CHANNELS, luck.next())) }
+        let sure = Vec.with_capacity<f64>(n)
+        for i in 0..n {
+            let u = luck.next()
+            sure.push(if open[i] { u } else { std.f64.INFINITY })
+        }
+        let left = (total.to_f64() * (std.f64.PI / 2.0 * (k + 1).to_f64() / STEPS.to_f64()).cos()).to_i64()
+        let cut = if left > 0 { bsgen.num.sorted(sure)[left.to_u64()] } else { -std.f64.INFINITY }
+        let fix = [open[i] && sure[i] >= cut for i in 0..n]
+        if m.song { one_colour_of(scene.cells, mut pick, fix, mut luck) }
+        for i in 0..n {
+            if !fix[i] { continue }
+            scene.cells[i] = pick[i]
+            open[i] = false
+        }
+    }
+}
+
+fn draw_value(scores: [f32], channel: u64, u: f64) -> u32 {
+    let top = -std.f64.INFINITY
+    for v in 0..KINDS { if valid(channel, v) { top = std.num.max(top, scores[v].to_f64()) } }
+    let p = [if valid(channel, v) { ((scores[v].to_f64() - top) / TEMP).exp() } else { 0.0 } for v in 0..KINDS]
+    let goal = u * bsgen.num.sum(p)
+    let seen: f64 = 0.0
+    for v in 0..KINDS {
+        seen += p[v]
+        if p[v] > 0.0 && seen > goal { return v.to_u32() }
+    }
+    0
+}

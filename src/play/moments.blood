@@ -1,0 +1,102 @@
+/// Moments out of real people's replays, for the replay model to learn from.
+namespace bsgen.player
+
+/// One replay: where its frames are in the file of movements, and how it was played.
+@derive(Copy)
+pub struct Played {
+    pub start: u64
+    pub frames: u64
+    pub t0: f64
+    pub map: u64
+    pub height: f64
+    pub njs: f64
+    pub acc: f64
+    pub val: bool
+}
+
+pub struct Moments {
+    pub file: str
+    pub plays: Vec<Played> = []
+    pub maps: Vec<Course> = []
+    /// Of all plays not held back: how many starts there are up to and with each.
+    sums: Vec<f64> = []
+    mine: Vec<u64> = []
+    /// Stretches with sideways notes, dots, walls or a new start after a break: play, first and last frame.
+    spans: Vec<Vec<(u64, u64, u64)>> = []
+}
+
+pub fn Moments.add_map(mut m: Moments, o: [Thing]) { m.maps.push(Course.new(o)) }
+
+/// One moment to learn from: what was before, what came, and what there was to see.
+pub struct Moment {
+    pub past: Vec<f32>
+    pub future: Vec<f32>
+    pub ints: Vec<u32>
+    pub times: Vec<f32>
+    pub hidden: Vec<bool>
+    pub cond: Vec<f32>
+}
+
+pub fn hard_spans(o: [Thing]) -> [Vec<(f64, f64)>; 4] {
+    let notes = [x for x in o if x.kind <= BLUE]
+    let t = bsgen.num.unique_f([x.time for x in notes])
+    let breaks: Vec<(f64, f64)> = []
+    for i in 1..t.len() { if t[i] - t[i - 1] > 1.0 { breaks.push((t[i - 1] + 0.5, t[i])) } }
+    [
+        [(x.time, x.end) for x in notes if x.dir == 2 || x.dir == 3], [(x.time, x.end) for x in notes if x.dir == 8]
+        [(x.time, x.end) for x in o if x.kind == WALL && x.line < 3 && x.line + x.width > 1], breaks
+    ]
+}
+
+/// Only the plays that are held back, or only the others, ready to draw from.
+pub fn Moments.choose(mut m: Moments, val: bool, hard: bool) {
+    m.mine = [i for i in 0..m.plays.len() if m.plays[i].val == val && m.plays[i].frames > P + F + 1]
+    m.sums = []
+    let s = 0.0f64
+    for i in m.mine {
+        s += (m.plays[i].frames - P - F).to_f64()
+        m.sums.push(s)
+    }
+    m.spans = []
+    if !hard { return }
+    let all: Vec<Vec<(u64, u64, u64)>> = [[], [], [], []]
+    let known = [hard_spans(c.all) for c in m.maps]
+    for i in m.mine {
+        let r = m.plays[i]
+        for k in 0..4u64 {
+            for x in known[r.map][k] {
+                let a = ((x.0 - r.t0) * HZ).trunc().to_i64()
+                let b = ((x.1 - r.t0) * HZ).trunc().to_i64()
+                if a >= P.to_i64() && b < (r.frames - F).to_i64() && b >= a { all[k].push((i, a.to_u64(), b.to_u64())) }
+            }
+        }
+    }
+    all.retain({ x => x.len() > 0 })
+    m.spans = all
+}
+
+/// A random moment, with the chance `hard` one of the hard ones.
+pub fn Moments.draw(m: Moments, conds: u64, hard: f64, mut rng: std.rand.Rng) -> Moment needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (i, s) = (0u64, 0u64)
+    if m.spans.len() > 0 && rng.unit() < hard {
+        let xs: view Vec<(u64, u64, u64)> = m.spans[rng.below(m.spans.len())]
+        let x = xs[rng.below(xs.len())]
+        i = x.0
+        let at = (x.1 + rng.below(x.2 - x.1 + 1)).to_i64() - rng.below(F).to_i64()
+        s = bsgen.num.clip_i(at, P.to_i64(), (m.plays[i].frames - F).to_i64() - 1).to_u64()
+    } else {
+        let k = std.num.min(bsgen.num.search_left(m.sums, rng.unit() * m.sums[m.sums.len() - 1]), m.mine.len() - 1)
+        i = m.mine[k]
+        s = P + rng.below(m.plays[i].frames - F - P)
+    }
+    let r = m.plays[i]
+    let f = std.sys.Fs.open(m.file, .Read)?
+    defer { std.sys.Fs.close_quiet(move f) }
+    let raw = std.sys.Fs.read_exact_at(f, (r.start + s - P) * DIM * 2, (P + F) * DIM * 2)?
+    let all = [bsgen.nn.half(raw[2 * k].to_u16() + raw[2 * k + 1].to_u16() * 256) for k in 0..(P + F) * DIM]
+    let t = r.t0 + s.to_f64() / HZ
+    let (ints, times, hidden) = describe(m.maps[r.map].around(t), t)
+    let cond: Vec<f32> = [r.height.to_f32(), r.njs.to_f32(), ((1.0 - r.acc) * 100.0).to_f32()]
+    cond.truncate(conds)
+    Moment { past: all.view_of()[..P * DIM].to_vec(), future: all.view_of()[P * DIM..].to_vec(), ints, times, hidden, cond }
+}

@@ -1,0 +1,38 @@
+/// Which way every hand is turned at every note: joined to the cut before, or a new cut forehand or backhand.
+namespace bsgen.labeler
+
+pub const JOIN: u8 = 0
+pub const FORE: u8 = 1
+pub const BACK: u8 = 2
+
+/// The place of every note when they are put in order by beat, hand and cell.
+pub fn order(notes: [bsgen.Note]) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..notes.len()]
+    out.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(notes[a].beat, notes[b].beat)
+        if !(first is .Equal) { first } else {
+            let x = (notes[a].color, notes[a].layer * 4 + notes[a].line, a)
+            let y = (notes[b].color, notes[b].layer * 4 + notes[b].line, b)
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+    })
+    out
+}
+
+/// The hands turn over with every cut, and arrows up and down say how they are held.
+pub fn by_rule(notes: [bsgen.Note]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let last: [Option<(f64, bool)>; 2] = [.None, .None]
+    for n in notes {
+        let h = if n.color == 1 { 1u64 } else { 0 }
+        if last[h] is .Some(l) && n.beat - l.0 < 1.0 / 24.0 {
+            out.push(JOIN)
+            continue
+        }
+        let fore = if last[h] is .Some(l) { !l.1 } else { true }
+        if bsgen.rules.is_down(n.dir) { fore = true } else if bsgen.rules.is_up(n.dir) { fore = false }
+        out.push(if fore { FORE } else { BACK })
+        last[h] = .Some((n.beat, fore))
+    }
+    out
+}

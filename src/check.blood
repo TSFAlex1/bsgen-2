@@ -1,0 +1,542 @@
+/// Finds out whether a model trained here really writes better than the original, on songs it didn't learn from.
+///
+/// A model can get better at guessing a mapper's next note and still write worse songs by itself. So both versions write the same songs, and
+/// what counts is how far each ends up from what the human did there. Only a model that comes out ahead is used by itself.
+namespace bsgen.check
+
+const TICKS: i64 = bsgen.tokens.TICKS
+/// How much each of the traits varies between 969 phrases by people from 326 training songs. Fixed, because a few test songs can happen to be
+/// all alike in one of them, which would make the tiniest difference there count for everything.
+const SPREAD: [f64; 11] = [0.0976, 0.171, 0.0755, 0.115, 0.0976, 0.0943, 0.113, 0.319, 0.0806, 0.0821, 0.0394]
+/// Songs; with fewer, luck decides.
+const FEWEST: u64 = 12
+pub const KINDS: [str; 3] = ["rhythm", "map", "player"]
+const PLAY_SECONDS: f64 = 30.0
+pub const VERDICT: [str; 2] = ["test", "val"]
+pub const CHOOSING: [str; 2] = ["tune", "val"]
+/// How much further from people's habits a model may be, as a part, when it breaks clearly fewer rules.
+const GIVE: f64 = 0.03
+/// Mixtures of the original and the trained weights that are tried besides the trained ones as they are.
+const MIXES: [f64; 3] = [0.2, 0.4, 0.7]
+const TUNED_ON: u64 = 40
+/// What one broken rule in 1,000 swings adds to the distance when versions are compared.
+pub const RULE_COST: f64 = 0.005
+
+pub fn name_of(kind: str) -> str { match kind { "rhythm" => "rhythm model", "map" => "map model", _ => "replay model" } }
+
+/// One difficulty per song. The songs kept aside for testing are all newer than bsgen 1.5.3. Half of them ("tune") are for choosing between
+/// models and the other half ("test") only for the last word. Songs held back from training ("val") fill in when those are too few.
+pub fn songs_for(data: str, songs: u64, longest: Option<i64>, split: [str]) -> Vec<bsgen.maps.Diff> needs { std.sys.Fs, std.sys.Env, bsgen.Watch } {
+    choose_songs(bsgen.maps.split(data, "test"), bsgen.maps.split(data, "val"), songs, longest, split)
+}
+
+fn choose_songs(aside: [bsgen.maps.Diff], val: [bsgen.maps.Diff], songs: u64, longest: Option<i64>, split: [str]) -> Vec<bsgen.maps.Diff> {
+    let out: Vec<bsgen.maps.Diff> = []
+    let seen: Map<str, bool> = Map.new()
+    for part in split {
+        if out.len() >= FEWEST { break }
+        let names: Vec<str> = []
+        let by: Map<str, Vec<u64>> = Map.new()
+        let from = if part == "val" { val } else { aside }
+        for i in 0..from.len() {
+            let r: view bsgen.maps.Diff = from[i]
+            if part != "val" && part != (if std.hash.crc32(std.bytes.of_str(r.song)) % 2 == 1 { "tune" } else { "test" }) { continue }
+            if seen.contains_str(r.song) || (longest is .Some(n) && r.n_beats > n) { continue }
+            let had: Vec<u64> = by.get_cloned_str(r.song) ?? []
+            if had.len() == 0 { names.push(r.song.clone()) }
+            had.push(i)
+            let _ = by.insert(r.song.clone(), had)
+        }
+        names.sort_by({ a, b => std.text.cmp(a, b) })
+        let rng = std.rand.seeded(11)
+        let k: u64 = 0
+        for i in bsgen.train.mixed_up(names.len(), mut rng) {
+            if out.len() >= songs { break }
+            let of: Vec<u64> = by.get_cloned_str(names[i]) ?? []
+            of.sort_by({ a, b => bsgen.num.cmp_f(from[a].stars, from[b].stars) })
+            out.push(from[of[k % of.len()]].clone())
+            seen.insert(names[i].clone(), true)
+            k += 1
+        }
+    }
+    out
+}
+
+/// A version of a model: what to call it and where its weights are.
+pub struct Version { pub name: str, pub path: str }
+
+/// What came of every version: a number for each song, the same songs for all, the lower the better, and for map models how many patterns against
+/// the rules there were in 1,000 swings.
+pub struct Far { pub what: str, pub names: Vec<str>, pub far: Vec<Vec<f64>>, pub broken: Vec<Vec<f64>> }
+
+/// Who is told how far it got: a count of songs, each of which stands for `by` of them.
+pub struct Steps { count: Option<bsgen.pace.Count> = .None, by: f64 = 1.0 }
+
+fn Steps.at(mut s: Steps, songs: f64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bsgen.Watch } {
+    let .Some(given) = s.count else { return }
+    let c = given.clone()
+    c.at((songs * s.by).to_u64())
+    s.count = .Some(c)
+}
+
+/// What went wrong while comparing.
+pub enum Trouble { Cant(str), Stopped }
+
+fn unread(what: str) -> Trouble { .Cant("The $what can't be read.") }
+
+// rhythm
+
+/// A whole rhythm next to the one a person wrote for the same song and stars: what it misses, its gaps, how dense it is, how it repeats and
+/// how it follows the loudness.
+fn rhythm_marks(t: [i64], human: [i64], s: bsgen.song.Song, ear: bsgen.rhythm.Ear) -> [f64; 5] {
+    let p = share_near(t, human)
+    let r = share_near(human, t)
+    let (ga, gb) = (gaps_of(t), gaps_of(human))
+    let gaps = 0.0f64
+    for i in 0..ga.len() { gaps += (ga[i] - gb[i]).abs() / 2.0 }
+    [
+        1.0 - 2.0 * p * r / std.num.max(p + r, 1e-9), gaps, (t.len().to_f64() / human.len().to_f64()).ln().abs()
+        (bsgen.rhythm.bar_repeat(t) - bsgen.rhythm.bar_repeat(human)).abs(), (bsgen.rhythm.loud_corr(t, s, ear) - bsgen.rhythm.loud_corr(human, s, ear)).abs()
+    ]
+}
+
+/// The part of `a` that is within a 24th of a beat of something in `b`.
+fn share_near(a: [i64], b: [i64]) -> f64 {
+    let n: u64 = 0
+    for x in a {
+        let i = bsgen.num.search_left_i(b, x)
+        if (i < b.len() && b[i] - x <= 2) || (i > 0 && x - b[i - 1] <= 2) { n += 1 }
+    }
+    n.to_f64() / std.num.max(a.len(), 1).to_f64()
+}
+
+/// How often each length of gap comes up, in quarters of a doubling.
+fn gaps_of(x: [i64]) -> Vec<f64> {
+    let g: Vec<f64> = [bsgen.num.clip((x[i] - x[i - 1]).to_f64() / TICKS.to_f64(), 0.0625, 16.0).log2() for i in 1..x.len()]
+    let n = std.num.max(g.len(), 1).to_f64()
+    [v / n for v in bsgen.num.histogram(g, [-4.0 + 0.25 * i.to_f64() for i in 0..34u64])]
+}
+
+/// Lets a rhythm model write a song the way the app does, and marks it.
+pub fn write_rhythm(m: bsgen.rhythm.Rhythms, move file: bsgen.songfile.SongFile, r: bsgen.maps.Diff, tries: u64, seed: u64) -> Option<[f64; 5]> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let human = bsgen.train.hit_ticks(file.levels[0].notes, r.offset)
+    let s = bsgen.train.along(file, r.offset)
+    let n = std.num.max(r.n_beats, 1).to_u64()
+    let rng = std.rand.seeded(seed)
+    let got = bsgen.rhythm.best_of(m, s, n, [bsgen.rhythm.Ask { stars: r.stars }], tries, mut rng)?
+    if got.len() == 0 || got[0].len() <= 9 || human.len() <= 9 { return .None }
+    .Some(rhythm_marks(bsgen.num.unique(got[0]), human, s, bsgen.rhythm.Ear.new(s, n)))
+}
+
+/// The marks of every version, each song written twice, since luck in one draft is most of the difference. The first version sets the scale.
+fn rhythm_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { Trouble } {
+    let models: Vec<bsgen.rhythm.Rhythms> = []
+    for v in versions { models.push(bsgen.rhythm.load(v.path) catch { _ => fail unread("rhythm model at ${v.path}") }) }
+    let marks: Vec<Vec<[f64; 5]>> = [[] for _ in versions]
+    for k in 0..rows.len() {
+        if bsgen.train.song_of(data, rows[k]) is .Some(file) {
+            let all: Vec<[f64; 5]> = []
+            for m in models {
+                let mean: [f64; 5] = [0.0; 5]
+                let n: f64 = 0.0
+                for seed in [7u64, 8] {
+                    let got = write_rhythm(m, file.clone(), rows[k], 8, seed) catch { _ => fail .Stopped }
+                    if got is .Some(x) {
+                        for j in 0..5u64 { mean[j] += x[j] }
+                        n += 1.0
+                    }
+                }
+                if n > 0.0 { all.push([mean[0] / n, mean[1] / n, mean[2] / n, mean[3] / n, mean[4] / n]) }
+            }
+            if all.len() == models.len() { for i in 0..all.len() { marks[i].push(all[i]) } }
+        }
+        steps.at((k + 1).to_f64())
+        if (k + 1) % 10 == 0 { bsgen.Watch.say("rhythm model: ${k + 1} of ${rows.len()} songs") }
+    }
+    let usual: Vec<f64> = [bsgen.num.mean([x[j] for x in marks[0]]) + 1e-6 for j in 0..5u64]
+    // the root, so that one odd song doesn't decide
+    Far { what: "Distance from the human", names: [v.name.clone() for v in versions], far: [[bsgen.num.mean([(x[j] / usual[j]).sqrt() for j in 0..5u64]) for x in m] for m in marks], broken: [] }
+}
+
+// map
+
+/// What a window looks like, measured without any model: dots, diagonals, sideways, top row, middle row, outer lanes, crossed, travel, turn,
+/// repeats, resets.
+pub fn traits(t: bsgen.critic.Sheet) -> [f64; 11] {
+    let s: [f64; 11] = [0.0; 11]
+    let n: f64 = 0.0
+    let last: Option<u64> = .None
+    let steps: f64 = 0.0
+    for i in 0..t.hand.len() {
+        if t.tick[i] != 1 { continue }
+        let c = t.cont.view_of()[i * bsgen.critic_model.N_CONT..(i + 1) * bsgen.critic_model.N_CONT]
+        let (d, x, cell) = (t.dir[i], t.cell[i] % 4, t.cell[i])
+        n += 1.0
+        let has = [d == 8, d >= 4 && d < 8, d == 2 || d == 3, cell >= 8, cell >= 4 && cell < 8, x == 0 || x == 3, if t.hand[i] == 0 { x >= 2 } else { x <= 1 }]
+        for k in 0..7u64 { if has[k] { s[k] += 1.0 } }
+        s[7] += std.f64.hypot(c[2].to_f64(), c[3].to_f64())
+        if d != 8 { s[8] += (180.0 - std.f64.atan2(c[4].to_f64(), c[5].to_f64()).abs() * 180.0 / std.f64.PI) / 180.0 }
+        if last is .Some(j) {
+            let b = j * bsgen.critic_model.N_CONT
+            steps += 1.0
+            if t.cont[b + 2] == c[2] && t.cont[b + 3] == c[3] { s[9] += 1.0 }
+        }
+        s[10] += c[10].to_f64()
+        last = .Some(i)
+    }
+    for k in 0..11u64 { s[k] /= if k == 9 { std.num.max(steps, 1.0) } else { std.num.max(n, 1.0) } }
+    if n <= 2.0 { s[9] = 0.0 }
+    s
+}
+
+/// How far a model's drafts are from what a person did in the same place: how far each is from the person's, less half of how far they are from
+/// each other. Without that second part, always writing the same average phrase would look best, and people don't do that.
+pub fn apart(human: [f64; 11], drafts: [[f64; 11]]) -> f64 {
+    let n = drafts.len()
+    let sum = 0.0f64
+    for k in 0..11u64 {
+        let (own, each) = (0.0f64, 0.0f64)
+        for a in drafts {
+            own += (a[k] - human[k]).abs() / SPREAD[k]
+            for b in drafts { each += (a[k] - b[k]).abs() / SPREAD[k] }
+        }
+        sum += own / n.to_f64() - each / std.num.max(n * std.num.max(n, 1) - n, 1).to_f64() / 2.0
+    }
+    sum / 11.0
+}
+
+/// How many patterns that BeatLeader and ScoreSaber don't allow, or that mean something else, there are in 1,000 swings of these drafts.
+fn against_rules(move file: bsgen.songfile.SongFile, r: bsgen.maps.Diff, f: bsgen.fakes.Fakes) -> f64 {
+    let s = bsgen.train.along(file, r.offset + f.lo.to_f64())
+    let (bad, n) = (0.0f64, 0.0f64)
+    for w in f.seen {
+        let fresh = s.sec(w.new0) - 0.001
+        for d in w.drafts {
+            let ev = w.prev.clone()
+            ev.append_cloned(d)
+            let (notes, bombs) = bsgen.playtest.of_events(ev, s)
+            if notes.len() == 0 { continue }
+            let (found, swings) = bsgen.meaning.faults(notes, bombs, if r.njs > 0.0 { r.njs } else { 16.0 })
+            for v in found { bad += bsgen.num.count(v, { t => t >= fresh }).to_f64() }
+            n += swings.to_f64() * bsgen.num.count([x.time for x in notes], { t => t >= fresh }).to_f64() / notes.len().to_f64()
+        }
+    }
+    1000.0 * bad / std.num.max(n, 1.0)
+}
+
+/// How far each version's drafts are from the human's phrase in the same place, by plain counts of directions, lanes, rows, travel and repeats.
+/// The critic has no say here: it knows the original model's habits, and marked a deliberately broken model up.
+fn map_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let found: Vec<Vec<Option<(f64, f64)>>> = []
+    for turn in 0..versions.len() {
+        let w = bsgen.fakes.writer(versions[turn].path) catch {
+            bsgen.train.CantTrain { why } => fail .Cant(why.clone())
+            _ => fail unread("pattern plan")
+        }
+        let of: Vec<Option<(f64, f64)>> = []
+        for k in 0..rows.len() {
+            of.push(marks_of(data, rows[k], w)?)
+            steps.at((k + 1 + turn * rows.len()).to_f64() / versions.len().to_f64())
+            if k % 5 == 4 { bsgen.Watch.say("map model: ${k + 1} of ${rows.len()} songs by the ${versions[turn].name} one") }
+        }
+        found.push(of)
+    }
+    let use: Vec<u64> = [k for k in 0..rows.len() if found.view_of().all({ f => !(f[k] is .None) })]
+    Far {
+        what: "Distance from the human's habits", names: [v.name.clone() for v in versions]
+        far: [[(f[k] ?? (0.0, 0.0)).0 for k in use] for f in found], broken: [[(f[k] ?? (0.0, 0.0)).1 for k in use] for f in found]
+    }
+}
+
+fn marks_of(data: str, r: bsgen.maps.Diff, w: bsgen.fakes.Writer) -> Option<(f64, f64)> needs { std.sys.Fs, std.tasks.Tasks, bsgen.Watch } fails { Trouble } {
+    let .Some(file) = bsgen.train.song_of(data, r) else { return .None }
+    let made = bsgen.fakes.write(w, file.clone(), r, bsgen.fakes.WINDOWS, bsgen.fakes.DRAWS) catch { _ => fail .Stopped }
+    let .Some(f) = made else { return .None }
+    let pairs = bsgen.train.pairs_of(file.clone(), r, f)
+    if pairs.len() == 0 { return .None }
+    .Some((bsgen.num.mean([apart(traits(p.0.human), [traits(x) for x in p.0.fakes]) for p in pairs]), against_rules(file, r, f)))
+}
+
+// player
+
+/// Percent of the highest score this play could have had.
+fn points_lost(events: [bsgen.judge.Event]) -> f64 {
+    let most: Vec<bsgen.judge.Event> = [e.clone() for e in events]
+    for e in mut most {
+        e.kind = 0
+        e.before = 1.0
+        e.after = 1.0
+        e.dist = 0.0
+    }
+    100.0 * (1.0 - bsgen.judge.score(events).to_f64() / std.num.max(bsgen.judge.score(most), 1).to_f64())
+}
+
+/// Percent of the points each version loses on half a minute of people's maps, playing with none of the help it gets in the app.
+fn play_far(data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let models: Vec<bsgen.player_model.Player> = []
+    for v in versions { models.push(bsgen.player_model.load(v.path) catch { _ => fail unread("replay model at ${v.path}") }) }
+    let hands = bsgen.train.hands_of() catch { _ => fail unread("model that sees how hands turn") }
+    let far: Vec<Vec<f64>> = [[] for _ in versions]
+    for k in 0..rows.len() {
+        if bsgen.train.song_of(data, rows[k]) is .Some(file) {
+            let all = bsgen.replays.things_of(file.levels[0], .Some(hands))
+            let notes: Vec<f64> = [x.time for x in all if x.kind <= 1]
+            if notes.len() > 0 {
+                let rng = std.rand.seeded(k)
+                let last = notes[notes.len() - 1]
+                let a = notes[rng.below(std.num.max(bsgen.num.search_left(notes, last - PLAY_SECONDS), 1))]
+                let part = [x for x in all if x.time >= a && x.time < a + PLAY_SECONDS]
+                for x in mut part {
+                    x.time -= a - 3.0
+                    x.end = std.num.min(x.end - (a - 3.0), PLAY_SECONDS + 3.0)
+                }
+                let njs = if rows[k].njs > 0.0 { rows[k].njs } else { 16.0 }
+                let f = bsgen.judge.field(part, njs)
+                for i in 0..models.len() {
+                    let luck = bsgen.Luck.seeded(k)
+                    let (m, t0) = bsgen.player.play(models[i], part, njs, bsgen.player.Style { tries: 1 }, .None, mut luck) catch { _ => fail .Stopped }
+                    let moved = bsgen.botplay.from_song_start(m, t0)
+                    far[i].push(points_lost(f.events(moved, 1.6, f.hits(moved))))
+                }
+            }
+        }
+        steps.at((k + 1).to_f64())
+        if k % 5 == 4 { bsgen.Watch.say("replay model: ${k + 1} of ${rows.len()} songs") }
+    }
+    Far { what: "Points lost in percent", names: [v.name.clone() for v in versions], far, broken: [] }
+}
+
+pub fn far(kind: str, data: str, rows: [bsgen.maps.Diff], versions: [Version], mut steps: Steps) -> Far needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    match kind {
+        "rhythm" => rhythm_far(data, rows, versions, mut steps)?
+        "map" => map_far(data, rows, versions, mut steps)?
+        _ => play_far(data, rows, versions, mut steps)?
+    }
+}
+
+// the verdict
+
+/// A mean and how sure it is, from drawing the songs again and again: songs are what varies.
+@derive(Copy)
+pub struct Change { pub mean: f64, pub low: f64, pub high: f64, pub n: u64 }
+
+pub fn spread(x: [f64], sure: f64) -> Change {
+    if x.len() == 0 { return Change { mean: 0.0, low: 0.0, high: 0.0, n: 0 } }
+    let rng = std.rand.seeded(0)
+    // the far ends need more draws
+    let means: Vec<f64> = []
+    for _ in 0..(if sure <= 99.0 { 4000u64 } else { 40000u64 }) {
+        let s = 0.0f64
+        for _ in 0..x.len() { s += x[rng.below(x.len())] }
+        means.push(s / x.len().to_f64())
+    }
+    let m = bsgen.num.sorted(means)
+    Change { mean: bsgen.num.round_to(bsgen.num.mean(x), 4), low: bsgen.num.round_to(bsgen.num.percentile_sorted(m, 50.0 - sure / 2.0), 4), high: bsgen.num.round_to(bsgen.num.percentile_sorted(m, 50.0 + sure / 2.0), 4), n: x.len() }
+}
+
+pub fn Change.json(c: Change) -> str { "{\"mean\":${bsgen.js.number(c.mean)},\"low\":${bsgen.js.number(c.low)},\"high\":${bsgen.js.number(c.high)},\"n\":${c.n}}" }
+
+@derive(Copy)
+pub struct Rules { pub old: f64, pub new: f64, pub change: Change }
+
+pub struct Verdict {
+    /// "better", "same", "worse" or "unsure".
+    pub word: str
+    pub songs: u64
+    pub what: str = ""
+    pub old: f64 = 0.0
+    pub new: f64 = 0.0
+    pub change: Option<Change> = .None
+    pub sure: f64 = 0.0
+    pub closer: f64 = 0.0
+    pub rules: Option<Rules> = .None
+    /// Whether the pattern rules decided.
+    pub by_rules: bool = false
+}
+
+pub fn Verdict.json(v: Verdict, stamp: Option<str>) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("verdict", v.word)
+    o.count("songs", v.songs)
+    if v.change is .Some(c) {
+        o.text("name", v.what)
+        o.num("old", v.old)
+        o.num("new", v.new)
+        o.raw("change", c.json())
+        o.num("sure", v.sure)
+        o.num("closer", v.closer)
+    }
+    if v.rules is .Some(r) { o.raw("rules", "{\"old\":${bsgen.js.number(r.old)},\"new\":${bsgen.js.number(r.new)},\"change\":${r.change.json()}}") }
+    if v.by_rules { o.text("by", "rules") }
+    if stamp is .Some(s) { o.text("stamp", s) }
+    o.done()
+}
+
+/// How often this run checks one model at most. Every look is another chance to be lucky, so each has to clear a higher bar.
+pub fn looks() -> f64 needs { std.sys.Env } {
+    let n = std.sys.Env.var_non_empty("BSGEN2_LOOKS") ?? return 1.0
+    std.num.max(std.num.parse_f64(n) ?? 1.0, 1.0)
+}
+
+fn less(a: [f64], b: [f64]) -> Vec<f64> { [a[i] - b[i] for i in 0..std.num.min(a.len(), b.len())] }
+
+pub fn verdict(what: str, old: [f64], new: [f64], looks: f64) -> Verdict {
+    if old.len() < FEWEST { return Verdict { word: "unsure", songs: old.len() } }
+    let sure = 100.0 - 5.0 / looks
+    let c = spread(less(new, old), sure)
+    let (a, b) = (bsgen.num.mean(old), bsgen.num.mean(new))
+    Verdict {
+        word: if c.high < 0.0 { "better" } else if c.low > 0.0 { "worse" } else { "same" }, songs: old.len(), what: what.clone(), old: bsgen.num.round_to(a, 4), new: bsgen.num.round_to(b, 4)
+        change: .Some(c), sure: bsgen.num.round_to(sure, 2), closer: bsgen.num.round_to(100.0 * (1.0 - b / std.num.max(a, 1e-9)), 1)
+    }
+}
+
+/// The verdict of a map model once the pattern rules count as well: clearly fewer broken ones make an otherwise equal model better, and clearly
+/// more take a win away.
+pub fn with_rules(move got: Verdict, old: [f64], new: [f64], looks: f64) -> Verdict {
+    let .Some(far) = got.change else { return got }
+    if old.len() != got.songs { return got }
+    let c = spread(less(new, old), 100.0 - 2.5 / looks)
+    got.rules = .Some(Rules { old: bsgen.num.round_to(bsgen.num.mean(old), 2), new: bsgen.num.round_to(bsgen.num.mean(new), 2), change: c })
+    if got.word == "same" && c.high < 0.0 && far.high < GIVE * got.old {
+        got.word = "better"
+        got.by_rules = true
+    } else if got.word == "better" && c.low > 0.0 {
+        got.word = "same"
+        got.by_rules = true
+    }
+    got
+}
+
+// mixtures
+
+/// Weights that lie between the original's (0) and the trained ones (1).
+fn mixed(kind: str, first: bsgen.nn.Params, path: str, share: f64, to: str) needs { std.sys.Fs } fails { Trouble } {
+    let (p, about) = bsgen.nn.open_model(path) catch { _ => fail unread("trained ${name_of(kind)}") }
+    for i in 0..p.all.len() {
+        let k = first.at.get_str(p.names[i]) ?? continue
+        if first.all[k].data.len() != p.all[i].data.len() { continue }
+        for j in 0..p.all[i].data.len() { p.all[i].data[j] = (first.all[k].data[j].to_f64() * (1.0 - share) + p.all[i].data[j].to_f64() * share).to_f32() }
+    }
+    bsgen.train.save(to, p, bsgen.train.with_facts(about, [("mix", bsgen.js.number(share))])) catch { _ => fail .Cant("The mixtures can't be written to disk.") }
+}
+
+/// The original as a trained model has it: a rhythm model that is trained hears more than the original did.
+fn original(kind: str) -> bsgen.nn.Params needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let path = base_of(kind)?
+    if kind == "rhythm" { return bsgen.nn.join_attention((bsgen.train.with_detail(path) catch { _ => fail unread("original rhythm model") }).p) }
+    (bsgen.nn.open_model(path) catch { _ => fail unread("original ${name_of(kind)}") }).0
+}
+
+/// Training makes a model better at some things and lets it forget others, and weights between the two are often better than either. So a few
+/// mixtures and the trained model write new songs, and the closest one is kept. They have to be new: on songs like the ones it learned from, a
+/// fully trained rhythm model looked 20% closer to people than the original, and on newer songs it was 24% further off.
+fn best_mix(kind: str, data: str, mut steps: Steps) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let best = bsgen.hub.trained(kind)
+    let rows = songs_for(data, TUNED_ON, if kind == "rhythm" { .Some(500) } else { .None }, CHOOSING)
+    if rows.len() < FEWEST { return }
+    bsgen.Watch.say("Looking for the best mixture of the original and the trained ${name_of(kind)}")
+    let folder = "${bsgen.paths.runs()}/$kind/mixes"
+    std.sys.Fs.make_dir_all(folder) catch { _ => fail .Cant("The mixtures can't be written to disk.") }
+    defer { std.sys.Fs.remove_tree(folder) ?? () }
+    let first = original(kind)?
+    let base = base_of(kind)?
+    let versions: Vec<Version> = [Version { name: "original", path: base }]
+    for share in MIXES {
+        let n = bsgen.num.round_i(100.0 * share)
+        mixed(kind, first, best, share, "$folder/$n.safetensors")?
+        versions.push(Version { name: "$n% trained", path: "$folder/$n.safetensors" })
+    }
+    versions.push(Version { name: "fully trained", path: best.clone() })
+    let f = far(kind, data, rows, versions, mut steps)?
+    if f.far[0].len() == 0 { return }
+    let cost: Vec<f64> = [bsgen.num.mean(f.far[i]) + if i < f.broken.len() { RULE_COST * bsgen.num.mean(f.broken[i]) } else { 0.0 } for i in 0..versions.len()]
+    let told: Vec<str> = ["${versions[i].name} ${bsgen.num.fixed(cost[i], 3)}" for i in 0..cost.len()]
+    bsgen.Watch.say("${f.what} on songs kept for choosing: ${std.text.join(told, ", ")}")
+    let win = 1 + bsgen.num.argmin(cost.view_of()[1..])
+    if versions[win].path == best {
+        bsgen.Watch.say("Using the fully trained one")
+        return
+    }
+    for tail in [".json", ".safetensors"] { std.sys.Fs.rename(versions[win].path.replace(".safetensors", tail), best.replace(".safetensors", tail)) catch { _ => fail .Cant("The mixtures can't be written to disk.") } }
+    bsgen.Watch.say("Using the mixture that is ${versions[win].name}")
+}
+
+fn base_of(kind: str) -> str needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    bsgen.hub.base(kind) catch {
+        bsgen.NoWeb { why, .. } => fail .Cant(why.clone())
+        bsgen.Stopped {} => fail .Stopped
+        std.sys.IoError { .. } => fail .Cant("The original ${name_of(kind)} can't be written to disk.")
+    }
+}
+
+fn says(word: str) -> str {
+    match word {
+        "better" => "does better than the original, so the app uses it from now on."
+        "same" => "doesn't do clearly better than the original, so the app keeps using the original."
+        "worse" => "does worse than the original, so the app keeps using the original."
+        _ => "can't be judged: that takes at least $FEWEST test songs. Download more maps. Until then the app uses the original."
+    }
+}
+
+fn signed(x: f64) -> str { if x < 0.0 { bsgen.num.fixed(x, 3) } else { "+${bsgen.num.fixed(x, 3)}" } }
+
+/// Checks the models trained here, only those without a result yet if `missing`, or the one saved model with the id `saved`. Gives how many.
+pub fn run(kinds: Vec<str>, songs: u64, data: str, saved: Option<str>, missing: bool) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let card: Option<bsgen.kept.Card> = .None
+    let todo = kinds.clone()
+    if saved is .Some(id) {
+        let c = bsgen.kept.card(id) catch { bsgen.shelf.No { why } => fail .Cant(why.clone()) }
+        if !["rhythm", "map", "player"].to_vec().contains(c.kind) { fail .Cant("Only rhythm, map and replay models are checked against the original.") }
+        todo = [c.kind.clone()]
+        card = .Some(c)
+    }
+    let done: u64 = 0
+    for turn in 0..todo.len() {
+        let kind = todo[turn].clone()
+        let best = if card is .Some(c) { bsgen.kept.weights(c) } else { bsgen.hub.trained(kind) }
+        if !bsgen.hub.is_file(best) || (card is .None && missing && !(bsgen.hub.checked(kind) is .None)) { continue }
+        let stamp: str = bsgen.hub.stamp(best) catch { _ => fail unread("trained ${name_of(kind)}") }
+        let rows = songs_for(data, songs, if kind == "rhythm" { .Some(700) } else { .None }, VERDICT)
+        bsgen.Watch.say("Checking the ${name_of(kind)} on ${rows.len()} songs it didn't learn from")
+        let after = 0.0f64
+        for k in todo.view_of()[turn + 1..] { if bsgen.hub.is_file(bsgen.hub.trained(k)) && !(missing && !(bsgen.hub.checked(k) is .None)) { after += bsgen.pace.checking(k, songs.to_f64()) } }
+        let steps = Steps { count: .Some(bsgen.pace.Count.new("check_$kind", rows.len(), 0, after, "check")) }
+        let got = Verdict { word: "unsure", songs: rows.len() }
+        if rows.len() >= FEWEST {
+            let base = base_of(kind)?
+            let f = far(kind, data, rows, [Version { name: "original", path: base }, Version { name: "new", path: best.clone() }], mut steps)?
+            got = verdict(f.what, f.far[0], f.far[1], looks())
+            if f.broken.len() == 2 { got = with_rules(got, f.broken[0], f.broken[1], looks()) }
+        }
+        if steps.count is .Some(c) { c.done(rows.len()) }
+        done += 1
+        if card is .Some(c) { bsgen.kept.set_check(c.id, got.json(.None)) catch { _ => fail .Cant("The result can't be written to disk.") } } else {
+            bsgen.paths.write(best.replace("best.safetensors", "check.json"), got.json(.Some(stamp))) catch { _ => fail .Cant("The result can't be written to disk.") }
+        }
+        if got.change is .Some(c) {
+            bsgen.Watch.say("${got.what}: ${bsgen.num.fixed(got.old, 3)} before, ${bsgen.num.fixed(got.new, 3)} now, change ${signed(c.mean)} (${bsgen.num.g(got.sure)}% interval ${signed(c.low)} to ${signed(c.high)}). Lower is better.")
+        }
+        if got.rules is .Some(r) { bsgen.Watch.say("Patterns against the rules in 1,000 swings: ${bsgen.num.fixed(r.old, 1)} before, ${bsgen.num.fixed(r.new, 1)} now.") }
+        let clear = got.word == "better" || got.word == "worse"
+        bsgen.Watch.say(if !(card is .None) && got.word != "unsure" { "This ${name_of(kind)} is ${if clear { got.word } else { "not clearly better or worse" }} next to the original." } else { "The ${name_of(kind)} trained here ${says(got.word)}" })
+    }
+    done
+}
+
+/// The last thing a trainer does, when it trained the model the app would use.
+pub fn after_training(out: str, kind: str, data: str, mix: bool) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Trouble } {
+    let best = bsgen.hub.trained(kind)
+    if out != "${bsgen.paths.runs()}/$kind" || !bsgen.hub.is_file(best) { return }
+    if !(bsgen.hub.checked(kind) is .None) {
+        // this training didn't get past the model that was here before
+        bsgen.Watch.say("The ${name_of(kind)} did not improve this time, so nothing changes.")
+        return
+    }
+    if mix {
+        // five versions here, two in the check
+        let steps = Steps { count: .Some(bsgen.pace.Count.new("check_$kind", TUNED_ON * (MIXES.len() + 2) / 2, 0, bsgen.pace.checking(kind, bsgen.pace.CHECKED), "check")), by: (MIXES.len() + 2).to_f64() / 2.0 }
+        best_mix(kind, data, mut steps)?
+    }
+    let _ = run([kind.clone()], bsgen.pace.CHECKED.to_u64(), data, .None, false)?
+}

@@ -1,0 +1,59 @@
+/// Numbers the original Python app gave for the same input, for the tests to compare with.
+namespace bsgen.golden
+
+pub fn open(name: str) -> bsgen.nn.Params needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } {
+    bsgen.nn.load_safetensors("tests/golden/$name.safetensors")?
+}
+
+pub fn list(p: bsgen.nn.Params, name: str) -> Vec<f32> {
+    let .Some(i) = p.at.get_cloned_str(name) else { return [] }
+    p.all[i].data.clone()
+}
+
+pub fn ids(p: bsgen.nn.Params, name: str) -> Vec<u32> { [x.to_u32() for x in list(p, name)] }
+
+/// The biggest difference between two lists; endless when their lengths differ.
+pub fn far(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() { return std.f32.INFINITY }
+    let most: f32 = 0.0
+    for i in 0..a.len() {
+        let d = (a[i] - b[i]).abs()
+        if !(d <= most) { most = d }
+    }
+    most
+}
+
+/// Where two pieces of JSON differ by more than `by`, and how; empty when they don't.
+pub fn unlike(a: std.json.Value, b: std.json.Value, by: f64, at: str) -> str {
+    if a.is_number() && b.is_number() {
+        let (x, y) = (a.as_f64() ?? 0.0, b.as_f64() ?? 0.0)
+        return if (x - y).abs() <= by * std.num.max(1.0, y.abs()) { "" } else { "$at is $x, not $y" }
+    }
+    if a.is_object() && b.is_object() {
+        for k in bsgen.js.keys(b) {
+            let .Some(y) = b.get_view(k) else { continue }
+            let .Some(x) = a.get_view(k) else { return "$at has no $k" }
+            let s = unlike(x, y, by, "$at.$k")
+            if s.len() > 0 { return s }
+        }
+        return if a.len() == b.len() { "" } else { "$at has more than it should" }
+    }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return "$at has ${a.len()} parts, not ${b.len()}" }
+        let (x, y) = (bsgen.js.items(a), bsgen.js.items(b))
+        for i in 0..x.len() {
+            let s = unlike(x[i], y[i], by, "$at[$i]")
+            if s.len() > 0 { return s }
+        }
+        return ""
+    }
+    if a.encode() == b.encode() { "" } else { "$at is ${a.encode()}, not ${b.encode()}" }
+}
+
+/// The largest gap between two rows of numbers; infinite when one is longer.
+pub fn gap(a: [f64], b: [f64]) -> f64 {
+    if a.len() != b.len() { return std.f64.INFINITY }
+    let most: f64 = 0.0
+    for i in 0..a.len() { most = std.num.max(most, if a[i] == b[i] { 0.0 } else { (a[i] - b[i]).abs() }) }
+    most
+}

@@ -1,0 +1,201 @@
+/// The model that knows how people turn their hands through a map.
+namespace bsgen.labeler
+
+const SPAN: u64 = 512
+const N_CONT: u64 = 6
+
+pub struct Labeler {
+    p: bsgen.nn.Params
+    d: u64
+    heads: u64
+    hand: u64
+    cell: u64
+    dir: u64
+    cont1: bsgen.nn.Lin
+    cont2: bsgen.nn.Lin
+    pos: u64
+    body: Vec<bsgen.nn.Block>
+    norm: bsgen.nn.Lin
+    out: bsgen.nn.Lin
+}
+
+pub fn Labeler.build(move given: bsgen.nn.Params, layers: u64, heads: u64) -> Labeler fails { bsgen.nn.BadModel } {
+    let p = bsgen.nn.split_attention(given)
+    p.prepare()
+    let .Some(i) = p.at.get_cloned_str("hand.weight") else { fail bsgen.nn.BadModel { why: "this is no model for how hands turn" } }
+    let d = p.all[i].cols()
+    let hand = p.find("hand.weight", [2, d])?
+    let cell = p.find("cell.weight", [12, d])?
+    let dir = p.find("dir.weight", [9, d])?
+    let cont1 = p.lin("cont.0", d, N_CONT)?
+    let cont2 = p.lin("cont.2", d, d)?
+    let pos = p.find("pos", [SPAN, d])?
+    let body = [p.torch_block("enc.layers.$k", d, false)? for k in 0..layers]
+    let norm = p.norm("out.0", d)?
+    let out = p.lin("out.1", 3, d)?
+    Labeler { p, d, heads, hand, cell, dir, cont1, cont2, pos, body, norm, out }
+}
+
+/// The model bsgen comes with has six layers of four heads.
+pub fn load(path: str) -> Labeler needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel } { Labeler.build(bsgen.nn.load_safetensors(path)?, 6, 4)? }
+
+fn gap(x: f64) -> f32 { (1.0 + bsgen.num.clip(x, 0.0, 60.0) * 8.0).ln().to_f32() }
+
+/// Times since the hand's note before and to its next one, and since any note, in beats and seconds.
+fn rests(notes: [bsgen.Note]) -> Vec<f32> {
+    let n = notes.len()
+    let out = Vec.filled(n * N_CONT, 0.0f32)
+    let last: [Option<u64>; 2] = [.None, .None]
+    for i in 0..n {
+        let x = notes[i]
+        let h = if x.color == 1 { 1u64 } else { 0 }
+        out[i * 6] = gap(4.0)
+        out[i * 6 + 1] = gap(2.0)
+        out[i * 6 + 2] = gap(4.0)
+        out[i * 6 + 3] = gap(2.0)
+        if last[h] is .Some(j) {
+            let (b, s) = (gap(x.beat - notes[j].beat), gap(x.time - notes[j].time))
+            out[i * 6] = b
+            out[i * 6 + 1] = s
+            out[j * 6 + 2] = b
+            out[j * 6 + 3] = s
+        }
+        last[h] = .Some(i)
+        out[i * 6 + 4] = if i > 0 { gap(x.beat - notes[i - 1].beat) } else { gap(4.0) }
+        out[i * 6 + 5] = if i > 0 { gap(x.time - notes[i - 1].time) } else { gap(2.0) }
+    }
+    out
+}
+
+/// Scores of joining, forehand and backhand for every note. The notes have to be in `order`.
+fn Labeler.scores(m: Labeler, notes: [bsgen.Note]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = notes.len()
+    let cont = rests(notes)
+    let out = Vec.filled(n * 3, 0.0f32)
+    let best = Vec.filled(n, -1i64)
+    let start: u64 = 0
+    let g = bsgen.nn.Graph.new(false)
+    while n > 0 {
+        let end = std.num.min(start + SPAN, n)
+        g.clear()
+        let part = notes[start..end]
+        let c = g.input(end - start, N_CONT, cont.view_of()[start * N_CONT..end * N_CONT].to_vec())
+        let c1 = g.lin(m.p, c, m.cont1)
+        let c2 = g.gelu(c1)
+        let x = g.lin(m.p, c2, m.cont2)
+        x = g.embed_add(m.p, x, m.hand, [bsgen.num.clip_i(a.color, 0, 1).to_u32() for a in part])
+        x = g.embed_add(m.p, x, m.cell, [bsgen.num.clip_i(a.layer * 4 + a.line, 0, 11).to_u32() for a in part])
+        x = g.embed_add(m.p, x, m.dir, [bsgen.num.clip_i(a.dir, 0, 8).to_u32() for a in part])
+        x = g.place(m.p, x, m.pos, 1, 0)
+        for b in m.body { x = g.block(m.p, b, x, .None, bsgen.nn.Look { batch: 1, heads: m.heads }) }
+        x = g.norm(m.p, x, m.norm.w, m.norm.b)
+        x = g.lin(m.p, x, m.out)
+        let y = g.value(x)
+        for i in start..end {
+            // where two stretches overlap, the one that sees further to both sides counts
+            let centre = std.num.min(i - start, end - 1 - i).to_i64()
+            if centre <= best[i] { continue }
+            best[i] = centre
+            for k in 0..3u64 { out[i * 3 + k] = y[(i - start) * 3 + k] }
+        }
+        if end == n { break }
+        start = if start + SPAN / 2 + SPAN <= n { start + SPAN / 2 } else { n - SPAN }
+    }
+    out
+}
+
+/// How the hands are turned at every note, whatever order the notes are in.
+pub fn Labeler.label(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<u8> needs { std.tasks.Tasks } { m.turns(notes, bombs, true) }
+
+/// The same, `calm` or not: whether hands are also kept from cutting the same way twice within half a second.
+pub fn Labeler.turns(m: Labeler, notes: [bsgen.Note], bombs: [bsgen.Bomb], calm: bool) -> Vec<u8> needs { std.tasks.Tasks } {
+    let at = order(notes)
+    let sorted = [notes[i] for i in at]
+    let scores = m.scores(sorted)
+    let rule = by_rule(sorted)
+    let lab: Vec<u8> = []
+    for i in 0..sorted.len() {
+        let l = JOIN
+        for k in 1..3u8 { if scores[i * 3 + k.to_u64()] > scores[i * 3 + l.to_u64()] { l = k } }
+        // a dot says nothing, so there the hands just take turns
+        if sorted[i].dir == 8 && l != JOIN && rule[i] != JOIN { l = rule[i] }
+        lab.push(l)
+    }
+    if calm { slow_resets(sorted, mut lab, scores, bombs) }
+    let out = Vec.filled(notes.len(), JOIN)
+    for i in 0..at.len() { out[at[i]] = lab[i] }
+    out
+}
+
+const QUICK_RESET_S: f64 = 0.5
+const QUICK_RESET_COST: f64 = 4.0
+
+/// Turns hands the other way where they would have to cut the same way twice within half a second.
+fn slow_resets(notes: [bsgen.Note], mut lab: Vec<u8>, scores: [f32], bombs: [bsgen.Bomb]) {
+    let bt = bsgen.num.sorted([b.time for b in bombs])
+    for hand in 0..2i64 {
+        let first: Vec<u64> = []
+        let gaps: Vec<f64> = []
+        let last: f64 = 0.0
+        for i in 0..notes.len() {
+            if notes[i].color != hand { continue }
+            if lab[i] != JOIN {
+                if first.len() > 0 { gaps.push(if bsgen.num.search_left(bt, notes[i].time) > bsgen.num.search_right(bt, last) { std.f64.INFINITY } else { notes[i].time - last }) }
+                first.push(i)
+            }
+            last = notes[i].time
+        }
+        if first.len() < 2 { continue }
+        let back: Vec<[u64; 2]> = [[0, 0] for _ in first]
+        let total: [f64; 2] = [0.0, 0.0]
+        for k in 0..first.len() {
+            let i = first[k]
+            let given = scores[i * 3 + lab[i].to_u64()]
+            let cost: [f64; 2] = [std.num.max(given - scores[i * 3 + 1], 0.0).to_f64(), std.num.max(given - scores[i * 3 + 2], 0.0).to_f64()]
+            if k == 0 {
+                total = cost
+                continue
+            }
+            let reset = if gaps[k - 1] < QUICK_RESET_S { QUICK_RESET_COST } else { 0.0 }
+            let new: [f64; 2] = [0.0, 0.0]
+            for f in 0..2u64 {
+                let a = total[0] + if f == 0 { reset } else { 0.0 }
+                let b = total[1] + if f == 1 { reset } else { 0.0 }
+                back[k][f] = if b < a { 1 } else { 0 }
+                new[f] = std.num.min(a, b) + cost[f]
+            }
+            total = new
+        }
+        let f: u64 = if total[1] < total[0] { 1 } else { 0 }
+        let k = first.len()
+        while k > 0 {
+            k -= 1
+            lab[first[k]] = if f == 1 { BACK } else { FORE }
+            f = back[k][f]
+        }
+    }
+}
+
+/// Puts every note to a swing, and adds the swings back that a hand must do between two cuts the same way. For every note its swing;
+/// for every swing its hand, whether it is forehand, and its beat.
+pub fn to_swings(notes: [bsgen.Note], lab: [u8], offset: f64) -> (Vec<Option<u64>>, Vec<(i64, bool, f64)>) {
+    let owner: Vec<Option<u64>> = []
+    let swings: Vec<(i64, bool, f64)> = []
+    let now: [Option<(u64, bool, f64)>; 2] = [.None, .None]
+    for i in 0..notes.len() {
+        let n = notes[i]
+        let h = if n.color == 1 { 1u64 } else { 0 }
+        let fore = lab[i] != BACK
+        if now[h] is .Some(c) {
+            if lab[i] == JOIN {
+                owner.push(.Some(c.0))
+                continue
+            }
+            if c.1 == fore { swings.push((n.color, !fore, bsgen.num.round_i(((c.2 + n.beat) / 2.0 - offset) * 48.0).to_f64() / 48.0 + offset)) }
+        }
+        swings.push((n.color, fore, n.beat))
+        owner.push(.Some(swings.len() - 1))
+        now[h] = .Some((swings.len() - 1, fore, n.beat))
+    }
+    (owner, swings)
+}

@@ -1,0 +1,474 @@
+/// The app over the questions its pages ask, each test with a folder of its own.
+namespace bsgen.app_check
+
+const NAME: str = "thefirst.0123456789ab.bsenv.gz"
+
+fn env(home: str) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from([("BSGEN_MODELS", "tests/golden/base"), ("BSGEN2_ROOT", "."), ("BSGEN2_HOME", home.clone()), ("HOME", "$home/me"), ("PATH", "/usr/local/bin:/usr/bin:/bin"), ("TMPDIR", "/tmp")])?
+}
+
+/// A folder that nothing else uses.
+fn place(name: str) -> str needs { std.sys.Clock } { "/tmp/bsgen2_tests/$name-${std.sys.Clock.wall().ns}" }
+
+fn room() -> std.sync.Mutex<bsgen.room.Room> { std.sync.Mutex.new(bsgen.room.Room.new("x", 7860)) }
+
+/// What came back: the number, the text and the whole answer.
+struct Got { status: u16, text: str, reply: bsgen.wire.Reply }
+
+fn Got.json(g: Got) -> std.json.Value { bsgen.js.parse(g.text) ?? std.json.Value.from_i64(0) }
+fn Got.why(g: Got) -> str { bsgen.js.text_or(g.json(), "detail", "") }
+fn Got.head(g: Got, name: str) -> str {
+    for h in g.reply.heads { if h.0 == name { return h.1.clone() } }
+    ""
+}
+
+fn read(r: bsgen.wire.Reply) -> Got needs { std.sys.Fs } {
+    let bytes: Vec<u8> = match r.body {
+        .Bytes(b) => b.clone()
+        .File { path, from, len, .. } => {
+            let all: Vec<u8> = std.sys.Fs.read(path) catch { _ => [] }
+            all.view_of()[from..from + len].to_vec()
+        }
+    }
+    Got { status: r.status, text: std.text.from_utf8_lossy(bytes.view_of()), reply: r.clone() }
+}
+
+fn send(m: std.sync.Mutex<bsgen.room.Room>, method: str, target: str, body: str, change: |mut bsgen.wire.Ask| -> ()) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+    let a = bsgen.wire.Ask.new(method, target)
+    a.host = "127.0.0.1:7860"
+    a.kind = "application/json"
+    a.body = std.bytes.of_str(body)
+    change(mut a)
+    read(bsgen.routes.answer(m, a))
+}
+
+fn get(m: std.sync.Mutex<bsgen.room.Room>, target: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } { send(m, "GET", target, "", { mut a => { a.here = true } }) }
+
+fn post(m: std.sync.Mutex<bsgen.room.Room>, target: str, body: str) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } { send(m, "POST", target, body, { mut a => { a.here = true } }) }
+
+/// Sends a file the way a form does.
+fn upload(m: std.sync.Mutex<bsgen.room.Room>, target: str, field: str, name: str, data: [u8]) -> Got needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, bsgen.Web } {
+    let body = std.bytes.of_str("--XYZ\r\nContent-Disposition: form-data; name=\"$field\"${if name.len() > 0 { "; filename=\"$name\"" } else { "" }}\r\nContent-Type: application/octet-stream\r\n\r\n")
+    body.append_copy(data.to_vec())
+    body.append_copy(std.bytes.of_str("\r\n--XYZ--\r\n"))
+    let a = bsgen.wire.Ask.new("POST", target)
+    a.host = "127.0.0.1:7860"
+    a.kind = "multipart/form-data; boundary=XYZ"
+    a.body = body
+    read(bsgen.routes.answer(m, a))
+}
+
+/// A map with two notes in two difficulties.
+fn zipped(title: str) -> Vec<u8> fails { zip.Error } {
+    let level = "{\"_version\":\"2.0.0\",\"_notes\":[{\"_time\":4,\"_lineIndex\":1,\"_lineLayer\":0,\"_type\":0,\"_cutDirection\":1},{\"_time\":8,\"_lineIndex\":2,\"_lineLayer\":0,\"_type\":1,\"_cutDirection\":1}],\"_obstacles\":[],\"_events\":[]}"
+    let maps = std.text.join(["{\"_difficulty\":\"$d\",\"_difficultyRank\":5,\"_beatmapFilename\":\"$d.dat\",\"_noteJumpMovementSpeed\":16,\"_noteJumpStartBeatOffset\":0}" for d in ["Hard", "Expert"]], ",")
+    packed([
+        ("Info.dat", "{\"_version\":\"2.0.0\",\"_songName\":${bsgen.js.quoted(title)},\"_beatsPerMinute\":120,\"_songFilename\":\"song.egg\",\"_coverImageFilename\":\"cover.jpg\",\"_difficultyBeatmapSets\":[{\"_beatmapCharacteristicName\":\"Standard\",\"_difficultyBeatmaps\":[$maps]}]}")
+        ("Hard.dat", level.clone()), ("Expert.dat", level), ("song.egg", "x")
+    ])?
+}
+
+fn packed(files: [(str, str)]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    for f in files { z.put(f.0, std.bytes.of_str(f.1), .Deflated)? }
+    z.to_bytes()
+}
+
+fn names(folder: str) -> str needs { std.sys.Fs } {
+    let all: Vec<str> = [f.name.clone() for f in bsgen.paths.files(folder)]
+    all.sort_by({ a, b => std.text.cmp(a, b) })
+    std.text.join(all, "|")
+}
+
+test "pages, settings and models are served" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("pages")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            assert get(m, "/").text.contains("BSGen 2")
+            for p in ["style.css", "js/app.js", "js/viewer.js", "fonts/barlow-latin-400-normal.woff2"] { assert get(m, "/$p").status == 200 }
+            assert get(m, "/../package.blood").status == 404
+            assert get(m, "/%2e%2e/package.blood").status == 404
+            let meta = get(m, "/api/meta").json()
+            assert bsgen.js.list(meta, "difficulties").len() == 5
+            assert bsgen.js.list(meta, "njs").len() == 33
+            assert bsgen.js.list(meta, "presets").len() > 5
+            let models = post(m, "/api/models", "{\"critic\":\"base\"}").json()
+            assert bsgen.js.list(models, "models").view_of().any({ x => bsgen.js.text_or(x, "kind", "") == "critic" && bsgen.js.text_or(x, "using", "") == "base" })
+            let train = get(m, "/api/train").json()
+            assert bsgen.js.int_or(train, "maps", -1) == 0
+            assert std.text.join([bsgen.js.text_or(s, "id", "") for s in bsgen.js.list(train, "steps")], " ") == "data replays rhythm map phrases player check fakes critic"
+            let about = get(m, "/api/about").json()
+            assert bsgen.js.int_or(about, "settings", 0) > 40
+            assert bsgen.js.list(about, "patterns").len() == 7
+            assert bsgen.js.list(about, "sites").len() == 2
+        }
+    }
+}
+
+test "other sites and other computers can't drive the app" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("others")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            for o in ["http://evil.example", "https://replayer.beatleader.com", "null"] { assert send(m, "POST", "/api/train/data", "{}", { mut a => { a.origin = .Some(o.clone()) } }).status == 403 }
+            assert send(m, "GET", "/api/meta", "", { mut a => { a.host = "evil.example" } }).status == 403
+            assert send(m, "GET", "/api/options", "", { mut a => { a.here = false } }).status == 200
+            for p in ["options", "options/show/home", "options/clear-songs", "library/x/game", "restart", "update"] { assert send(m, "POST", "/api/$p", "{}", { mut a => { a.here = false } }).status == 403 }
+            assert post(m, "/api/options/show/etc", "").status == 404
+            for n in ["..%2F..%2Fetc%2Fpasswd", "%2e%2e", "nope", "a%00b"] { assert get(m, "/api/library/$n/zip").status == 404 }
+            std.sys.Fs.write("${bsgen.paths.library()}/one.zip", std.bytes.of_str("0123456789"))?
+            std.sys.Fs.write("${bsgen.paths.library()}/one Expert.bsor", std.bytes.of_str("0123456789"))?
+            let w = get(m, "/api/library/one/watch/Expert").json()
+            assert bsgen.js.text_or(w, "state", "") == "ready"
+            assert get(m, "/${bsgen.js.text_or(w, "replay", "")}").text == "0123456789"
+            assert get(m, "/api/library/one/zip").head("Access-Control-Allow-Origin") == ""
+            assert bsgen.js.text_or(get(m, "/api/library/one/watch/Hard").json(), "state", "") == "none"
+            assert send(m, "GET", "/api/library/one/zip", "", { mut a => { a.range = "bytes=2-4" } }).text == "234"
+        }
+    }
+}
+
+test "bad files are explained" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("bad")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let r = upload(m, "/api/songs", "file", "notes.txt", [104, 105])
+            assert r.status == 400 && r.why().contains("isn't supported")
+            assert upload(m, "/api/library", "file", "a.zip", packed([("a.txt", "x")])?).status == 400
+            assert upload(m, "/api/replays", "file", "a.zip", [1, 2, 3]).status == 400
+            assert upload(m, "/api/models/import", "file", "a.bsmodel", [1, 2, 3]).status == 400
+            assert upload(m, "/api/jobs", "request", "", std.bytes.of_str("{\"levels\":[{\"name\":\"Hard\",\"stars\":5}]}")).status >= 400
+            assert upload(m, "/api/youtube/cookies", "file", "c.txt", [104, 105]).status == 400
+        }
+    }
+}
+
+test "the settings of the app are kept, checked and reset" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("options")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let first = bsgen.options.Options {}.json()
+            assert bsgen.options.get().json() == first
+            assert post(m, "/api/options", "{\"credit\":\"  Me\\n \",\"port\":8000,\"nonsense\":1}").status == 200
+            assert bsgen.options.get().credit == "Me" && bsgen.options.get().port == 8000
+            for bad in ["\"port\":80", "\"port\":\"8000\"", "\"threads\":9999", "\"threads\":true", "\"uploads_days\":3", "\"game_copy\":true", "\"game_folder\":\"/nope\""] {
+                assert post(m, "/api/options", "{$bad,\"credit\":\"Changed\"}").status == 400
+            }
+            assert bsgen.options.get().credit == "Me"
+            std.sys.Fs.write("$home/options.json", std.bytes.of_str("{\"port\": \"x\", \"credit\": 5}"))?
+            assert bsgen.options.get().json() == first
+        }
+    }
+}
+
+fn set(json: str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bsgen.shelf.No, std.sys.IoError } { bsgen.options.put(bsgen.js.parse(json) ?? std.json.Value.from_i64(0))? }
+
+test "maps go into the game without writing over anything" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("game")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let game = "$home/games/steamapps/common/Beat Saber/Beat Saber_Data/CustomLevels"
+            std.sys.Fs.make_dir_all(game)?
+            // it is found where Steam says it is
+            std.sys.Fs.make_dir_all("$home/me/.steam/steam/steamapps")?
+            std.sys.Fs.write("$home/me/.steam/steam/steamapps/libraryfolders.vdf", std.bytes.of_str("\"libraryfolders\" { \"0\" { \"path\"\t\t\"$home/games\" } }"))?
+            assert bsgen.options.find_game() == [game.clone()]
+            // and can be named by any of its folders
+            for p in [game.clone(), "$home/games/steamapps/common/Beat Saber/Beat Saber_Data", "$home/games/steamapps/common/Beat Saber"] {
+                set("{\"game_folder\":${bsgen.js.quoted("\"$p\"")}}")?
+                assert bsgen.options.get().game_folder == game
+            }
+            let not_it = try {
+                set("{\"game_folder\":${bsgen.js.quoted(home)}}")?
+                ""
+            } catch {
+                bsgen.shelf.No { why } => why
+                std.sys.IoError { .. } => ""
+            }
+            assert not_it.contains("isn't Beat Saber")
+            set("{\"game_copy\":true}")?
+            let zip = "$home/Song.zip"
+            std.sys.Fs.write(zip, packed([("Info.dat", "1"), ("song.egg", "x"), ("sub/deep.dat", "d"), ("run.exe", "bad")])?)?
+            assert (bsgen.options.finished(zip) ?? "").contains("copied into the game")
+            assert names("$game/Song") == "Info.dat|song.egg"
+            assert bsgen.options.to_game(zip)? == ("$game/Song", false)
+            std.sys.Fs.write(zip, packed([("Info.dat", "2")])?)?
+            assert bsgen.options.to_game(zip)? == ("$game/Song 2", true)
+            assert std.sys.Fs.read_text("$game/Song/Info.dat")? == "1"
+            std.sys.Fs.write("$home/In.zip", packed([("In/info.dat", "3"), ("In/a.dat", "4")])?)?
+            assert names(bsgen.options.to_game("$home/In.zip")?.0) == "a.dat|info.dat"
+            std.sys.Fs.write("$home/no.zip", packed([("a.dat", "x")])?)?
+            assert (try {
+                bsgen.options.to_game("$home/no.zip")?
+                false
+            } catch { _ => true })
+            // a folder that is gone doesn't fail the map
+            std.sys.Fs.remove_tree("$home/games")?
+            assert (bsgen.options.finished(zip) ?? "").contains("couldn't copy")
+        }
+    }
+}
+
+test "old songs are cleared and nothing else" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("songs")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let up = bsgen.paths.uploads()
+            for d in ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "mine"] {
+                std.sys.Fs.make_dir_all("$up/$d")?
+                std.sys.Fs.write("$up/$d/s.mp3", Vec.filled(100, 1u8))?
+            }
+            let c = std.sys.command("touch")
+            for a in ["-d", "2020-01-01", "$up/aaaaaaaaaaaa"] { std.sys.arg(mut c, a) }
+            let _ = std.sys.run_bytes(c, 1000)?
+            assert bsgen.options.clear_uploads(30) >= 100
+            assert names(up) == "bbbbbbbbbbbb|mine"
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            assert bsgen.js.int_or(post(m, "/api/options/clear-songs", "").json(), "freed", 0) >= 100
+            assert names(up) == "mine"
+        }
+    }
+}
+
+fn git(folder: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("git")
+    for a in ["-C", folder.clone(), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, a) }
+    let r = std.sys.run_bytes(c, 100_000)?
+    if !(r.status is .Code { code: 0 }) { let _ = dbg(std.text.from_utf8_lossy(r.stderr.view_of())) }
+}
+
+test "an update moves forward and never throws anything away" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("update")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        let (there, here) = ("$home/there", "$home/here")
+        std.sys.Fs.make_dir_all(there)?
+        git(there, ["init", "-q", "-b", "main"])?
+        std.sys.Fs.write("$there/a.txt", [49])?
+        git(there, ["add", "."])?
+        git(there, ["commit", "-q", "-m", "One"])?
+        git(home, ["clone", "-q", there.clone(), here.clone()])?
+        std.sys.Fs.write("$there/a.txt", [50])?
+        git(there, ["commit", "-q", "-am", "Two"])?
+        let e = env(home)?
+        e = e.clone().set("BSGEN2_ROOT", here)?
+        provide { std.sys.Env.Fixed(e) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let found = post(m, "/api/update-check", "").json()
+            assert bsgen.js.text_or(found, "state", "") == "newer"
+            assert [bsgen.js.quoted(x.as_str() ?? "") for x in bsgen.js.list(found, "news")] == ["\"Two\""]
+            assert std.sys.Fs.read_text("$here/a.txt")? == "1"
+            // what was changed here stops it
+            std.sys.Fs.write("$here/a.txt", std.bytes.of_str("mine"))?
+            let no = post(m, "/api/update", "")
+            assert no.status == 400 && no.why().contains("a.txt")
+            assert std.sys.Fs.read_text("$here/a.txt")? == "mine"
+            git(here, ["checkout", "-q", "a.txt"])?
+            // nothing may be in the middle of being trained
+            m.with({ mut r => { r.run = .Some(bsgen.training.Run.new(["data"], bsgen.training.Rules {}, true, [], [], 0.0)) } })
+            assert post(m, "/api/update", "").status == 409 && post(m, "/api/restart", "").status == 409
+            m.with({ mut r => { r.run = .None } })
+            std.sys.Fs.write("$here/mine.txt", [1])?
+            assert bsgen.js.text_or(post(m, "/api/update", "").json(), "state", "") == "updated"
+            assert std.sys.Fs.read_text("$here/a.txt")? == "2" && (std.sys.Fs.exists("$here/mine.txt") ?? false)
+            assert bsgen.options.update().state == "newest"
+            // the old program and the new files don't mix
+            assert post(m, "/api/train/data", "{}").why().contains("Restart it first")
+            assert post(m, "/api/restart", "").status == 200
+            assert m.with({ mut r => r.again })
+            // changes of its own that were committed
+            std.sys.Fs.write("$there/a.txt", [51])?
+            git(there, ["commit", "-q", "-am", "Three"])?
+            std.sys.Fs.write("$here/a.txt", std.bytes.of_str("mine"))?
+            git(here, ["commit", "-q", "-am", "Mine"])?
+            assert (try {
+                bsgen.options.install()?
+                ""
+            } catch { bsgen.shelf.No { why } => why }).contains("changes of its own")
+        }
+    }
+}
+
+test "keys are read however they are typed" {
+    for (typed, key) in [("25f", "25f"), ("!bsr 25f", "25f"), (" !BSR  25F ", "25f"), ("!bsr25f", "25f"), ("bsr 25f", "25f"), ("https://beatsaver.com/maps/25f", "25f"), ("beatsaver.com/maps/25f?x=1", "25f"), ("beatsaver://3a9f1", "3a9f1"), ("", ""), ("!bsr", ""), ("!bsr hello", ""), ("25f 26a", ""), ("../25f", ""), ("https://evil.example/maps/25f", "")] {
+        assert (bsgen.shelf.key_of(typed) ?? "") == key
+    }
+}
+
+/// Stands in for BeatSaver and BeatLeader, and notes what it is asked in the folder of the test.
+layer Shop: bsgen.Web needs { std.sys.Fs, std.sys.Env } {
+    fn fetch(url: str, part: Option<(u64, u64)>, seconds: u64) -> Vec<u8> fails { bsgen.NoWeb } {
+        let _ = (part is .None, seconds)
+        let book = "${bsgen.paths.home()}/asked.txt"
+        let old: str = std.sys.Fs.read_text(book) catch { _ => "" }
+        std.sys.Fs.write(book, std.bytes.of_str("$old$url\n")) ?? ()
+        if url.ends_with("/dead") { fail bsgen.NoWeb { code: 404, why: "not there" } }
+        if url.contains("api.") { return std.bytes.of_str("{\"metadata\":{\"songName\":\"A/B: ..\\\\ song?\"},\"versions\":[{\"hash\":\"abababababababababababababababababababab\",\"state\":\"Published\"}]}") }
+        if url.contains("r2cdn") { fail bsgen.NoWeb { code: 0, why: "down" } }
+        if url.contains("envs") { return std.bytes.of_str("stage") }
+        zipped("Song") catch { _ => [] }
+    }
+    fn size(url: str) -> Option<u64> { if url.len() > 0 { .None } else { .Some(0) } }
+}
+
+fn asked(home: str) -> u64 needs { std.sys.Fs } {
+    let s: str = std.sys.Fs.read_text("$home/asked.txt") catch { _ => "" }
+    s.split("\n").len() - 1
+}
+
+test "a map comes from BeatSaver by its key" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let home = place("key")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } { provide { Shop } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let name = bsgen.js.text_or(post(m, "/api/replays/beatsaver", "{\"key\":\"!bsr 25F\"}").json(), "name", "")
+            assert name.starts_with("25f A_B")
+            assert asked(home) == 3
+            assert names(bsgen.paths.played()) == "$name.zip"
+            // it is here already
+            assert bsgen.js.text_or(post(m, "/api/replays/beatsaver", "{\"key\":\"25f\"}").json(), "name", "") == name
+            assert asked(home) == 3
+            assert post(m, "/api/replays/beatsaver", "{\"key\":\"dead\"}").why().contains("no map")
+            assert post(m, "/api/replays/beatsaver", "{\"key\":\"what\"}").status == 400
+            assert asked(home) == 4
+            assert bsgen.js.items(get(m, "/api/replays").json()).len() == 1
+            assert get(m, "/api/library").text == "[]"
+        } }
+    }
+}
+
+test "maps are added and deleted with what belongs to them" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("shelf")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let z = zipped("Song")?
+            assert bsgen.js.text_or(upload(m, "/api/replays", "file", "My map.zip", z).json(), "name", "") == "My map"
+            assert bsgen.js.text_or(upload(m, "/api/replays", "file", "My map.zip", z).json(), "name", "") == "My map 2"
+            assert bsgen.js.text_or(get(m, "/api/replays/My%20map/watch/Expert").json(), "state", "") == "none"
+            assert post(m, "/api/replays/My%20map/watch/Nope", "").status == 400
+            assert bsgen.js.text_or(post(m, "/api/replays/My%20map/watch/Expert", "").json(), "state", "") == "playing"
+            // the two folders don't mix
+            assert get(m, "/api/library/My%20map/watch/Expert").status == 404
+            // a map deleted while the bot plays: another map by that name isn't mixed up with it
+            assert send(m, "DELETE", "/api/replays/My%20map", "", { mut a => { a.here = true } }).status == 200
+            assert upload(m, "/api/replays", "file", "My map.zip", z).status == 200
+            assert bsgen.js.text_or(get(m, "/api/replays/My%20map/watch/Expert").json(), "state", "") == "none"
+            let shelf = bsgen.paths.library()
+            for n in ["Song.zip", "Song Expert.bsor", "Song 5.5star Hard.bsor", "Song 2.zip", "Song 2 Expert.bsor", "Song [x].zip", "Song [x] Hard.bsor"] { std.sys.Fs.write("$shelf/$n", if n.ends_with("zip") { z.clone() } else { [1] })? }
+            assert std.text.join(["${r.difficulty}: ${r.file}" for r in bsgen.shelf.replays_of("$shelf/Song.zip")], ", ") == "Hard: Song 5.5star Hard.bsor, Expert: Song Expert.bsor"
+            assert send(m, "DELETE", "/api/library/Song", "", { mut a => { a.here = true } }).status == 200
+            assert names(shelf) == "Song 2 Expert.bsor|Song 2.zip|Song [x] Hard.bsor|Song [x].zip"
+            assert send(m, "DELETE", "/api/library/Song%20%5Bx%5D/replays", "", { mut a => { a.here = true } }).status == 200
+            assert names(shelf) == "Song 2 Expert.bsor|Song 2.zip|Song [x].zip"
+        }
+    }
+}
+
+test "the YouTube login stays on the disk" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, bsgen.Web.Off, std.tasks.PoolTasks } {
+        let home = place("login")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let row = "TRUE\t/\tTRUE\t1999999999"
+            let r = upload(m, "/api/youtube/cookies", "file", "cookies.txt", std.bytes.of_str("# Netscape HTTP Cookie File\n.youtube.com\t$row\tSAPISID\tsecret\n.mybank.com\t$row\tsession\tsecret\n"))
+            assert r.text == "{\"use\":\"file\",\"file\":true}"
+            let kept = std.sys.Fs.read_text("$home/youtube_cookies.txt")?
+            assert kept.contains("SAPISID") && !kept.contains("mybank")
+            let j = upload(m, "/api/jobs", "request", "", std.bytes.of_str("{\"youtube\":\"https://youtu.be/_BCb3xgT1cE\",\"levels\":[{\"name\":\"Expert\",\"stars\":7}]}"))
+            assert j.status == 200 && !j.text.contains("cookies")
+            assert post(m, "/api/youtube", "{\"use\":\"firefox\"}").text == "{\"use\":\"firefox\",\"file\":false}"
+            assert !(std.sys.Fs.exists("$home/youtube_cookies.txt") ?? true)
+            assert post(m, "/api/youtube", "{\"use\":\"netscape\"}").status == 400
+        }
+    }
+}
+
+fn watch(m: std.sync.Mutex<bsgen.room.Room>, target: str, host: str) -> Got needs { std.sys.Fs, std.sys.Env, bsgen.Web } {
+    let a = bsgen.wire.Ask.new("GET", target)
+    a.host = host.clone()
+    read(bsgen.relay.answer(m, a))
+}
+
+test "the preview gets its maps from this computer" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let home = place("relay")
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        provide { std.sys.Env.Fixed(env(home)?) } { provide { Shop } {
+            bsgen.paths.ensure()?
+            let m = room()
+            defer { let _ = std.sync.Mutex.into_inner(move m) }
+            let here = "127.0.0.1:7861"
+            std.sys.Fs.write("${bsgen.paths.library()}/Song #1 100%.zip", [122])?
+            std.sys.Fs.write("${bsgen.paths.library()}/Song #1 100% Expert.bsor", [98])?
+            let z = watch(m, "/bsgen/library/Song%20%231%20100%25/map.zip", here)
+            assert z.text == "z" && z.head("Content-Security-Policy").contains("connect-src 'self' blob: data:;")
+            assert watch(m, "/bsgen/library/Song%20%231%20100%25/replay/Song%20%231%20100%25%20Expert.bsor", here).text == "b"
+            // nobody is told what is being watched
+            assert asked(home) == 0
+            assert watch(m, "/data/$NAME", here).text == "stage" && watch(m, "/data/$NAME", here).text == "stage"
+            assert std.sys.Fs.read_text("$home/asked.txt")? == "https://cdn.envs.beatleader.com/$NAME\n"
+            for bad in ["/bsgen/library/nope/map.zip", "/bsgen/library/x/replay/models.json", "/data/..%2f..%2fmodels.json", "/data/evil.exe", "/proxy/api.beatleader.com/user", "/../package.blood"] { assert watch(m, bad, here).status == 404 }
+            assert watch(m, "/", "evil.example").status == 403
+            // a map written with \u codes in its names, which the replayer can't read
+            std.sys.Fs.write("${bsgen.paths.library()}/old.zip", packed([("Info.dat", "{\"_songName\": \"\\u5343\\u672c\\u685c 7\\u2605\"}"), ("song.egg", "abc")])?)?
+            let fixed = watch(m, "/bsgen/library/old/map.zip", here).reply.body
+            let bytes: Vec<u8> = if fixed is .Bytes(b) { b.clone() } else { [] }
+            let made = zip.Archive.from_bytes(bytes)?
+            assert std.text.from_utf8(made.bytes("Info.dat", zip.Options {})?)?.contains("千本桜 7★")
+            // the page itself, with the bot's name and picture and every file it needs
+            let page = watch(m, "/", here).text
+            assert page.starts_with("<!") && page.split("BSGen bot").len() == 2 && page.contains("data:image/svg+xml;base64,")
+            for line in page.split("\"") { if (line.ends_with(".js") || line.ends_with(".css")) && line.contains("_app/") { assert watch(m, "/${bsgen.words.swap("^\\.?/", line, "")}", here).status == 200 } }
+            assert bsgen.wire.kind_of("x.wasm") == "application/wasm"
+        } }
+    }
+}
+
+fn told(ahead: f64, word: str) -> std.json.Value { bsgen.js.parse("{\"verdict\":\"$word\",\"songs\":60,\"change\":{\"mean\":${-ahead},\"low\":${-ahead - 1.0},\"high\":${1.0 - ahead}}}") ?? std.json.Value.from_i64(0) }
+
+test "how many more tries a model is worth" {
+    let n: Vec<u64> = []
+    for a in [0.95f64, 0.8, 0.7, 0.6, 0.52] { n.push((bsgen.advice.retries(told(a, "same"), 0, 5000) ?? fail std.NotFound {}).tries) }
+    for i in 1..n.len() { assert n[i - 1] <= n[i] }
+    assert n[0] == 1 && n[4] > 2 && n[4] <= 6
+    for (word, a) in [("worse", -2.0f64), ("same", -0.1f64)] {
+        let r = bsgen.advice.retries(told(a, word), 0, 500) ?? fail std.NotFound {}
+        assert r.tries == 1 && r.tip == .Some("maps") && r.near == .Some(0.0)
+    }
+    assert (bsgen.advice.retries(told(0.1, "same"), 0, 9000) ?? fail std.NotFound {}).tip == .Some("longer")
+    assert bsgen.advice.retries(told(2.0, "better"), 0, 9000) is .None
+    assert (bsgen.advice.retries(told(0.46, "same"), 4, 9000) ?? fail std.NotFound {}).tries < (bsgen.advice.retries(told(0.46, "same"), 0, 9000) ?? fail std.NotFound {}).tries
+}

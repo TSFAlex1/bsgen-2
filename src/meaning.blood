@@ -1,0 +1,224 @@
+/// What patterns mean: which bombs tell the player to reset, and which patterns BeatLeader and ScoreSaber don't allow.
+///
+/// Counted on 5,700 places where people put bombs between two cuts of a hand: with bombs where the saber rests (the bottom row after
+/// a down swing) in both of that hand's lanes, the hand resets 94 times in 100. With bombs only in another row it is less than 1 in
+/// 100. Without bombs people still reset now and then, about once in 170 swings. Those surprises are what players complain about, and
+/// ScoreSaber (G.1.A) and BeatLeader (R5.C) ask for time or bombs that show a reset. So here a reset needs its bombs, unless the hand
+/// has had a long break.
+namespace bsgen.meaning
+
+/// Seconds after which starting from the same side again surprises nobody.
+pub const BREAK: f64 = 2.0
+/// Seconds a note at eye height hides what comes behind it.
+pub const HIDDEN: f64 = 0.3
+/// The two lanes of each hand.
+const LANES: [u64; 2] = [0b0011, 0b1100]
+/// Taken off what is not allowed; not endless, so that there is always something left to pick.
+const OUT: f32 = -60.0
+
+/// 2: these bombs (a bit per cell) show the hand a reset: both its lanes, in the row its saber rests in. 1: they are in the saber's
+/// own lanes (a bit per lane). 0: they say nothing.
+pub fn cue(cells: u64, hand: u64, down: bool, lanes: u64) -> i64 {
+    let cols = if down { cells & 15 } else { cells >> 8 & 15 }
+    if cols & LANES[hand] == LANES[hand] { 2 } else if cols & lanes != 0 { 1 } else { 0 }
+}
+
+/// What both hands did last and which bombs came since, followed token by token. Ticks count from the start of the window.
+pub struct Hands {
+    pub tick: Option<i64> = .None
+    /// The hand whose note comes next.
+    pub need: Option<u64> = .None
+    pub face: [Option<bool>; 2]
+    pub cut: [Option<i64>; 2]
+    /// The hand has turned round in the air since its last cut.
+    pub done: [bool; 2]
+    bombs: [u64; 2]
+    lanes: [u64; 2]
+    now: [Vec<u64>; 2]
+    last: [Option<(i64, u64)>; 2]
+    /// When a note last sat at eye height, left and right.
+    eye: [Option<i64>; 2]
+}
+
+pub fn Hands.new() -> Hands {
+    Hands { face: [.None, .None], cut: [.None, .None], done: [false, false], bombs: [0, 0], lanes: [0, 0], now: [[], []], last: [.None, .None], eye: [.None, .None] }
+}
+
+pub fn Hands.push(mut s: Hands, k: u64) {
+    if k >= bsgen.tokens.TIME0 && k < bsgen.tokens.SWING0 {
+        for h in 0..2 {
+            if s.now[h].len() > 0 {
+                let cells: u64 = 0
+                for n in s.now[h] { cells |= 1u64 << n / 9 }
+                s.last[h] = .Some((s.tick ?? 0, cells))
+                s.now[h].clear()
+            }
+        }
+        s.tick = .Some((k - bsgen.tokens.TIME0).to_i64())
+        s.need = .None
+    } else if k >= bsgen.tokens.SWING0 && k < bsgen.tokens.NOTE0 {
+        let j = k - bsgen.tokens.SWING0
+        let h = j / 4
+        let air = j % 2 == 1
+        s.face[h] = .Some(j / 2 % 2 == 1)
+        s.bombs[h] = 0
+        s.done[h] = air
+        if !air {
+            s.need = .Some(h)
+            s.cut[h] = s.tick
+        }
+    } else if k >= bsgen.tokens.NOTE0 && k < bsgen.tokens.ARC0 {
+        let h = (k - bsgen.tokens.NOTE0) / 108
+        let n = (k - bsgen.tokens.NOTE0) % 108
+        s.need = .None
+        s.lanes[h] = (if s.now[h].len() > 0 { s.lanes[h] } else { 0 }) | 1u64 << n / 9 % 4
+        s.now[h].push(n)
+        if n / 9 == 5 || n / 9 == 6 { s.eye[n / 9 - 5] = s.tick }
+    } else if k >= bsgen.tokens.BOMB0 && k < bsgen.tokens.WALL0 {
+        for h in 0..2 { s.bombs[h] |= 1u64 << k - bsgen.tokens.BOMB0 }
+    }
+}
+
+/// What the bombs since the last cut tell this hand.
+pub fn Hands.shown(s: Hands, h: u64) -> i64 {
+    let .Some(face) = s.face[h] else { return 0 }
+    if s.done[h] { 0 } else { cue(s.bombs[h], h, face, s.lanes[h]) }
+}
+
+/// Whether the hand has cut before, not at this moment, and is still to turn round.
+priv fn waits(s: Hands, h: u64) -> bool { !(s.face[h] is .None) && s.cut[h] is .Some(c) && !(s.tick is .Some(t) && c == t) }
+
+/// Ticks since the hand's last cut.
+priv fn since(s: Hands, h: u64) -> f64 { ((s.tick ?? 0) - (s.cut[h] ?? 0)).to_f64() }
+
+/// Tokens that would break a rule as the next one. `sec` is how long a tick takes.
+pub fn banned(s: Hands, sec: f64, njs: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(tick) = s.tick else { return out }
+    if s.need is .None {
+        for h in 0..2 {
+            if !waits(s, h) || s.done[h] { continue }
+            let f = s.face[h] ?? true
+            let c = s.shown(h)
+            if c == 0 && since(s, h) * sec < BREAK {
+                out.push(bsgen.tokens.swing(h, !f, true))
+                out.push(bsgen.tokens.swing(h, f, false))
+            } else if c == 2 {
+                out.push(bsgen.tokens.swing(h, !f, false))
+            }
+        }
+    }
+    for h in 0..2 {
+        if s.need is .Some(n) { if n != h { continue } } else if s.now[h].len() == 0 { continue }
+        let near: u64 = 0
+        if s.last[1 - h] is .Some((t, cells)) && t < tick && (tick - t).to_f64() * sec <= 1.425 / std.num.max(njs, 1.0) { near = cells }
+        for side in 0..2 {
+            if s.eye[side] is .Some(t) && (tick - t).to_f64() * sec >= 0.05 && (tick - t).to_f64() * sec < HIDDEN { near |= 1u64 << 5 + side }
+        }
+        for n in 0..108 {
+            let bad = near >> n / 9 & 1 == 1 || s.now[1 - h].any({ o => bsgen.rules.clash(n, o) })
+                || s.now[h].any({ o => n % 9 != 8 && o % 9 != 8 && bsgen.rules.turned(n % 9, o % 9) > 46 })
+            if bad { out.push(bsgen.tokens.NOTE0 + h * 108 + n) }
+        }
+    }
+    out
+}
+
+/// For the tokens of a window, everything that would have broken a rule as the next token, as (place, token), and where the mapper did so.
+pub fn teach(tokens: [u32], sec: f64, njs: f64) -> (Vec<(u32, u32)>, Vec<bool>) {
+    let s = Hands.new()
+    let what: Vec<(u32, u32)> = []
+    let broke = Vec.filled(tokens.len(), false)
+    for j in 0..tokens.len() {
+        for t in banned(s, sec, njs) {
+            what.push((j.to_u32(), t.to_u32()))
+            if t == tokens[j].to_u64() { broke[j] = true }
+        }
+        s.push(tokens[j].to_u64())
+    }
+    (what, broke)
+}
+
+/// The same map with every reset written after the first bombs that show it. bsgen puts the empty swing halfway between two cuts, which in
+/// two of three cases is before the bombs, so a model that reads from left to right never saw that the bombs are the reason.
+pub fn in_order(move ev: Vec<bsgen.tokens.Event>) -> Vec<bsgen.tokens.Event> {
+    let bombs: Vec<bsgen.tokens.Event> = [e for e in ev if e.kind == bsgen.tokens.BOMB]
+    if bombs.len() == 0 || !ev.any({ e => e.kind == bsgen.tokens.SWING && e.air }) { return ev }
+    for h in 0i64..2 {
+        let s: Vec<u64> = [i for i in 0..ev.len() if ev[i].kind == bsgen.tokens.SWING && ev[i].hand == h]
+        for k in 1..std.num.max(s.len(), 1) - 1 {
+            if !ev[s[k]].air || ev[s[k - 1]].air || ev[s[k + 1]].air { continue }
+            let a = ev[s[k - 1]].tick
+            let b = ev[s[k + 1]].tick
+            let lanes: u64 = 0
+            for e in ev { if e.kind == bsgen.tokens.NOTE && e.hand == h && (e.tick == a || e.tick == b) { lanes |= 1u64 << (e.cell % 4).to_u64() } }
+            // the first moment that shows it in both lanes, or else in the saber's own
+            let sure: Option<i64> = .None
+            let maybe: Option<i64> = .None
+            let cells: u64 = 0
+            for i in 0..bombs.len() {
+                let t = bombs[i].tick
+                if t <= a || t >= b { continue }
+                cells |= 1u64 << bombs[i].cell.to_u64()
+                if i + 1 < bombs.len() && bombs[i + 1].tick == t { continue }
+                let c = cue(cells, h.to_u64(), ev[s[k - 1]].forehand, lanes)
+                if c == 2 && sure is .None { sure = .Some(t) }
+                if c >= 1 && maybe is .None { maybe = .Some(t) }
+            }
+            let shown = if sure is .None { maybe } else { sure }
+            if shown is .Some(t) && ev[s[k]].tick <= t && b - t > 1 { ev[s[k]].tick = bsgen.tokens.reset_tick(t, b) }
+        }
+    }
+    bsgen.tokens.sort_events(mut ev)
+    ev
+}
+
+/// Keeps the sampler to the meaning of bombs: a hand only resets once bombs have shown it, and once they have, it does.
+pub struct Strict {
+    /// Seconds a tick takes.
+    sec: f64
+    seen: Vec<u64>
+    hands: Vec<Hands>
+    /// Rows that have to go to a moment made for a reset.
+    pub forcing: Vec<bool>
+}
+
+pub fn Strict.new(sec: f64, rows: u64) -> Strict { Strict { sec, seen: Vec.filled(rows, 0), hands: [Hands.new() for _ in 0..rows], forcing: Vec.filled(rows, false) } }
+
+/// Changes the scores of what row `i`, written as `row` so far, may do next.
+pub fn Strict.steer(mut s: Strict, mut scores: [f32], i: u64, row: [u32], r: bsgen.rules.Rules) {
+    s.forcing[i] = false
+    // the last token can still be taken back
+    for k in s.seen[i]..row.len() - 1 { s.hands[i].push(row[k].to_u64()) }
+    s.seen[i] = row.len() - 1
+    let last = row[row.len() - 1].to_u64()
+    let now = s.hands[i].clone()
+    now.push(last)
+    let .Some(tick) = now.tick else { return }
+    if !(now.need is .None) { return }
+    let due: [bool; 2] = [false, false]
+    for h in 0..2 {
+        if !waits(now, h) || now.done[h] { continue }
+        let f = now.face[h] ?? true
+        let c = now.shown(h)
+        if c == 2 {
+            due[h] = true
+            scores[bsgen.tokens.swing(h, !f, false)] += OUT
+        } else if c == 0 && since(now, h) * s.sec < BREAK {
+            scores[bsgen.tokens.swing(h, !f, true)] += OUT
+            scores[bsgen.tokens.swing(h, f, false)] += OUT
+        }
+    }
+    if !due[0] && !due[1] { return }
+    if last >= bsgen.tokens.TIME0 && last < bsgen.tokens.SWING0 && r.between() {
+        for h in 0..2 { if due[h] { scores[bsgen.tokens.swing(h, !(now.face[h] ?? true), true)] += 30.0 } }
+        return
+    }
+    let way = r.way_on()
+    let stop = if way == bsgen.tokens.EOS { bsgen.tokens.SWING0 } else { way }
+    if stop > bsgen.tokens.TIME0 + tick.to_u64() + 1 {
+        for t in stop..bsgen.tokens.SWING0 { scores[t] += OUT }
+        scores[bsgen.tokens.EOS] += OUT
+        s.forcing[i] = true
+    }
+}

@@ -1,0 +1,50 @@
+/// Makes a map from the command line, with the settings the page has.
+namespace bsgen.make
+
+pub struct Cant { pub why: str }
+
+/// Every setting as `--set key=value,key=value`; what isn't a number, true or false is text.
+fn settings(f: bsgen.flags.Flags, page: std.json.Value) -> str fails { Cant } {
+    let known: Vec<str> = []
+    for g in bsgen.js.list(page, "groups") { for i in bsgen.js.list(g, "items") { known.push(bsgen.js.text_or(i, "key", "")) } }
+    let o = bsgen.js.Obj.new()
+    for all in f.each("set") {
+        for one in all.split(",") {
+            let .Some((k, v)) = bsgen.words.cut(one, "=") else { fail Cant { why: "--set takes key=value, not \"$one\"." } }
+            let (k, v) = (k.trim().clone(), v.trim().clone())
+            if !known.contains(k) { fail Cant { why: "There is no setting $k. There are: ${std.text.join(known, ", ")}" } }
+            let plain = v == "true" || v == "false" || (try { std.num.parse_f64(v)?.is_finite() } catch { _ => false })
+            if plain && bsgen.js.parse(v) is .Some(x) { o.raw(k, x.encode()) } else { o.text(k, v) }
+        }
+    }
+    for k in ["title", "artist", "seed"] { if f.get(k) is .Some(v) { if k == "seed" { o.raw(k, bsgen.js.number((try { std.num.parse_f64(v)? } catch { _ => fail Cant { why: "--seed takes a number." } }))) } else { o.text(k, v) } } }
+    o.done()
+}
+
+/// `Hard=4,Expert=auto`: the difficulties with their stars.
+fn levels(s: str) -> str {
+    bsgen.js.array([{
+        let (n, stars) = bsgen.words.cut(x, "=") ?? (x.clone(), "auto")
+        "{\"name\":${bsgen.js.quoted(n.trim())},\"stars\":${if bsgen.js.parse(stars) is .Some(v) && v.is_number() { v.encode() } else { "null" }}}"
+    } for x in s.split(",")])
+}
+
+pub fn run(args: [str]) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Cant } {
+    let f = bsgen.flags.read(args, ["levels", "out", "set", "title", "artist", "seed", "cover", "credit", "cookies", "cookies-from-browser"], []) catch { bsgen.flags.Unclear { why } => fail Cant { why } }
+    if f.words.len() != 1 { fail Cant { why: "Give one song: a file, or a YouTube link." } }
+    let song = f.words[0].clone()
+    let link = song.starts_with("https://") || song.starts_with("http://")
+    if !link && !bsgen.hub.is_file(song) { fail Cant { why: "There is no file $song." } }
+    let source: bsgen.Source = if link { .Youtube(song) } else { .Audio(song) }
+    let given = bsgen.js.parse(settings(f, bsgen.settings.file())?) ?? fail Cant { why: "The settings can't be read." }
+    let asked = bsgen.js.parse(levels(f.get("levels") ?? "Hard,Expert,ExpertPlus")) ?? fail Cant { why: "--levels takes names and stars, like Hard=4,Expert=6." }
+    let o = bsgen.settings.order(bsgen.settings.file(), given, bsgen.js.items(asked), source) catch { bsgen.shelf.No { why } => fail Cant { why } }
+    o.out = f.get("out") ?? bsgen.paths.library()
+    o.cover = f.get("cover")
+    o.credit = f.get("credit") ?? ""
+    o.cookies = f.get("cookies")
+    o.browser = f.get("cookies-from-browser")
+    let crew = bsgen.Crew.new()
+    let done = bsgen.generate.run(o, mut crew) catch { e => fail Cant { why: e.text() } }
+    bsgen.Watch.say(done.zip)
+}

@@ -1,0 +1,312 @@
+/// Picks which human maps to learn from.
+///
+/// Train maps come from a public list of the maps on BeatSaver. Test maps are curated maps uploaded after bsgen 1.5.3 was released, so neither
+/// its models nor ours can have seen them.
+namespace bsgen.catalog
+
+const SNAPSHOT: str = "https://huggingface.co/datasets/AfkaraLP/beat-saber-maps/resolve/main/data/maps.parquet"
+pub const API: str = "https://api.beatsaver.com"
+pub const UNSEEN_FROM: str = "2026-11-22T00:00:00Z"
+const SKIP_TAGS: [str; 5] = ["challenge", "accuracy-joke", "joke", "one-saber", "ai"]
+/// What joke maps say about themselves in their name or description. The first group is what makes it no joke after all.
+const JOKES: str = "(?i)\\bshit ?-?post(er|ing)?|\\bmap (?:is|was) (?:just )?a (?:joke|meme)|\\bjust a (?:joke|meme) ?map|[\\[(](?:meme|joke|troll)(?: map)?[\\])]|\\btroll ?map|\\bapril ?fool|\\bear ?-?rape\\b|\\bworst map\\b|\\bterrible map\\b|\\b(?:bad|awful) on purpose\\b|\\bintentionally bad\\b"
+
+/// One map of the list.
+pub struct Entry {
+    pub id: str
+    pub hash: str
+    pub song: str
+    pub author: str
+    pub mapper: str
+    pub uploader: i64
+    pub day: str
+    pub seconds: f64
+    pub bpm: f64
+    pub scoresaber: bool
+    pub beatleader: bool
+    pub votes: f64
+    pub quality: f64
+    pub verified: bool
+    pub curated: bool
+    pub joke: bool
+    pub text: str
+    pub tags: Vec<str>
+    pub key: str
+    pub people: Vec<str>
+}
+
+/// A map to download.
+pub struct Row {
+    pub id: str
+    pub hash: str
+    pub song: str
+    pub author: str
+    pub mapper: str
+    pub uploaded: str
+    pub duration: f64
+    pub ranked: bool
+    pub split: str
+    pub quality: f64
+}
+
+pub fn ask(url: str, tries: u64) -> std.json.Value needs { bsgen.Web, std.sys.Clock } fails { bsgen.NoWeb } {
+    let k = 0u64
+    loop {
+        k += 1
+        let got: Result<Vec<u8>, bsgen.NoWeb> = try { .Ok(bsgen.Web.fetch(url, .None, 60)?) } catch { bsgen.NoWeb { code, why } => .Err(bsgen.NoWeb { code, why }) }
+        match got {
+            .Ok(b) => {
+                if bsgen.js.parse_bytes(b.view_of()) is .Some(v) { return v }
+                if k >= tries { fail bsgen.NoWeb { code: 0, why: "the answer can't be read" } }
+            }
+            .Err(e) => if k >= tries { fail bsgen.NoWeb { code: e.code, why: e.why.clone() } }
+        }
+        std.sys.Clock.sleep(std.time.seconds((1u64 << (k - 1)).to_i64()))
+    }
+}
+
+fn only(s: str, any_letter: bool) -> str {
+    let out = ""
+    for c in std.text.chars(s) {
+        let n = c + 0
+        if (n >= 97 && n <= 122) || (n >= 48 && n <= 57) || (any_letter && (n == 95 || std.text.is_alphanumeric(c))) { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// The same for all maps of one song.
+pub fn song_key(name: str, author: str) -> str {
+    let key = only(name.lower(), false)
+    if key.len() > 3 { key } else { only("$name$author".lower(), true) }
+}
+
+/// Maps newer than bsgen 1.5.3: the curated ones, then well liked ones by verified mappers. More songs show smaller differences between models.
+pub fn test_rows(limit: u64) -> Vec<Row> needs { bsgen.Web, std.sys.Clock } fails { bsgen.NoWeb } {
+    let rows: Vec<Row> = []
+    for want in ["curated=true", "verified=true&minRating=0.8"] {
+        let page = 0u64
+        while rows.len() < limit {
+            let got = ask("$API/search/text/$page?sortOrder=Latest&from=${std.text.replace(UNSEEN_FROM, ":", "%3A")}&$want&pageSize=100", 4)?
+            let docs = bsgen.js.list(got, "docs")
+            if docs.len() == 0 { break }
+            for d in docs {
+                let id = bsgen.js.text_or(d, "id", "")
+                if rows.view_of().any({ r => r.id == id }) || (d.get_view("automapper") is .Some(a) && bsgen.js.truthy(a)) { continue }
+                let versions = bsgen.js.list(d, "versions")
+                let .Some(m) = d.get_view("metadata") else { continue }
+                if versions.len() == 0 { continue }
+                let v = versions[versions.len() - 1]
+                let standard = 0u64
+                let modded = false
+                for x in bsgen.js.list(v, "diffs") {
+                    if bsgen.js.text_or(x, "characteristic", "") != "Standard" { continue }
+                    standard += 1
+                    modded = modded || bsgen.js.flag(x, "ne") || bsgen.js.flag(x, "me")
+                }
+                if standard == 0 || modded { continue }
+                rows.push(Row { id, hash: bsgen.js.text_or(v, "hash", ""), song: bsgen.js.text_or(m, "songName", ""), author: bsgen.js.text_or(m, "songAuthorName", ""), mapper: bsgen.js.text_or(m, "levelAuthorName", ""), uploaded: bsgen.js.text_or(d, "uploaded", ""), duration: bsgen.js.num_or(m, "duration", 0.0), ranked: bsgen.js.flag(d, "ranked") || bsgen.js.flag(d, "blRanked"), split: "test", quality: 1.0 })
+            }
+            page += 1
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+    }
+    rows.truncate(limit)
+    rows
+}
+
+pub fn list_file(data: str) -> str { "$data/maps.parquet" }
+
+/// Downloads the list of all maps, once.
+pub fn snapshot(data: str) -> str needs { bsgen.Web, bsgen.Watch, std.sys.Fs } fails { bsgen.NoWeb, bsgen.Stopped, std.sys.IoError } {
+    let to = list_file(data)
+    if !bsgen.hub.is_file(to) {
+        std.sys.Fs.make_dir_all(data)?
+        bsgen.Watch.say("downloading the list of all maps, once")
+        bsgen.save(SNAPSHOT, to, "the list of all maps")?
+    }
+    to
+}
+
+fn yes(xs: Vec<f64>, i: u64) -> bool { xs[i] == 1.0 }
+
+fn split_people(s: str) -> Vec<str> {
+    let t = s.lower()
+    let out: Vec<str> = [t.clone()]
+    for x in [",", "&", "+"] { t = std.text.replace(t, x, "/") }
+    for p in t.split("/") { out.push(p.trim().clone()) }
+    out
+}
+
+/// The list without what never fits: other modes, mods, machine-made maps and whatever came out after bsgen 1.5.3.
+pub fn table(path: str) -> Vec<Entry> needs { std.sys.Fs, std.sys.Env } fails { bsgen.parquet.BadTable, std.sys.IoError, bsgen.npz.BadArray } {
+    let t = bsgen.parquet.open(std.sys.Fs.read(path)?)?
+    let vouched = bsgen.npz.load("${bsgen.hub.root()}/assets/vouched.npz")?
+    let who = Set.new()
+    for x in vouched.nums("mappers")? { let _ = who.insert(x.to_i64()) }
+    let picked = Set.new()
+    for x in vouched.nums("maps")? { let _ = picked.insert(x.to_i64()) }
+    let (id, hash, name, about) = (t.words("id")?, t.words("hash")?, t.words("name")?, t.words("description")?)
+    let (song, author, mapper) = (t.words("song_name")?, t.words("song_author")?, t.words("level_author")?)
+    let (uploader, uploader_name, day) = (t.numbers("uploader_id")?, t.words("uploader_name")?, t.words("uploaded")?)
+    let (seconds, bpm, auto, ai) = (t.numbers("duration_s")?, t.numbers("bpm")?, t.numbers("automapper")?, t.words("declared_ai")?)
+    let (ss, bl, up, down) = (t.numbers("scoresaber_ranked")?, t.numbers("beatleader_ranked")?, t.numbers("upvotes")?, t.numbers("downvotes")?)
+    let (noodle, more, vivify, tags) = (t.numbers("has_noodle")?, t.numbers("has_mapping_extensions")?, t.numbers("has_vivify")?, t.lists("tags")?)
+    let jokes = regex.Matcher.compile(JOKES, regex.CompileOptions {}) catch { _ => fail bsgen.parquet.BadTable { why: "the words of joke maps can't be looked for" } }
+    let out: Vec<Entry> = []
+    for i in 0..id.len() {
+        if yes(auto, i) || yes(noodle, i) || yes(more, i) || yes(vivify, i) || !(day[i] < UNSEEN_FROM) || !(ai[i] == "" || ai[i] == "None") { continue }
+        if tags[i].view_of().any({ t => SKIP_TAGS.any({ s => s == t }) }) { continue }
+        let ranked = yes(ss, i) || yes(bl, i)
+        let votes = up[i] + down[i]
+        let curated = picked.contains(hex(id[i]))
+        let text = "${name[i]} ${song[i]} \n${about[i]}"
+        let comedy = tags[i].view_of().any({ t => t == "comedy-meme" })
+        let people = split_people(mapper[i])
+        people.push(uploader_name[i].lower())
+        // a ranked map can joke in its description, and a comedy song is no bad map by itself, so the tag only counts when nobody vouched for the map
+        let joke = !ranked && ((comedy && !curated) || jokes.captures_all(text).view_of().any({ c => c.group(1) is .None }))
+        let person = if uploader[i] == uploader[i] { uploader[i].to_i64() } else { -1 }
+        out.push(Entry { id: id[i].clone(), hash: hash[i].clone(), song: song[i].clone(), author: author[i].clone(), mapper: mapper[i].clone(), uploader: person, day: day[i].clone(), seconds: seconds[i], bpm: bpm[i], scoresaber: yes(ss, i), beatleader: yes(bl, i), votes, quality: (up[i] + 5.0) / (votes + 10.0), verified: who.contains(person), curated, joke, text, tags: tags[i].clone(), key: song_key(song[i], author[i]), people })
+    }
+    out
+}
+
+fn hex(s: str) -> i64 {
+    let n = 0i64
+    for b in std.bytes.of_str(s.lower()) {
+        if n > 1_000_000_000_000 { return -1 }
+        if b >= '0' && b <= '9' { n = n * 16 + (b - '0').to_i64() } else if b >= 'a' && b <= 'f' { n = n * 16 + (b - 'a').to_i64() + 10 } else { return -1 }
+    }
+    n
+}
+
+fn names(s: str) -> Vec<str> { [x.trim().lower() for x in s.split(",") if x.trim().len() > 0] }
+
+fn meet(a: Vec<str>, b: Vec<str>) -> bool { a.view_of().any({ x => b.view_of().any({ y => x == y }) }) }
+
+fn wordy(c: Option<std.text.Char>) -> bool { if c is .Some(x) { x + 0 == 95 || std.text.is_alphanumeric(x) } else { false } }
+
+/// Whether `word` stands alone somewhere in `text`. Both are in small letters.
+pub fn says(text: str, word: str) -> bool {
+    let rest = text.clone()
+    let before: Option<std.text.Char> = .None
+    while bsgen.words.cut(rest, word) is .Some((a, b)) {
+        let left = std.text.chars(a)
+        let l: Option<std.text.Char> = before
+        for c in left { l = .Some(c) }
+        let r: Option<std.text.Char> = .None
+        for c in std.text.chars(b) {
+            r = .Some(c)
+            break
+        }
+        if !wordy(l) && !wordy(r) { return true }
+        for c in std.text.chars(word) { before = .Some(c) }
+        rest = b.clone()
+    }
+    false
+}
+
+/// Whether a map passes the filters.
+pub fn passes(m: Entry, f: bsgen.filters.Filters) -> bool {
+    let (short, long) = f.span("minutes")
+    if !(m.seconds >= short * 60.0 && m.seconds <= long * 60.0) { return false }
+    let (from, to) = f.span("years")
+    if from > 2018.0 {
+        // the default start keeps to June 2020 on, after the game's map format and mapping habits settled
+        let first = if from == 2020.0 { "2020-06-01" } else { bsgen.num.fixed(from, 0) }
+        if m.day < first { return false }
+    }
+    if !(m.day < bsgen.num.fixed(to + 1.0, 0)) { return false }
+    let (slow, fast) = f.span("bpm")
+    if f.moved("bpm") && !(m.bpm >= slow && m.bpm <= fast) { return false }
+    for k in ["styles", "genres"] {
+        let want = f.tags(k)
+        if want.len() > 0 && !meet(m.tags, want) { return false }
+    }
+    if meet(m.tags, f.tags("not_genres")) { return false }
+    let mine = names(f.text("mappers"))
+    if mine.len() > 0 && !meet(m.people, mine) { return false }
+    if meet(m.people, names(f.text("not_mappers"))) { return false }
+    let bad = names(f.text("words"))
+    if bad.len() > 0 {
+        let text = m.text.lower()
+        if bad.view_of().any({ w => says(text, w) }) { return false }
+    }
+    if f.on("jokes") && m.joke { return false }
+    let ranked = m.scoresaber || m.beatleader
+    let as_ranked = match f.text("ranked") {
+        "ranked" => ranked
+        "scoresaber" => m.scoresaber
+        "beatleader" => m.beatleader
+        "unranked" => !ranked
+        _ => true
+    }
+    let trusted = match f.text("vouched") {
+        "trusted" => m.verified || m.curated || ranked
+        "verified" => m.verified
+        "curated" => m.curated
+        "both" => m.verified || m.curated
+        _ => true
+    }
+    as_ranked && trusted && (ranked || (m.quality > f.num("likes") / 100.0 && m.votes >= f.num("votes")))
+}
+
+/// The places of the maps that pass, best rated first, with no more of one song or mapper than asked for.
+pub fn pick(all: [Entry], f: bsgen.filters.Filters, skip: Vec<str>) -> Vec<u64> {
+    let ok = [i for i in 0..all.len() if passes(all[i], f)]
+    let rng = std.rand.seeded(0)
+    rng.shuffle(mut ok)
+    let left_out = Set.new()
+    for k in skip { let _ = left_out.insert(k.clone()) }
+    let weight = [all[i].quality + if all[i].scoresaber || all[i].beatleader { 0.05 } else { 0.0 } for i in ok]
+    let order = bsgen.num.argsort([-w for w in weight])
+    let songs: Map<str, u64> = Map.new()
+    let mappers: Map<i64, u64> = Map.new()
+    let (per_song, per_mapper) = (f.num("per_song").to_u64(), f.num("per_mapper").to_u64())
+    let out: Vec<u64> = []
+    for k in order {
+        let m: view Entry = all[ok[k]]
+        if left_out.contains(m.key) { continue }
+        let n = songs.get(m.key) ?? 0
+        let _ = songs.insert(m.key.clone(), n + 1)
+        if n >= per_song { continue }
+        let n = mappers.get(m.uploader) ?? 0
+        let _ = mappers.insert(m.uploader, n + 1)
+        if per_mapper > 0 && n >= per_mapper { continue }
+        out.push(ok[k])
+    }
+    out
+}
+
+pub fn Entry.row(m: Entry) -> Row {
+    Row { id: m.id.clone(), hash: m.hash.clone(), song: m.song.clone(), author: m.author.clone(), mapper: m.mapper.clone(), uploaded: m.day.clone(), duration: m.seconds.floor(), ranked: m.scoresaber || m.beatleader, split: "train", quality: m.quality }
+}
+
+/// Of up to 50 maps, those that may have a difficulty in the range, by BeatSaver's numbers. Saves most useless downloads. The final word is the
+/// estimate made from the notes, so this leaves room around it.
+pub fn near_stars(move rows: Vec<Row>, stars: (f64, f64)) -> Vec<Row> needs { bsgen.Web, std.sys.Clock } {
+    let got: Option<std.json.Value> = try { .Some(ask("$API/maps/ids/${std.text.join([r.id.clone() for r in rows], ",")}", 2)?) } catch { _ => .None }
+    let .Some(got) = got else { return rows }
+    rows.retain({ r => may_fit(got, r, stars) })
+    rows
+}
+
+fn may_fit(got: std.json.Value, r: Row, stars: (f64, f64)) -> bool {
+    let .Some(m) = got.get_view(r.id) else { return true }
+    for v in bsgen.js.list(m, "versions") {
+        if bsgen.js.text_or(v, "hash", "").lower() != r.hash.lower() { continue }
+        for d in bsgen.js.list(v, "diffs") {
+            if bsgen.js.text_or(d, "characteristic", "") != "Standard" { continue }
+            let said = bsgen.js.num_or(d, "blStars", 0.0)
+            if said > 0.0 {
+                if said >= stars.0 - 0.8 && said <= stars.1 + 0.8 { return true }
+                continue
+            }
+            // fitted on 4,901 difficulties; 98 in 100 are between 1.7 under and 2.6 over
+            let guess = 1.02 * bsgen.js.num_or(d, "nps", 0.0) + 1.13
+            if guess + 2.6 >= stars.0 && guess - 1.7 <= stars.1 { return true }
+        }
+        return false
+    }
+    true
+}

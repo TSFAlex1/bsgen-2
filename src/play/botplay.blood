@@ -1,0 +1,487 @@
+/// From a map to a replay: the model plays it, small slips are put right, and what comes of it is written down.
+namespace bsgen.botplay
+
+const HZ: f64 = bsgen.player.HZ
+const DIM: u64 = bsgen.space.DIM
+/// How tall the player in the replay is.
+pub const HEIGHT: f64 = 1.6
+/// Frames written for each one played: players take a cut note away up to two frames after the cut.
+const SMOOTHER: u64 = 2
+
+/// A map as something to play.
+pub struct Course {
+    pub things: Vec<bsgen.player.Thing>
+    pub njs: f64
+    pub info: bsgen.beatmap.Info
+}
+
+/// `hands` knows how people turn their hands, for a model that wants to be told.
+pub fn course(l: bsgen.beatmap.Level, difficulty: str, hands: Option<view bsgen.labeler.Labeler>) -> Course needs { std.tasks.Tasks } fails { bsgen.beatmap.BadMap } {
+    let info = l.info()?
+    let d = l.difficulty(info, "Standard", difficulty)?
+    let plan: Option<Vec<u8>> = .None
+    if hands is .Some(m) { plan = .Some(m.label(d.parts.notes, d.parts.bombs)) }
+    let things = bsgen.player.things(d.parts, d.tempo, info.song_offset, plan)
+    Course { things, njs: if d.njs > 0.0 { d.njs } else { 18.0 }, info }
+}
+
+/// Lets the frames begin with the song.
+pub fn from_song_start(m: Vec<f32>, t0: f64) -> Vec<f32> {
+    let n = bsgen.num.round_i(t0 * HZ)
+    if n < 0 { return m.view_of()[(-n).to_u64() * DIM..].to_vec() }
+    let out: Vec<f32> = Vec.with_capacity<f32>(m.len() + n.to_u64() * DIM)
+    for _ in 0..n { bsgen.nn.append(mut out, m.view_of()[..DIM]) }
+    bsgen.nn.append(mut out, m)
+    out
+}
+
+const BEFORE: u64 = 24
+const AFTER: u64 = 18
+const PIECE: u64 = 42
+/// Frames before and after the piece that are looked at too.
+const MARGIN: u64 = 8
+
+/// A hump `n` long that rises to 1 at `i` and falls again.
+fn bump(n: u64, i: u64) -> Vec<f64> {
+    [
+        if k < i { 0.5 - 0.5 * (std.f64.PI * k.to_f64() / i.to_f64()).cos() } else if i == n - 1 { 1.0 } else { 0.5 + 0.5 * (std.f64.PI * (k - i).to_f64() / (n - 1 - i).to_f64()).cos() }
+        for k in 0..n
+    ]
+}
+
+/// What becomes of the notes from frame `a` to `b`.
+fn outcomes(f: bsgen.judge.Field, m: [f32], a: u64, b: u64) -> Vec<(u64, i64)> { [(t.note, t.sort()) for t in f.play(m[a * DIM..b * DIM], a.to_f64() / HZ, 0)] }
+
+/// One hand over a stretch of frames, nine numbers each.
+struct Try {
+    hand: u64
+    rows: Vec<f64>
+}
+
+/// The hand from `a` on, up to `dt` seconds later than it was.
+fn later(m: [f32], a: u64, hand: u64, dt: f64, w: Vec<f64>) -> Try {
+    let last = m.len() / DIM - 2
+    let rows: Vec<f64> = []
+    for i in 0..PIECE {
+        let src = (a + i).to_f64() - dt * HZ * w[i]
+        let j = std.num.min(src.to_u64(), last)
+        let u = src - j.to_f64()
+        for k in 0..9u64 { rows.push((1.0 - u) * m[j * DIM + hand * 9 + k].to_f64() + u * m[(j + 1) * DIM + hand * 9 + k].to_f64()) }
+    }
+    Try { hand, rows }
+}
+
+/// The hand from `a` on, moved by up to `way`.
+fn moved(m: [f32], a: u64, hand: u64, way: [f64; 3], w: Vec<f64>) -> Try {
+    let rows: Vec<f64> = []
+    for i in 0..PIECE { for k in 0..9u64 { rows.push(m[(a + i) * DIM + hand * 9 + k].to_f64() + if k < 3 { w[i] * way[k] } else { 0.0 }) } }
+    Try { hand, rows }
+}
+
+/// Takes the first of the tries that puts note `k` right and changes nothing else.
+fn take(f: bsgen.judge.Field, mut m: Vec<f32>, k: u64, a: u64, tries: Vec<Try>) -> bool needs { std.tasks.Tasks } {
+    let (lo, hi) = (a - MARGIN, a + PIECE + MARGIN)
+    let want = outcomes(f, m, lo, hi)
+    for x in mut want { if x.0 == k { x.1 = 1 } }
+    for t in tries {
+        let trial = m.view_of()[lo * DIM..hi * DIM].to_vec()
+        for i in 0..PIECE {
+            let row = (MARGIN + i) * DIM + t.hand * 9
+            for x in 0..9u64 { trial[row + x] = t.rows[i * 9 + x].to_f32() }
+        }
+        bsgen.space.straighten(mut trial[MARGIN * DIM..(MARGIN + PIECE) * DIM])
+        let after = [(x.note, x.sort()) for x in f.play(trial, lo.to_f64() / HZ, 0)]
+        if after != want { continue }
+        std.slice.copy_from(mut m[lo * DIM..hi * DIM], trial)
+        return true
+    }
+    false
+}
+
+/// The frame a piece around a note starts at, if there is room for it.
+fn piece_at(m: Vec<f32>, time: f64) -> Option<u64> {
+    let f = bsgen.num.round_i(time * HZ)
+    let a = f - BEFORE.to_i64()
+    if a < 9 || (a + PIECE.to_i64() + 9) > (m.len() / DIM).to_i64() { return .None }
+    .Some(a.to_u64())
+}
+
+/// A point of the blade as seen from a note: across its cut, along it, and in depth.
+fn from_note(m: [f32], f: u64, hand: u64, part: f64, n: bsgen.judge.Block, z: f64) -> [f64; 3] {
+    let blade = bsgen.space.cross(bsgen.space.at(m, f, hand * 9 + 3), bsgen.space.at(m, f, hand * 9 + 6))
+    let p = bsgen.space.sub(bsgen.space.add(bsgen.space.at(m, f, hand * 9), bsgen.space.times(blade, part)), [n.x, n.y, z])
+    [bsgen.space.dot(p, n.across), bsgen.space.dot(p, n.along), p[2]]
+}
+
+/// Cuts notes that were missed by a little.
+pub fn touch_up(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks } {
+    let saved: u64 = 0
+    for t in f.hits(m) {
+        if t.sort() != 0 { continue }
+        let n = f.notes[t.note]
+        let .Some(a) = piece_at(m, n.time) else { continue }
+        let hand = 1 + n.color
+        let w = bump(PIECE, BEFORE)
+        let tries = [later(m, a, hand, dt, w) for dt in [-0.02f64, -0.04, -0.06, 0.02, -0.08, 0.04]]
+        // or straight to where the blade comes nearest
+        let least = std.f64.INFINITY
+        let (at, out) = (0u64, [0.0f64, 0.0])
+        for i in 0..PIECE {
+            let z = (n.time - (a + i).to_f64() / HZ) * f.njs + bsgen.judge.DEPTH + bsgen.judge.CUT_BOX_SHIFT
+            for k in 0..5u64 {
+                let p = from_note(m, a + i, hand, k.to_f64() / 4.0, n, z)
+                let x = beyond(p[0], bsgen.judge.CUT_BOX[0] * 0.8)
+                let y = beyond(p[1], bsgen.judge.CUT_BOX[1] * 0.8)
+                if (x * x + y * y).sqrt() < least {
+                    least = (x * x + y * y).sqrt()
+                    at = i
+                    out = [x, y]
+                }
+            }
+        }
+        if least > 0.0 && least <= 0.12 {
+            let way = bsgen.space.add(bsgen.space.times(n.across, -out[0]), bsgen.space.times(n.along, -out[1]))
+            tries.push(moved(m, a, hand, way, bump(PIECE, at)))
+        }
+        if take(f, mut m, t.note, a, tries) { saved += 1 }
+    }
+    saved
+}
+
+fn beyond(x: f64, room: f64) -> f64 { std.num.max(x.abs() - room, 0.0) * if x < 0.0 { -1.0 } else { 1.0 } }
+
+/// Keeps a saber away from the notes of the other hand.
+pub fn clear_crossings(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 needs { std.tasks.Tasks } {
+    let saved: u64 = 0
+    for t in f.hits(m) {
+        let n = f.notes[t.note]
+        // one that is cut well and badly at once is left alone
+        if t.sort() >= 0 || t.saber == n.color || t.good == t.bad { continue }
+        let .Some(a) = piece_at(m, n.time) else { continue }
+        let (own, other) = (1 + n.color, 1 + t.saber)
+        let w = bump(PIECE, BEFORE)
+        let tries = [later(m, a, other, dt, w) for dt in [0.02f64, -0.02, 0.04, -0.04, 0.06, -0.06]]
+        for dt in [-0.02f64, -0.04, -0.06, -0.08] { tries.push(later(m, a, own, dt, w)) }
+        let at = std.num.min(std.num.max(t.bad ?? 0, a) - a, PIECE - 1)
+        let z = (n.time - (a + at).to_f64() / HZ) * f.njs + bsgen.judge.DEPTH
+        let near: [f64; 3] = [std.f64.INFINITY, 0.0, 0.0]
+        for k in 0..5u64 {
+            let p = from_note(m, a + at, other, k.to_f64() / 4.0, n, z)
+            if bsgen.space.long(p) < bsgen.space.long(near) { near = p }
+        }
+        let side = (near[0] * near[0] + near[1] * near[1]).sqrt()
+        if side > 1e-3 {
+            let way = bsgen.space.add(bsgen.space.times(n.across, near[0] / side), bsgen.space.times(n.along, near[1] / side))
+            for d in [0.05f64, 0.1, 0.15] { tries.push(moved(m, a, other, bsgen.space.times(way, d), bump(PIECE, at))) }
+        }
+        if take(f, mut m, t.note, a, tries) { saved += 1 }
+    }
+    saved
+}
+
+/// How far the head has to go at every frame to be out of the walls.
+fn wall_push(f: bsgen.judge.Field, m: [f32]) -> Vec<(f64, f64)> {
+    let n = m.len() / DIM
+    let out = Vec.filled(n, (0.0f64, 0.0f64))
+    let edge = bsgen.judge.WALL_MARGIN
+    for i in 0..n {
+        let t = i.to_f64() / HZ
+        let h = bsgen.space.at(m, i, 0)
+        let near: Vec<bsgen.judge.Barrier> = []
+        for w in f.walls {
+            if i.to_i64() < ((w.time - 1.0) * HZ).to_i64() || i.to_i64() > ((w.end + 0.5) * HZ).to_i64() { continue }
+            let (a, b) = w.span(t, f.njs)
+            if h[2] > a - 0.1 && h[2] < b + 0.1 { near.push(bsgen.judge.Barrier { time: w.time, end: w.end, lo: (w.lo.0 - edge, w.lo.1 - edge), hi: (w.hi.0 + edge, w.hi.1 + edge) }) }
+        }
+        if !inside(near, h[0], h[1]) { continue }
+        let sides: Vec<f64> = [w.lo.0 for w in near]
+        for w in near { sides.push(w.hi.0) }
+        let tries: Vec<(f64, f64)> = [(x, h[1]) for x in sides]
+        tries.push((h[0], std.num.max(bsgen.num.min_f([w.lo.1 for w in near]), 0.9)))
+        for x in sides { for w in near { tries.push((x, w.lo.1)) } }
+        let least = std.f64.INFINITY
+        for p in tries {
+            if inside(near, p.0, p.1) { continue }
+            let (dx, dy) = (p.0 - h[0], p.1 - h[1])
+            if dx * dx + dy * dy < least {
+                least = dx * dx + dy * dy
+                out[i] = (dx, dy)
+            }
+        }
+    }
+    out
+}
+
+fn inside(walls: Vec<bsgen.judge.Barrier>, x: f64, y: f64) -> bool { walls.view_of().any({ w => x > w.lo.0 && x < w.hi.0 && y > w.lo.1 && y < w.hi.1 }) }
+
+/// Moves the head out of the walls, in good time and smoothly.
+pub fn clear_walls(mut m: Vec<f32>, f: bsgen.judge.Field) -> u64 {
+    if f.walls.len() == 0 { return 0 }
+    let moved = Vec.filled(m.len() / DIM, false)
+    for _ in 0..6 {
+        let push = wall_push(f, m)
+        if push.view_of().all({ p => p.0 == 0.0 && p.1 == 0.0 }) { break }
+        let x = eased([p.0 for p in push])
+        let y = eased([p.1 for p in push])
+        for i in 0..x.len() {
+            m[i * DIM] = (m[i * DIM].to_f64() + x[i]).to_f32()
+            m[i * DIM + 1] = (m[i * DIM + 1].to_f64() + y[i]).to_f32()
+            if x[i].abs() + y[i].abs() > 0.01 { moved[i] = true }
+        }
+    }
+    bsgen.num.count(moved, { x => x })
+}
+
+fn eased(push: [f64]) -> Vec<f64> {
+    let hi = bsgen.num.maximum_filter(push, 18, 0)
+    let down = bsgen.num.maximum_filter([-x for x in push], 18, 0)
+    bsgen.space.smooth([if hi[i] >= down[i] { hi[i] } else { -down[i] } for i in 0..push.len()], 4.5, true)
+}
+
+/// Where a cut went past the middle of its note, and which way a move or turn of the hand would change that.
+struct Aim {
+    frame: u64
+    hand: u64
+    note: u64
+    /// By a move and by a turn.
+    pull: [f64; 6]
+    off: f64
+}
+
+/// The plane a saber cuts in, and how far `c` is from it.
+fn plane(blade: [f64; 3], v: [f64; 3], c: [f64; 3]) -> ([f64; 3], f64) {
+    let n = bsgen.space.cross(blade, v)
+    n = bsgen.space.times(n, 1.0 / (bsgen.space.long(n) + 1e-12))
+    (n, bsgen.space.dot(n, c))
+}
+
+fn aims(f: bsgen.judge.Field, m: Vec<f32>, hits: Vec<bsgen.judge.Touch>) -> Vec<Aim> {
+    let s = bsgen.judge.sabers(m)
+    let speed = s.speeds()
+    let out: Vec<Aim> = []
+    for t in hits {
+        if t.sort() != 1 { continue }
+        let n = f.notes[t.note]
+        let at = t.good ?? 0
+        let i = at * 2 + n.color
+        let c = bsgen.space.sub(f.middle(n, at, HEIGHT), s.hilt[i])
+        let (normal, off) = plane(s.blade[i], speed[i], c)
+        let pull: [f64; 6] = [normal[0], normal[1], normal[2], 0.0, 0.0, 0.0]
+        for k in 0..3u64 {
+            let w: [f64; 3] = [0.0, 0.0, 0.0]
+            w[k] = 1e-3
+            let (_, there) = plane(bsgen.space.add(s.blade[i], bsgen.space.cross(w, s.blade[i])), speed[i], c)
+            pull[3 + k] = -(there - off) / 1e-3
+        }
+        out.push(Aim { frame: at, hand: n.color, note: t.note, pull, off })
+    }
+    out
+}
+
+const NODE: u64 = 6
+
+/// A smooth move and turn of one hand for every frame that brings its cuts through the middle: least squares over a chain of nodes, six frames apart.
+fn aim_path(frames: u64, aims: Vec<Aim>, hand: u64) -> Vec<f64> {
+    let nodes = frames / NODE + 2
+    let n = nodes * 6
+    // the matrix has nothing further than twelve places from its middle, so only that much of every row is kept
+    let band: u64 = 13
+    let q = Vec.filled(n * band, 0.0f64)
+    let y = Vec.filled(n, 0.0f64)
+    for i in 0..n {
+        let bend = if i % 6 < 3 { 1.0 } else { 0.01 }
+        q[i * band] += if i % 6 < 3 { 0.25 } else { 0.09 }
+        let node = i / 6
+        // every three nodes in a row should lie on a line
+        for first in std.num.max(node, 2) - 2..std.num.min(node + 1, nodes - 2) {
+            let w: [f64; 3] = [1.0, -2.0, 1.0]
+            let k = node - first
+            for l in 0..k + 1 { q[i * band + (k - l) * 6] += bend * w[k] * w[l] }
+        }
+    }
+    for a in aims {
+        if a.hand != hand { continue }
+        let node = a.frame / NODE
+        let u = (a.frame % NODE).to_f64() / NODE.to_f64()
+        let row: [f64; 12] = [0.0; 12]
+        for k in 0..6u64 {
+            row[k] = (1.0 - u) * a.pull[k]
+            row[6 + k] = u * a.pull[k]
+        }
+        for i in 0..12u64 {
+            y[node * 6 + i] += row[i] * a.off
+            for j in 0..i + 1 { q[(node * 6 + i) * band + i - j] += row[i] * row[j] }
+        }
+    }
+    solve(mut q, mut y, band)
+    let raw = Vec.filled(6, Vec.filled(frames, 0.0f64))
+    for t in 0..frames {
+        let w = (t % NODE).to_f64() / NODE.to_f64()
+        for k in 0..6u64 { raw[k][t] = (1.0 - w) * y[t / NODE * 6 + k] + w * y[(t / NODE + 1) * 6 + k] }
+    }
+    let out = Vec.filled(frames * 6, 0.0f64)
+    for k in 0..6u64 {
+        let line = bsgen.space.smooth(raw[k], 2.0, true)
+        for t in 0..frames { out[t * 6 + k] = line[t] }
+    }
+    out
+}
+
+/// Solves `q x = y` for a matrix that is the same turned over; `q[i * band + d]` is what stands `d` left of the middle in row `i`. `y` becomes `x`.
+fn solve(mut q: Vec<f64>, mut y: Vec<f64>, band: u64) {
+    let n = y.len()
+    for i in 0..n {
+        let from = std.num.max(i + 1, band) - band
+        for j in from..i + 1 {
+            let s = q[i * band + i - j]
+            for k in std.num.max(from, std.num.max(j + 1, band) - band)..j { s -= q[i * band + i - k] * q[j * band + j - k] }
+            q[i * band + i - j] = if i == j { std.num.max(s, 1e-12).sqrt() } else { s / q[j * band] }
+        }
+        let s = y[i]
+        for k in from..i { s -= q[i * band + i - k] * y[k] }
+        y[i] = s / q[i * band]
+    }
+    for b in 0..n {
+        let i = n - 1 - b
+        let s = y[i]
+        for k in i + 1..std.num.min(i + band, n) { s -= q[k * band + k - i] * y[k] }
+        y[i] = s / q[i * band]
+    }
+}
+
+/// Brings the cuts nearer to the middle of the notes. Where that breaks a cut, that part stays as it was.
+pub fn aim_cuts(m: Vec<f32>, f: bsgen.judge.Field) -> Vec<f32> {
+    let hits = f.hits(m)
+    let all = aims(f, m, hits)
+    if all.len() == 0 { return m.clone() }
+    let frames = m.len() / DIM
+    let paths = [aim_path(frames, all, 0), aim_path(frames, all, 1)]
+    let keep = Vec.filled(frames, 1.0f64)
+    for _ in 0..4 {
+        let out = m.clone()
+        for t in 0..frames {
+            for h in 0..2u64 {
+                let c = 9 * (1 + h)
+                let o = [paths[h][t * 6 + k] * keep[t] for k in 0..6u64]
+                let turn = bsgen.space.turn([o[3], o[4], o[5]])
+                bsgen.space.put(mut out, t, c, bsgen.space.add(bsgen.space.at(m, t, c), [o[0], o[1], o[2]]))
+                for a in [3u64, 6] { bsgen.space.put(mut out, t, c + a, turn.apply(bsgen.space.at(m, t, c + a))) }
+            }
+        }
+        let broke: u64 = 0
+        let after = f.hits(out)
+        for k in 0..hits.len() {
+            if hits[k].sort() != 1 || after[k].sort() == 1 { continue }
+            broke += 1
+            for t in 0..frames {
+                let x = bsgen.num.clip((t.to_f64() - f.notes[k].time * HZ).abs() / 30.0 - 1.0, 0.0, 1.0)
+                keep[t] = std.num.min(keep[t], x * x * (3.0 - 2.0 * x))
+            }
+        }
+        if broke == 0 { return out }
+    }
+    m.clone()
+}
+
+/// Plays a difficulty with the model: the poses from the start of the song on.
+pub fn motion(model: bsgen.player_model.Player, c: Course, name: str, mut luck: bsgen.Luck) -> Vec<f32> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let (raw, t0) = bsgen.player.play(model, c.things, c.njs, bsgen.player.Style { name: name.clone() }, .None, mut luck)?
+    let m = from_song_start(raw, t0)
+    let f = bsgen.judge.field(c.things, c.njs)
+    let _ = touch_up(mut m, f)
+    let _ = clear_crossings(mut m, f)
+    let _ = clear_walls(mut m, f)
+    aim_cuts(m, f)
+}
+
+/// Frames in between as well.
+fn smoother(m: Vec<f32>) -> Vec<f32> {
+    let n = m.len() / DIM
+    if n < 2 { return m.clone() }
+    let out = Vec.with_capacity<f32>(((n - 1) * SMOOTHER + 1) * DIM)
+    for i in 0..(n - 1) * SMOOTHER + 1 {
+        let j = std.num.min(i / SMOOTHER, n - 2)
+        let u = i.to_f64() / SMOOTHER.to_f64() - j.to_f64()
+        for k in 0..DIM { out.push(((1.0 - u) * m[j * DIM + k].to_f64() + u * m[(j + 1) * DIM + k].to_f64()).to_f32()) }
+    }
+    bsgen.space.straighten(mut out)
+    out
+}
+
+/// What came of a replay.
+@derive(Copy)
+pub struct Result {
+    pub notes: u64
+    pub good: u64
+    pub bad: u64
+    pub missed: u64
+    pub bombs: u64
+    pub score: i64
+}
+
+pub fn result(events: [bsgen.judge.Event]) -> Result {
+    let n: [u64; 4] = [0, 0, 0, 0]
+    for e in events { n[bsgen.num.clip_i(e.kind, 0, 3).to_u64()] += 1 }
+    Result { notes: n[0] + n[1] + n[2], good: n[0], bad: n[1], missed: n[2], bombs: n[3], score: bsgen.judge.score(events) }
+}
+
+pub fn Result.text(r: Result) -> str {
+    let s = "${r.good} of ${r.notes} notes cut, ${r.bad} bad cut${if r.bad == 1 { "" } else { "s" }}, ${r.missed} missed"
+    if r.bombs > 0 { s.push(", ${r.bombs} bomb${if r.bombs == 1 { "" } else { "s" }} hit") }
+    s.push(", score ${r.score}")
+    s
+}
+
+/// The scene a level is set in.
+pub fn scene(l: bsgen.beatmap.Level) -> str {
+    let other = "DefaultEnvironment"
+    let d = l.json("Info.dat") catch { _ => return other }
+    let names: Vec<str> = [bsgen.js.text_or(d, "_environmentName", "")]
+    let list = bsgen.js.list(d, "environmentNames")
+    if list.len() > 0 && list[0].as_str() is .Some(s) { names.push(s.clone()) }
+    names.push(bsgen.js.text_or(d, "environmentName", ""))
+    for n in names { if n.len() > 0 { return n.clone() } }
+    other
+}
+
+/// A replay file of a movement that starts with the song. `now` is in seconds since 1970.
+pub fn replay(l: bsgen.beatmap.Level, difficulty: str, m: Vec<f32>, now: i64) -> (Vec<u8>, Result) needs { std.tasks.Tasks } fails { bsgen.beatmap.BadMap } {
+    let c = course(l, difficulty, .None)?
+    let f = bsgen.judge.field(c.things, c.njs)
+    let events = f.events(m, HEIGHT, f.hits(m))
+    events.append_move(f.bomb_events(m))
+    let r = result(events)
+    let fine = smoother(m)
+    let fps = (HZ * SMOOTHER.to_f64()).to_i64()
+    let frames = [frame(fine, i, fps) for i in 0..fine.len() / DIM]
+    let card = bsgen.bsor.Card { hash: bsgen.bsor.map_hash(l)?, song: c.info.song_name.clone(), mapper: c.info.mapper.clone(), difficulty: difficulty.clone(), environment: scene(l), score: r.score, height: HEIGHT, now }
+    (bsgen.bsor.write(card, frames, events), r)
+}
+
+fn frame(m: Vec<f32>, i: u64, fps: i64) -> bsgen.bsor.Frame {
+    let f = bsgen.bsor.Frame { time: i.to_f64() / fps.to_f64(), fps, pose: [[0.0; 7]; 3] }
+    for d in 0..3u64 {
+        let p = bsgen.space.at(m, i, d * 9)
+        let q = bsgen.space.quat(bsgen.space.at(m, i, d * 9 + 3), bsgen.space.at(m, i, d * 9 + 6)).v
+        f.pose[d] = [p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
+    }
+    f
+}
+
+/// The movement in a replay of ours, as it was before it was written.
+pub fn movement(r: bsgen.bsor.Replay) -> Vec<f32> {
+    if r.frames.len() == 0 { return [] }
+    let step = std.num.max(r.frames[0].fps / HZ.to_i64(), 1).to_u64()
+    let out: Vec<f32> = []
+    // the frame at zero is dropped when reading
+    for i in 0..(r.frames.len() + step) / step {
+        let k = i * step
+        if k > r.frames.len() { break }
+        let f = r.frames[if k == 0 { 0 } else { k - 1 }]
+        for p in f.pose {
+            let (a, b) = bsgen.space.Quat { v: [p[3], p[4], p[5], p[6]] }.columns()
+            for x in [p[0], p[1], p[2], a[0], a[1], a[2], b[0], b[1], b[2]] { out.push(x.to_f32()) }
+        }
+    }
+    out
+}

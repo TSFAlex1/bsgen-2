@@ -1,0 +1,290 @@
+/// Sound: decoding songs with ffmpeg, changing the sample rate, and the picture of the song the models hear.
+namespace bsgen.audio
+
+/// One channel of sound.
+pub struct Sound {
+    pub data: Vec<f32>
+    pub rate: u64
+}
+
+pub struct NoSound { pub why: str }
+
+pub fn Sound.seconds(s: Sound) -> f64 { s.data.len().to_f64() / s.rate.to_f64() }
+
+/// Runs a program of ffmpeg's and gives what it writes to its standard output.
+pub fn ffmpeg(args: [str]) -> Vec<u8> needs { std.sys.Process } fails { NoSound } {
+    let cmd = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-nostdin")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let r = std.sys.run_bytes(cmd, 4_000_000_000) catch { _ => fail NoSound { why: "ffmpeg isn't installed or isn't on the PATH. Install it and restart the app." } }
+    if !(r.status is .Code { code: 0 }) || r.truncated { fail NoSound { why: "ffmpeg can't read this file: ${std.text.from_utf8_lossy(r.stderr)}" } }
+    r.stdout
+}
+
+priv fn word(d: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..n { v |= d[at + k].to_u64() << 8 * k }
+    v
+}
+
+/// Reads a WAV file of 4-byte floats or 2-byte whole numbers, the mean of its channels.
+pub fn from_wav(d: [u8]) -> Sound fails { NoSound } {
+    let bad = NoSound { why: "this is not a WAV file the app can read" }
+    if d.len() < 12 || !d.starts_with([82, 73, 70, 70]) { fail bad }
+    let at: u64 = 12
+    let channels: u64 = 0
+    let rate: u64 = 0
+    let bits: u64 = 0
+    while at + 8 <= d.len() {
+        let size = word(d, at + 4, 4)
+        let from = at + 8
+        if d[at] == 'f' && d[at + 1] == 'm' && from + 16 <= d.len() {
+            channels = word(d, from + 2, 2)
+            rate = word(d, from + 4, 4)
+            bits = word(d, from + 14, 2)
+        }
+        if d[at] == 'd' && d[at + 1] == 'a' {
+            if channels == 0 || rate == 0 || bits != 32 && bits != 16 { fail bad }
+            let step = channels * bits / 8
+            // a stream has no length yet
+            let n = std.num.min(size, d.len() - from) / step
+            let out: Vec<f32> = Vec.with_capacity<f32>(n)
+            let share = 1.0f32 / channels.to_f32()
+            for i in 0..n {
+                let sum: f32 = 0.0
+                for c in 0..channels {
+                    let p = from + i * step + c * bits / 8
+                    sum += if bits == 32 { f32.from_bits(word(d, p, 4).to_u32()) } else {
+                        let v = word(d, p, 2).to_i64()
+                        (if v >= 32768 { v - 65536 } else { v }).to_f32() / 32768.0
+                    }
+                }
+                out.push(sum * share)
+            }
+            return Sound { data: out, rate }
+        }
+        at = from + size + size % 2
+    }
+    fail bad
+}
+
+/// The sound of a file, its channels mixed to one.
+pub fn decode(path: str) -> Sound needs { std.sys.Process } fails { NoSound } {
+    from_wav(ffmpeg(["-v", "error", "-i", path.clone(), "-vn", "-f", "wav", "-c:a", "pcm_f32le", "-"])?)?
+}
+
+/// The bytes of a WAV file with 2-byte samples.
+pub fn to_wav(s: Sound) -> Vec<u8> {
+    let d: Vec<u8> = []
+    let size = s.data.len() * 2
+    d.append_copy(std.bytes.of_str("RIFF"))
+    d.push_u32_le((36 + size).to_u32())
+    d.append_copy(std.bytes.of_str("WAVEfmt "))
+    d.push_u32_le(16)
+    d.append_copy([1, 0, 1, 0])
+    d.push_u32_le(s.rate.to_u32())
+    d.push_u32_le((s.rate * 2).to_u32())
+    d.append_copy([2, 0, 16, 0])
+    d.append_copy(std.bytes.of_str("data"))
+    d.push_u32_le(size.to_u32())
+    for x in s.data {
+        let v = bsgen.num.clip_i(bsgen.num.round_i(x.to_f64() * 32767.0), -32768, 32767)
+        let u = (if v < 0 { v + 65536 } else { v }).to_u64()
+        d.push((u % 256).to_u8())
+        d.push((u / 256).to_u8())
+    }
+    d
+}
+
+priv fn gcd(a: u64, b: u64) -> u64 { if b == 0 { a } else { gcd(b, a % b) } }
+
+/// The modified Bessel function a Kaiser window is made of.
+priv fn bessel(x: f64) -> f64 {
+    let sum: f64 = 1.0
+    let term: f64 = 1.0
+    for k in 1..60u64 {
+        let f = x / 2.0 / k.to_f64()
+        term *= f * f
+        sum += term
+    }
+    sum
+}
+
+const PASS: f64 = 0.913
+const QUIET_DB: f64 = 120.0
+
+/// The sound at another rate, cut off just below what the lower of the two rates can hold.
+pub fn resample(s: Sound, rate: u64) -> Sound needs { std.tasks.Tasks } {
+    if s.rate == rate || s.data.len() == 0 { return Sound { data: s.data.clone(), rate } }
+    let g = gcd(s.rate, rate)
+    let up = rate / g
+    let down = s.rate / g
+    // all in units of the input's samples
+    let ratio = std.num.min(1.0, rate.to_f64() / s.rate.to_f64())
+    let width = (1.0 - PASS) * ratio * std.f64.PI
+    let cut = (1.0 + PASS) / 2.0 * ratio
+    let half = ((QUIET_DB - 8.0) / (2.285 * width) / 2.0).ceil().to_u64()
+    let beta = 0.1102 * (QUIET_DB - 8.7)
+    let whole = bessel(beta)
+    let taps = 2 * half
+    let bank: Vec<f32> = Vec.with_capacity<f32>(up * taps)
+    for p in 0..up {
+        let shift = p.to_f64() / up.to_f64()
+        for k in 0..taps {
+            // from the input sample `k` steps after the first to the wanted moment
+            let x = k.to_f64() - (half - 1).to_f64() - shift
+            let r = x / half.to_f64()
+            let w = if r.abs() >= 1.0 { 0.0 } else { bessel(beta * (1.0 - r * r).sqrt()) / whole }
+            let y = std.f64.PI * x * cut
+            let sinc = if y == 0.0 { 1.0 } else { y.sin() / y }
+            bank.push((cut * sinc * w).to_f32())
+        }
+    }
+    // silence on both sides, so that every moment has all its neighbours
+    let padded = Vec.filled<f32>(half - 1, 0.0)
+    bsgen.nn.append(mut padded, s.data)
+    for _ in 0..half + 1 { padded.push(0.0) }
+    let n = (s.data.len() * up + down - 1) / down
+    let out = Vec.filled<f32>(n, 0.0)
+    let block: u64 = 16384
+    std.tasks.par_for_chunks_mut<f32>(mut out, block, { i: u64, mut part: [f32] =>
+        for j in 0..part.len() {
+            let at = (i * block + j) * down
+            let from = at / up
+            let p = at % up
+            part[j] = if from + taps <= padded.len() { bsgen.nn.dot(padded.view_of()[from..from + taps], bank.view_of()[p * taps..(p + 1) * taps]) } else { 0.0 }
+        }
+    })
+    Sound { data: out, rate }
+}
+
+pub const RATE: u64 = 22050
+const SIZE: u64 = 1024
+const HOP: u64 = 256
+const BANDS: u64 = 80
+
+/// The pitch scale: even steps up to 1000 Hz, then even ratios.
+priv fn to_mel(hz: f64) -> f64 { if hz >= 1000.0 { 15.0 + (hz / 1000.0).ln() / (6.4f64.ln() / 27.0) } else { hz / (200.0 / 3.0) } }
+priv fn to_hz(mel: f64) -> f64 { if mel >= 15.0 { 1000.0 * ((mel - 15.0) * (6.4f64.ln() / 27.0)).exp() } else { mel * (200.0 / 3.0) } }
+
+/// How much every frequency counts for every band: from which one on, and the weights.
+priv fn bands() -> Vec<(u64, Vec<f32>)> {
+    let top = RATE.to_f64() / 2.0
+    let edges = [to_hz(m) for m in bsgen.num.linspace(to_mel(0.0), to_mel(top), BANDS + 2)]
+    let out: Vec<(u64, Vec<f32>)> = []
+    for b in 0..BANDS {
+        let (lo, mid, hi) = (edges[b], edges[b + 1], edges[b + 2])
+        let first: Option<u64> = .None
+        let w: Vec<f32> = []
+        for k in 0..SIZE / 2 + 1 {
+            let f = k.to_f64() * RATE.to_f64() / SIZE.to_f64()
+            let x = std.num.min((f - lo) / (mid - lo), (hi - f) / (hi - mid))
+            if x <= 0.0 { continue }
+            if first is .None { first = .Some(k) }
+            w.push((x * 2.0 / (hi - lo)).to_f32())
+        }
+        out.push((first ?? 0, w))
+    }
+    out
+}
+
+/// The turns of the Fourier transform of `SIZE` points.
+priv fn turns() -> (Vec<f64>, Vec<f64>) {
+    let cs: Vec<f64> = []
+    let sn: Vec<f64> = []
+    for k in 0..SIZE / 2 {
+        let a = -2.0 * std.f64.PI * k.to_f64() / SIZE.to_f64()
+        cs.push(a.cos())
+        sn.push(a.sin())
+    }
+    (cs, sn)
+}
+
+/// The Fourier transform in place, for a power of two of points.
+fn transform(mut re: [f64], mut im: [f64], cs: [f64], sn: [f64]) {
+    let n = re.len()
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n / 2
+        while j & bit != 0 {
+            j ^= bit
+            bit /= 2
+        }
+        j |= bit
+        if i < j {
+            let (a, b) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let size: u64 = 2
+    while size <= n {
+        let half = size / 2
+        let step = n / size
+        let at: u64 = 0
+        while at < n {
+            for k in 0..half {
+                let (c, s) = (cs[k * step], sn[k * step])
+                let (x, y) = (re[at + k + half], im[at + k + half])
+                let (tr, ti) = (x * c - y * s, x * s + y * c)
+                re[at + k + half] = re[at + k] - tr
+                im[at + k + half] = im[at + k] - ti
+                re[at + k] += tr
+                im[at + k] += ti
+            }
+            at += size
+        }
+        size *= 2
+    }
+}
+
+/// What the models hear: how loud 80 bands are, 86 times a second, in decibels below the loudest.
+pub fn picture(s: Sound) -> bsgen.song.Mel needs { std.tasks.Tasks } {
+    let y = resample(s, RATE)
+    let n = 1 + y.data.len() / HOP
+    let window = [0.5 - 0.5 * (2.0 * std.f64.PI * i.to_f64() / SIZE.to_f64()).cos() for i in 0..SIZE]
+    let (cs, sn) = turns()
+    let filters = bands()
+    let power = Vec.filled<f32>(n * BANDS, 0.0)
+    let block: u64 = 32
+    // two frames at once, one as the real and one as the imaginary part
+    std.tasks.par_for_chunks_mut<f32>(mut power, 2 * block * BANDS, { c: u64, mut part: [f32] =>
+        let re = Vec.filled<f64>(SIZE, 0.0)
+        let im = Vec.filled<f64>(SIZE, 0.0)
+        let frames = part.len() / BANDS
+        let i: u64 = 0
+        while i < frames {
+            for k in 0..SIZE {
+                let a = (c * 2 * block + i) * HOP + k
+                let b = a + HOP
+                re[k] = if a >= SIZE / 2 && a - SIZE / 2 < y.data.len() { y.data[a - SIZE / 2].to_f64() * window[k] } else { 0.0 }
+                im[k] = if i + 1 < frames && b >= SIZE / 2 && b - SIZE / 2 < y.data.len() { y.data[b - SIZE / 2].to_f64() * window[k] } else { 0.0 }
+            }
+            transform(mut re.view_of_mut(), mut im.view_of_mut(), cs, sn)
+            for f in 0..2u64 {
+                if i + f >= frames { continue }
+                for b in 0..BANDS {
+                    let (from, w) = filters[b]
+                    let sum: f64 = 0.0
+                    for q in 0..w.len() {
+                        let k = from + q
+                        let m = (SIZE - k) % SIZE
+                        let (x, z) = if f == 0 { ((re[k] + re[m]) / 2.0, (im[k] - im[m]) / 2.0) } else { ((im[k] + im[m]) / 2.0, (re[m] - re[k]) / 2.0) }
+                        sum += w[q].to_f64() * (x * x + z * z)
+                    }
+                    part[(i + f) * BANDS + b] = sum.to_f32()
+                }
+            }
+            i += 2
+        }
+    })
+    let top: f32 = 1e-10
+    for x in power { if x > top { top = x } }
+    let loudest = 10.0 * top.to_f64().log10()
+    let data: Vec<f32> = [
+        bsgen.nn.half(bsgen.nn.to_half(std.num.max(10.0 * std.num.max(x.to_f64(), 1e-10).log10() - loudest, -80.0).to_f32())) for x in power
+    ]
+    bsgen.song.Mel { data, bands: BANDS, fps: RATE.to_f64() / HOP.to_f64() }
+}

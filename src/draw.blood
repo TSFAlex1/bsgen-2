@@ -1,0 +1,373 @@
+/// How the next token is drawn: the scores of the map model, bent by the rules and by everything a map should be steered to.
+namespace bsgen.sample
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const TIME0: u64 = bsgen.tokens.TIME0
+const SWING0: u64 = bsgen.tokens.SWING0
+const NOTE0: u64 = bsgen.tokens.NOTE0
+const ARC0: u64 = bsgen.tokens.ARC0
+const WALL0: u64 = bsgen.tokens.WALL0
+const DUR0: u64 = bsgen.tokens.DUR0
+const EOS: u64 = bsgen.tokens.EOS
+const CHAIN0: u64 = bsgen.tokens.CHAIN0
+
+/// The least share of the scores an arc or a chain has to have before it is made likelier.
+const ARC_MIN_P: f64 = 0.04
+const CHAIN_MIN_P: f64 = 0.02
+const XTC_THRESHOLD: f64 = 0.1
+
+/// How freely a window is drawn.
+@derive(Copy)
+pub struct Taste {
+    /// How strongly what is asked is pushed against what the model would do anyway.
+    pub cfg: f64 = 1.5
+    pub temp: f64 = 0.9
+    pub top_p: f64 = 0.95
+    /// Keeps tokens at least this share of the likeliest's, instead of `top_p`.
+    pub min_p: f64 = 0.0
+    /// How often the likeliest blocks are passed over, and the least chance the others then need.
+    pub xtc: f64 = 0.0
+    pub xtc_floor: f64 = 0.0
+    pub arc_boost: f64 = 0.0
+    pub chain_boost: f64 = 0.0
+    /// Taken off dots, and off the top row.
+    pub dot_bias: f64 = 0.0
+    pub top_bias: f64 = 0.0
+    pub wall_push: f64 = 0.0
+    /// Goes with the likelier choice wherever it would draw lots, so that a map can be compared with another run.
+    pub sure: bool = false
+}
+
+/// A random number from 0 to 1, or always the middle.
+priv fn luck(t: Taste, mut rng: std.rand.Rng) -> f64 { if t.sure { 0.5 } else { rng.unit() } }
+
+/// ln(e^a + e^b + …), without going out of range.
+priv fn log_sum(xs: [f32]) -> f32 {
+    let most = std.f32.NEG_INFINITY
+    for x in xs { most = std.num.max(most, x) }
+    if most == std.f32.NEG_INFINITY { return most }
+    let total: f32 = 0.0
+    for x in xs { total += (x - most).exp() }
+    most + total.ln()
+}
+
+/// The share of the scores between two tokens.
+priv fn share(scores: [f32], temp: f64, from: u64, to: u64) -> f64 {
+    let most = std.f32.NEG_INFINITY
+    for x in scores { most = std.num.max(most, x) }
+    let all: f64 = 0.0
+    let some: f64 = 0.0
+    for t in 0..scores.len() {
+        let p = ((scores[t] - most).to_f64() / temp).exp()
+        all += p
+        if t >= from && t < to { some += p }
+    }
+    some / all
+}
+
+/// Bends the scores by taste and by what the rules push away. Returns the chance the model gave to what is not allowed.
+pub fn adjust(mut scores: [f32], ok: [bool], pushes: [bsgen.rules.Push], t: Taste) -> f64 {
+    let most = std.f32.NEG_INFINITY
+    for x in scores { most = std.num.max(most, x) }
+    let all: f64 = 0.0
+    let shut: f64 = 0.0
+    let arcs: f64 = 0.0
+    for i in 0..scores.len() {
+        let p = ((scores[i] - most).to_f64() / t.temp).exp()
+        all += p
+        if !ok[i] { shut += p }
+        if i == ARC0 || i == ARC0 + 1 { arcs += p }
+    }
+    if t.arc_boost < 0.0 || (t.arc_boost > 0.0 && arcs / all >= ARC_MIN_P) { for h in 0..2 { scores[ARC0 + h] += t.arc_boost.to_f32() } }
+    for i in 0..216 {
+        if i % 9 == 8 { scores[NOTE0 + i] -= t.dot_bias.to_f32() }
+        if i / 9 % 12 >= 8 { scores[NOTE0 + i] -= t.top_bias.to_f32() }
+    }
+    for p in pushes { if p.token < scores.len() { scores[p.token] -= p.amount.to_f32() } }
+    shut / all
+}
+
+/// A token that could come next, and its chance.
+@derive(Copy)
+struct Pick {
+    p: f64
+    token: u64
+}
+
+/// Draws the next token. `merge` are tokens that take over the chance of another, `way` the one that takes over that of every time that
+/// is not allowed, `cut` passes over the likeliest blocks, and `u` is a random number from 0 to 1.
+pub fn finish(mut scores: [f32], ok: [bool], merge: [(u64, u64)], way: Option<u64>, t: Taste, cut: bool, u: f64) -> u64 {
+    for (to, from) in merge { scores[to] = log_sum([scores[to], scores[from]]) }
+    if way is .Some(w) && ok[w] {
+        let xs: Vec<f32> = [scores[w]]
+        for i in TIME0..SWING0 { if !ok[i] { xs.push(scores[i]) } }
+        if !ok[EOS] { xs.push(scores[EOS]) }
+        scores[w] = log_sum(xs)
+    }
+    let most: f64 = std.f64.NEG_INFINITY
+    let cand: Vec<Pick> = []
+    for i in 0..scores.len() {
+        if ok[i] {
+            let x = scores[i].to_f64() / t.temp
+            cand.push(Pick { p: x, token: i })
+            most = std.num.max(most, x)
+        }
+    }
+    // nothing fits any more: the window ends here
+    if cand.len() == 0 { return EOS }
+    let sum: f64 = 0.0
+    for i in 0..cand.len() {
+        cand[i].p = (cand[i].p - most).exp()
+        sum += cand[i].p
+    }
+    for i in 0..cand.len() { cand[i].p /= sum }
+    if cut { pass_over(mut cand, t.xtc_floor) }
+    cand.sort_by({ a, b =>
+        let first = bsgen.num.cmp_f(b.p, a.p)
+        if first is .Equal { if a.token < b.token { .Less } else { .Greater } } else { first }
+    })
+    trim(mut cand, t)
+    let total: f64 = 0.0
+    for c in cand { total += c.p }
+    let left = u * total
+    let last = cand[0].token
+    for c in cand {
+        if c.p > 0.0 {
+            last = c.token
+            left -= c.p
+            if left < 0.0 { break }
+        }
+    }
+    last
+}
+
+/// Leaves out all of the likely tokens but the least likely of them, and the very unlikely ones.
+priv fn pass_over(mut cand: Vec<Pick>, floor: f64) {
+    let least: f64 = std.f64.INFINITY
+    let n: u64 = 0
+    for c in cand {
+        if c.p >= XTC_THRESHOLD {
+            least = std.num.min(least, c.p)
+            n += 1
+        }
+    }
+    if n < 2 { return }
+    for i in 0..cand.len() { if cand[i].p > least || cand[i].p < floor { cand[i].p = 0.0 } }
+}
+
+/// Leaves out the unlikely end of sorted candidates. All the walls count as one, since there are so many shapes of them.
+priv fn trim(mut cand: Vec<Pick>, t: Taste) {
+    if t.min_p > 0.0 {
+        let floor = t.min_p * cand[0].p
+        for i in 0..cand.len() { if cand[i].p < floor { cand[i].p = 0.0 } }
+        return
+    }
+    let walls: f64 = 0.0
+    for c in cand { if c.token >= WALL0 && c.token < DUR0 { walls += c.p } }
+    let before: f64 = 0.0
+    let placed = false
+    let keep = false
+    for i in 0..cand.len() {
+        let c = cand[i]
+        if c.token >= WALL0 && c.token < DUR0 { continue }
+        if walls > 0.0 && !placed && walls >= c.p {
+            placed = true
+            keep = before < t.top_p
+            before += walls
+        }
+        if before >= t.top_p { cand[i].p = 0.0 }
+        before += c.p
+    }
+    if walls == 0.0 { return }
+    if !placed { keep = before < t.top_p }
+    let inside: f64 = 0.0
+    for i in 0..cand.len() {
+        let c = cand[i]
+        if c.token < WALL0 || c.token >= DUR0 { continue }
+        if !keep || inside / walls >= t.top_p { cand[i].p = 0.0 }
+        inside += c.p
+    }
+}
+
+/// The notes of an earlier part of the map at a tick of this one, and how strongly to go for them.
+struct Again {
+    push: f64
+    swings: [bool; 8]
+    notes: [Vec<u64>; 2]
+}
+
+/// Pulls a part of the song that sounds like an earlier one towards what the map did there.
+pub struct Copying {
+    from: i64
+    to: i64
+    at: Map<i64, Again>
+}
+
+/// Everything besides the rules that bends the scores of one window.
+pub struct Leaning {
+    /// Added to the times from the start of the window on.
+    pub off_grid: Option<Vec<f32>> = .None
+    /// The same, but only moving chance between the times.
+    pub family: Option<Vec<f32>> = .None
+    pub copying: Option<Copying> = .None
+}
+
+/// Whether row's moment is one that is being copied.
+priv fn copied(l: Leaning, r: bsgen.rules.Rules) -> bool {
+    l.copying is .Some(c) && r.tick is .Some(t) && t >= c.from && t < c.to && !r.need_dur && c.at.contains(t)
+}
+
+priv fn lean(l: Leaning, mut scores: [f32], r: bsgen.rules.Rules, t: Taste) {
+    if l.off_grid is .Some(bias) { for i in 0..bias.len() { scores[TIME0 + i] += bias[i] } }
+    if l.family is .Some(bias) && r.need_note is .None && !r.need_dur {
+        let lo = if r.tick is .Some(tick) { tick + 1 - r.t0 } else { 0 }
+        let hi = std.num.min(r.setup.end - r.t0, bias.len().to_i64())
+        if lo < hi {
+            let a = lo.to_u64()
+            let b = hi.to_u64()
+            if bias.view_of()[a..b].any({ x => x != 0.0 }) {
+                let was = log_sum(scores[TIME0 + a..TIME0 + b])
+                for i in a..b { scores[TIME0 + i] += bias[i] }
+                let now = log_sum(scores[TIME0 + a..TIME0 + b])
+                for i in a..b { scores[TIME0 + i] += was - now }
+            }
+        }
+    }
+    if copied(l, r) && l.copying is .Some(c) && r.tick is .Some(tick) && c.at.get_view(tick) is .Some(a) {
+        let push = a.push.to_f32()
+        if r.need_note is .Some(h) {
+            for n in a.notes[h] { scores[n] += push }
+        } else {
+            for i in 0..8 { scores[SWING0 + i] += if a.swings[i] { push } else { -push } }
+            for h in 0..2 { for n in a.notes[h] { scores[n] += push } }
+        }
+    }
+    if t.chain_boost < 0.0 || (t.chain_boost > 0.0 && share(scores, t.temp, CHAIN0, CHAIN0 + 2) >= CHAIN_MIN_P) {
+        for h in 0..2 { if CHAIN0 + h < scores.len() { scores[CHAIN0 + h] += t.chain_boost.to_f32() } }
+    }
+}
+
+/// A drawn window: its tokens, and the chance the model put on moves the rules blocked at every step.
+pub struct Drawn {
+    pub tokens: Vec<u32>
+    pub blocked: Vec<f64>
+}
+
+/// Draws as many continuations of a window as there are `rules`. `asked` are the tokens before it for every way of asking, with their
+/// weights, and `free` the same with nothing asked for.
+pub fn sample_window(m: bsgen.map_model.MapModel, far: [f32], asked: [Vec<u32>], weights: [f64], free: Vec<u32>, move rules: Vec<bsgen.rules.Rules>, l: Leaning, t: Taste,
+                     strict: Option<f64>, mut rng: std.rand.Rng) -> Vec<Drawn> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let n = rules.len()
+    let k = asked.len()
+    let guided = t.cfg != 1.0 || k > 1
+    let rows: Vec<Vec<u32>> = []
+    for p in asked { for _ in 0..n { rows.push(p.clone()) } }
+    if guided { for _ in 0..n { rows.push(free.clone()) } }
+    let start = rows[0].len()
+    let vocab = m.vocab
+    let keeps = !(strict is .None)
+    let keeper = bsgen.meaning.Strict.new(strict ?? 0.0, n)
+    let done = Vec.filled(n, false)
+    let blocked: Vec<Vec<f64>> = [[] for _ in 0..n]
+    // rows that went to a moment without notes: what they were before, in case nothing comes of it
+    let before: Vec<Option<bsgen.rules.Rules>> = [.None for _ in 0..n]
+    let (w, raw) = m.start(far, rows)
+    let step: u64 = 0
+    while w.len() < m.max_tokens && !done.all({ x => x }) {
+        if step % 32 == 0 { bsgen.Watch.check()? }
+        step += 1
+        let scores = guide(raw, rows, weights, n, vocab, guided, t)
+        if before.any({ b => !(b is .None) }) {
+            let back = false
+            for i in 0..n {
+                let .Some(was) = std.mem.take(mut before[i]) else { continue }
+                let row = scores.view_of()[i * vocab..(i + 1) * vocab]
+                if luck(t, mut rng) < worth(row, rules[i], t.temp) { continue }
+                back = true
+                rules[i] = was
+                let way = rules[i].way_on()
+                if way == EOS { done[i] = true } else { rules[i].push(way) }
+                for j in 0..rows.len() / n {
+                    let r = j * n + i
+                    let last = rows[r].len() - 1
+                    rows[r][last] = way.to_u32()
+                }
+            }
+            if back {
+                w.back()
+                raw = m.next(mut w, [r[r.len() - 1] for r in rows], true)
+                scores = guide(raw, rows, weights, n, vocab, guided, t)
+            }
+        }
+        for i in 0..n {
+            let token = EOS
+            if !done[i] {
+                let ok = rules[i].mask()
+                ok.truncate(vocab)
+                let pushes = rules[i].penalties()
+                let row = scores.slice_mut(i * vocab, (i + 1) * vocab)
+                blocked[i].push(adjust(mut row, ok, pushes, t))
+                lean(l, mut row, rules[i], t)
+                if keeps { keeper.steer(mut row, i, rows[i], rules[i]) }
+                let cut = t.xtc > 0.0 && !(rules[i].need_note is .None) && !copied(l, rules[i]) && luck(t, mut rng) < t.xtc
+                let way: Option<u64> = if rules[i].setup.times is .None || rules[i].tick is .None { .None } else { .Some(rules[i].way_on()) }
+                token = finish(mut row, ok, rules[i].reset_merge(), way, t, cut, luck(t, mut rng))
+                if token == EOS {
+                    done[i] = true
+                } else {
+                    if rules[i].off_times(token) && !keeper.forcing[i] { before[i] = .Some(rules[i].clone()) }
+                    rules[i].push(token)
+                }
+            }
+            for j in 0..rows.len() / n { rows[j * n + i].push(token.to_u32()) }
+        }
+        if w.len() < m.max_tokens && !done.all({ x => x }) { raw = m.next(mut w, [r[r.len() - 1] for r in rows], true) }
+    }
+    let out: Vec<Drawn> = []
+    for i in 0..n {
+        let tokens: Vec<u32> = []
+        for x in rows[i].view_of()[start..] {
+            if x.to_u64() == EOS { break }
+            tokens.push(x)
+        }
+        out.push(Drawn { tokens, blocked: blocked[i].clone() })
+    }
+    out
+}
+
+/// The scores of every row once what is asked is pushed against what is not, and walls against the rest.
+priv fn guide(raw: [f32], rows: [Vec<u32>], weights: [f64], n: u64, vocab: u64, guided: bool, t: Taste) -> Vec<f32> {
+    let out = raw[0..n * vocab].to_vec()
+    if guided {
+        let k = rows.len() / n - 1
+        let free = raw[k * n * vocab..]
+        for i in 0..n * vocab {
+            let sum: f64 = 0.0
+            for j in 0..k { sum += weights[j] * (raw[j * n * vocab + i] - free[i]).to_f64() }
+            out[i] = (free[i].to_f64() + t.cfg * sum).to_f32()
+        }
+    }
+    if t.wall_push != 0.0 {
+        for i in 0..n {
+            let last = rows[i][rows[i].len() - 1].to_u64()
+            if last >= DUR0 && last < bsgen.tokens.EVENTS_END { continue }
+            for x in WALL0..DUR0 { out[i * vocab + x] += t.wall_push.to_f32() }
+        }
+    }
+    out
+}
+
+/// How likely something really happens at a moment without notes: objects and turns, against everything.
+priv fn worth(scores: [f32], r: bsgen.rules.Rules, temp: f64) -> f64 {
+    let most = std.f32.NEG_INFINITY
+    for x in SWING0..bsgen.tokens.EVENTS_END { most = std.num.max(most, scores[x]) }
+    let ok = r.mask()
+    let all: f64 = 0.0
+    let some: f64 = 0.0
+    for x in SWING0..bsgen.tokens.EVENTS_END {
+        let p = ((scores[x] - most).to_f64() / temp).exp()
+        all += p
+        if (x >= bsgen.tokens.BOMB0 && x < DUR0) || (x < NOTE0 && (x - SWING0) % 2 == 1 && ok[x]) { some += p }
+    }
+    some / all
+}

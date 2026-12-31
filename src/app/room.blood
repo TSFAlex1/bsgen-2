@@ -1,0 +1,391 @@
+/// What the app knows while it runs: songs that were added, maps being made, what the bot plays, and training. Everything that works side by
+/// side asks for it here, one at a time.
+namespace bsgen.room
+
+/// A song that was added, and what is known about it so far.
+pub struct Song {
+    pub id: str
+    pub path: str
+    pub name: str
+    pub state: str = "reading"
+    pub title: str = ""
+    pub error: Option<str> = .None
+    pub stars: Option<str> = .None
+    pub waits: bool = true
+    fields: Vec<(str, str)> = []
+}
+
+pub fn Song.json(s: Song) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("id", s.id)
+    o.text("name", s.name)
+    for f in s.fields { o.raw(f.0, f.1) }
+    o.text("state", s.state)
+    if s.error is .Some(e) { o.text("error", e) }
+    o.done()
+}
+
+/// Takes over what a look at the song found.
+pub fn Song.learn(mut s: Song, v: std.json.Value) {
+    for k in bsgen.js.keys(v) {
+        let .Some(x) = v.get_view(k) else { continue }
+        match k {
+            "state" => s.state = x.as_str() ?? s.state
+            "title" => {
+                s.title = x.as_str() ?? ""
+                s.fields.push((k.clone(), x.encode()))
+            }
+            "stars" => {
+                s.stars = .Some(x.encode())
+                s.fields.push((k.clone(), x.encode()))
+            }
+            _ => s.fields.push((k.clone(), x.encode()))
+        }
+    }
+}
+
+/// One map that is wanted.
+pub struct Job {
+    pub id: str
+    pub file: str
+    pub title: str
+    pub request: str
+    pub names: Vec<str>
+    pub stars: Vec<Option<f64>>
+    pub levels: u64
+    pub made: f64
+    pub pace: bsgen.pace.Map
+    pub state: str = "queued"
+    pub stage: str = "queued"
+    pub error: Option<str> = .None
+    pub result: Option<str> = .None
+    pub began: Option<f64> = .None
+    pub ended: Option<f64> = .None
+    pub stop: bool = false
+    log: Vec<(f64, str)> = []
+    bars: Vec<(str, f64, f64)> = []
+    shown: f64 = 0.0
+}
+
+/// A line from the program that makes the map.
+pub fn Job.hear(mut j: Job, v: std.json.Value, now: f64) {
+    if bsgen.js.text(v, "say") is .Some(line) {
+        j.log.push((bsgen.num.round_to(now - (j.began ?? j.made), 1), line.clone()))
+        if line.starts_with("song:") || line.starts_with("timing:") || line.starts_with("scene:") || line.starts_with("downloading") {
+            j.stage = "listening"
+        } else if std.text.contains(line, "rhythm:") || line.starts_with("stars from") {
+            j.stage = "mapping"
+        } else if line.starts_with("making the lights") {
+            j.stage = "lights"
+            j.pace.ending(now)
+        } else if line.starts_with("wrote") {
+            j.stage = "saving"
+            j.pace.ending(now)
+        }
+        if bsgen.words.groups("^song: (\\d+) s, \\d+ beats", line) is .Some(g) && g[1] is .Some(s) { j.pace.seconds = bsgen.js.float(s) }
+    }
+    let b = bsgen.js.list(v, "bar")
+    if b.len() == 3 {
+        let (name, done, total) = (b[0].as_str() ?? "", b[1].as_f64() ?? 0.0, b[2].as_f64() ?? 0.0)
+        let new = true
+        for x in mut j.bars {
+            if x.0 == name {
+                x.1 = done
+                x.2 = total
+                new = false
+            }
+        }
+        if new { j.bars.push((name.clone(), done, total)) }
+        let f = done / std.num.max(total, 1.0)
+        if name.ends_with("replay") {
+            j.stage = "replay"
+            j.pace.play(name, f, now)
+        } else {
+            j.stage = "mapping"
+            j.pace.bar(name, f, now)
+        }
+    }
+    // automatic stars are known once the song was heard, and ranked rules can add difficulties
+    let names = bsgen.js.list(v, "names")
+    if names.len() > 0 && names.len() == bsgen.js.list(v, "stars").len() {
+        j.names = [(x.as_str() ?? "").clone() for x in names]
+        j.stars = [x.as_f64() for x in bsgen.js.list(v, "stars")]
+        j.levels = names.len()
+    }
+}
+
+/// The rough share that is done, when nothing is known about how long a map takes here.
+fn Job.part(j: Job) -> f64 {
+    if j.state == "done" { return 1.0 }
+    let at = match j.stage {
+        "listening" => 0.03
+        "mapping" => 0.08
+        "lights" => 0.86
+        "replay" => 0.9
+        "saving" => 0.97
+        _ => 0.0
+    }
+    if j.stage != "mapping" { return at }
+    let (sum, n) = (0.0f64, 0u64)
+    for b in j.bars {
+        if b.0.ends_with("replay") { continue }
+        sum += b.1 / std.num.max(b.2, 1.0)
+        n += 1
+    }
+    if n == 0 { at } else { at + 0.78 * sum / std.num.max(j.levels, n).to_f64() }
+}
+
+/// What the page is told; the log only from line `since` on, or not at all.
+pub fn Job.json(mut j: Job, since: Option<u64>, clock: f64) -> str {
+    let now = j.ended ?? clock
+    let spent = if j.began is .Some(b) { now - b } else { 0.0 }
+    let part = j.part()
+    let left: Option<f64> = .None
+    if j.state == "running" {
+        left = j.pace.left(j.began ?? now, j.levels, now)
+        if left is .Some(l) { part = spent / std.num.max(spent + l, 0.001) }
+        // the bar never runs backwards
+        j.shown = std.num.max(j.shown, std.num.min(bsgen.num.round_to(part, 4), 0.99))
+        part = j.shown
+    }
+    let o = bsgen.js.Obj.new()
+    o.text("id", j.id)
+    o.text("title", j.title)
+    o.text("state", j.state)
+    o.text("stage", j.stage)
+    o.num("part", bsgen.num.round_to(part, 4))
+    o.maybe_text("error", j.error)
+    o.maybe_text("result", j.result)
+    o.num("seconds", bsgen.num.round_to(spent, 1))
+    o.maybe_num("left", if left is .Some(l) { .Some(bsgen.num.round_to(l, 0)) } else { .None })
+    let bars = bsgen.js.Obj.new()
+    for b in j.bars { bars.raw(b.0, "{\"done\":${bsgen.js.number(b.1)},\"total\":${bsgen.js.number(b.2)}}") }
+    o.raw("bars", bars.done())
+    if since is .Some(n) { o.raw("log", bsgen.js.array(["[${bsgen.js.number(x.0)},${bsgen.js.quoted(x.1)}]" for x in j.log.view_of()[std.num.min(n, j.log.len())..]])) }
+    o.count("lines", j.log.len())
+    let w = bsgen.js.Obj.new()
+    w.count("levels", j.levels)
+    w.raw("names", bsgen.js.strings(j.names))
+    w.raw("stars", bsgen.js.array([if x is .Some(s) { bsgen.js.number(s) } else { "null" } for x in j.stars]))
+    w.raw("request", j.request)
+    o.raw("what", w.done())
+    o.done()
+}
+
+/// A difficulty the bot plays.
+pub struct Play {
+    pub shelf: str
+    pub name: str
+    pub difficulty: str
+    pub state: str = "playing"
+    pub part: f64 = 0.0
+    pub waits: bool = true
+    pub began: Option<f64> = .None
+    pub error: Option<str> = .None
+    pub stop: bool = false
+}
+
+/// How far the bot is, and about how long it still needs.
+pub fn Play.going(p: Play, mut o: bsgen.js.Obj, now: f64) {
+    let spent = if p.began is .Some(b) { now - b } else { 0.0 }
+    o.num("part", p.part)
+    o.flag("waiting", p.waits)
+    o.maybe_num("left", if p.part > 0.03 && spent > 3.0 { .Some(bsgen.num.round_to(spent / p.part * (1.0 - p.part), 0)) } else { .None })
+}
+
+pub struct Room {
+    /// This start of the app.
+    pub id: str
+    pub songs: Vec<Song> = []
+    pub jobs: Vec<Job> = []
+    pub plays: Vec<Play> = []
+    pub reports: Vec<(str, str)> = []
+    pub cards: Map<str, str>
+    pub run: Option<bsgen.training.Run> = .None
+    pub step: Option<bsgen.training.Step> = .None
+    pub times: Vec<(str, f64)> = []
+    pub fits: Option<(str, bsgen.training.Fits)> = .None
+    /// Where the preview's replayer is, and whether BeatLeader couldn't be reached the last time it was asked.
+    pub relay: Option<u16> = .None
+    pub cut_off: bool = false
+    /// Open to the network, so that any name may be used for this computer.
+    pub open: bool = false
+    pub port: u16
+    /// The one that was asked for when the app was started.
+    pub fixed: Option<u16> = .None
+    pub updated: Option<str> = .None
+    pub updating: bool = false
+    pub again: bool = false
+    /// The app ends.
+    pub closing: bool = false
+    counter: u64 = 0
+}
+
+pub fn Room.new(id: str, port: u16) -> Room { Room { id: id.clone(), port, cards: Map.new() } }
+
+/// A name of 12 letters and digits that nothing else here has.
+pub fn fresh(word: str) -> str needs { std.sys.Clock } { std.enc.hex_str(std.crypto.sha1(std.bytes.of_str("$word ${std.sys.Clock.wall().ns}")))[..12].clone() }
+
+pub fn Room.mapping(r: Room) -> bool { r.jobs.view_of().any({ j => j.state == "queued" || j.state == "running" }) }
+pub fn Room.playing(r: Room) -> bool { r.plays.view_of().any({ p => p.state == "playing" }) }
+
+pub fn Room.add_job(mut r: Room, move j: Job) {
+    r.jobs.push(j)
+    while r.jobs.len() > 50 {
+        let .Some(at) = r.jobs.view_of().find_index({ x => x.state != "queued" && x.state != "running" }) else { return }
+        let _ = r.jobs.remove(at) catch { std.NotFound { .. } => return }
+    }
+}
+
+/// Every map of the bot's that is on the way for this one is given up.
+pub fn Room.forget_plays(mut r: Room, shelf: str, name: str) {
+    for p in mut r.plays { if p.shelf == shelf && p.name == name { p.stop = true } }
+    r.plays.retain({ p => !(p.shelf == shelf && p.name == name && p.state != "playing") })
+}
+
+fn nap(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+/// Listens to the songs that were added.
+pub fn listen_to_songs(m: std.sync.Mutex<Room>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    while m.with({ mut r => !r.closing }) {
+        let next: Option<(str, str)> = m.with({ mut r => {
+            let out: Option<(str, str)> = .None
+            for s in mut r.songs {
+                if s.waits && out is .None {
+                    s.waits = false
+                    out = .Some((s.id.clone(), s.path.clone()))
+                }
+            }
+            out
+        } })
+        let .Some((id, path)) = next else {
+            nap(150)
+            continue
+        }
+        let end = bsgen.helper.run(["listen", path.clone()], { v => {
+            if v.get_view("set") is .Some(x) { m.with({ mut r => { for s in mut r.songs { if s.id == id { s.learn(x) } } } }) }
+        } }, { => m.with({ mut r => r.songs.view_of().any({ s => s.id == id }) }) })
+        if end is .Failed(why) {
+            // the map can still be made if only the extras failed
+            m.with({ mut r => { for s in mut r.songs {
+                if s.id == id {
+                    s.state = if s.state == "timing" { "partly" } else { "failed" }
+                    s.error = .Some(why.clone())
+                }
+            } } })
+        }
+    }
+}
+
+/// Makes the maps, one after the other.
+pub fn make_maps(m: std.sync.Mutex<Room>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    while m.with({ mut r => !r.closing }) {
+        let now = bsgen.paths.now()
+        let next: Option<(str, str)> = m.with({ mut r => {
+            let out: Option<(str, str)> = .None
+            for j in mut r.jobs {
+                if j.state == "queued" && out is .None {
+                    j.state = "running"
+                    j.stage = "listening"
+                    j.began = .Some(now)
+                    out = .Some((j.id.clone(), j.file.clone()))
+                }
+            }
+            out
+        } })
+        let .Some((id, file)) = next else {
+            nap(150)
+            continue
+        }
+        let end = bsgen.helper.run(["make", file.clone()], { v => {
+            let t = bsgen.paths.now()
+            m.with({ mut r => { for j in mut r.jobs { if j.id == id { j.hear(v, t) } } } })
+        } }, { => m.with({ mut r => r.jobs.view_of().any({ j => j.id == id && !j.stop }) }) })
+        std.sys.Fs.remove(file) ?? ()
+        let t = bsgen.paths.now()
+        let pace: Option<(bsgen.pace.Map, f64)> = m.with({ mut r => {
+            let out: Option<(bsgen.pace.Map, f64)> = .None
+            for j in mut r.jobs {
+                if j.id != id { continue }
+                match end {
+                    .Done(v) => {
+                        j.state = "done"
+                        j.stage = "done"
+                        j.result = v.as_str()
+                        out = .Some((j.pace.clone(), j.began ?? t))
+                    }
+                    .Failed(why) => {
+                        j.state = "failed"
+                        j.error = .Some(why.clone())
+                    }
+                    .Stopped => j.state = "stopped"
+                }
+                j.ended = .Some(t)
+            }
+            out
+        } })
+        if pace is .Some(p) { p.0.finished(p.1, t) }
+    }
+}
+
+/// Lets the bot play what was asked for, one difficulty after the other.
+pub fn play_maps(m: std.sync.Mutex<Room>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    while m.with({ mut r => !r.closing }) {
+        let next: Option<Play> = m.with({ mut r => {
+            r.plays.retain({ p => !(p.stop && p.waits) })
+            let out: Option<Play> = .None
+            for p in mut r.plays {
+                if p.state == "playing" && p.waits && out is .None {
+                    p.waits = false
+                    out = .Some(p.clone())
+                }
+            }
+            out
+        } })
+        let .Some(p) = next else {
+            nap(150)
+            continue
+        }
+        let zip = "${bsgen.shelf.folder(p.shelf)}/${p.name}.zip"
+        let old = bsgen.shelf.replay_of(zip, p.difficulty)
+        if old is .Some(o) && renewed(o.path, zip, p.difficulty) {
+            m.with({ mut r => { for x in mut r.plays { if same(x, p) { x.state = "ready" } } } })
+            continue
+        }
+        let to = if old is .Some(o) { o.path.clone() } else { "${zip[..zip.len() - 4]} ${p.difficulty}.bsor" }
+        let began = bsgen.paths.now()
+        m.with({ mut r => { for x in mut r.plays { if same(x, p) { x.began = .Some(began) } } } })
+        let end = bsgen.helper.run(["play", zip.clone(), p.difficulty.clone(), to.clone()], { v => {
+            let b = bsgen.js.list(v, "bar")
+            if b.len() == 3 {
+                let part = bsgen.num.round_to((b[1].as_f64() ?? 0.0) / std.num.max(b[2].as_f64() ?? 0.0, 1.0), 3)
+                m.with({ mut r => { for x in mut r.plays { if same(x, p) { x.part = part } } } })
+            }
+        } }, { => m.with({ mut r => r.plays.view_of().any({ x => same(x, p) && !x.stop }) }) })
+        m.with({ mut r => {
+            for x in mut r.plays {
+                if !same(x, p) { continue }
+                match end {
+                    .Done(_) => x.state = "ready"
+                    .Failed(why) => {
+                        x.state = "failed"
+                        x.error = .Some(why.clone())
+                    }
+                    .Stopped => x.state = "none"
+                }
+            }
+            r.plays.retain({ x => !(same(x, p) && x.stop) })
+        } })
+    }
+}
+
+fn same(a: Play, b: Play) -> bool { a.shelf == b.shelf && a.name == b.name && a.difficulty == b.difficulty }
+
+/// Whether the file is a replay as this version writes them.
+pub fn is_new(path: str) -> bool needs { std.sys.Fs } { try { !bsgen.bsor.outdated(std.sys.Fs.read(path)?) } catch { _ => false } }
+
+/// Writes a replay from an older version again if it has to be; false when that didn't work.
+pub fn renewed(path: str, zip: str, difficulty: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if is_new(path) { return true }
+    bsgen.helper.run(["renew", path.clone(), zip.clone(), difficulty.clone()], { v => { let _ = v.is_null() } }, { => true }) is .Done(_)
+}

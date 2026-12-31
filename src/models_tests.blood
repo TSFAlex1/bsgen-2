@@ -1,0 +1,78 @@
+/// All the smaller models against what PyTorch makes of the same weights and input.
+namespace bsgen.golden
+
+priv fn yes(p: bsgen.nn.Params, name: str) -> Vec<bool> { [x > 0.5 for x in list(p, name)] }
+
+test "the lighting model gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let m = bsgen.light_model.load("tests/golden/light_small.safetensors")?
+        let io = open("light_small_io")?
+        let s = bsgen.light_model.Scene { batch: 2, cells: ids(io, "cells"), notes: ids(io, "notes"), audio: list(io, "audio"), env: ids(io, "env")
+                                          beat0: [3, 8], busy: ids(io, "busy"), fade: ids(io, "fade"), song: list(io, "song") }
+        let g = bsgen.nn.Graph.new(false)
+        let y = m.score(mut g, s)
+        let want = list(io, "scores")
+        let got = g.value(y).to_vec()
+        for i in 0..got.len() { if !bsgen.light_model.valid(i / 17 % 9, i % 17) { got[i] = 0.0 - 10000.0 } }
+        assert far(got, want) < 0.0005
+    }
+}
+
+test "the rhythm model gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let m = bsgen.rhythm_model.load("tests/golden/rhythm_small.safetensors")?
+        let io = open("rhythm_small_io")?
+        let w = bsgen.rhythm_model.Wish { batch: 2, frames: list(io, "frames"), sec: list(io, "sec"), stars: list(io, "stars"), style: ids(io, "style")
+                                          level: list(io, "level"), ratings: list(io, "ratings"), deaf: yes(io, "deaf") }
+        let g = bsgen.nn.Graph.new(false)
+        let mem = m.encode(mut g, w)
+        assert far(g.value(mem), list(io, "far")) < 0.0005
+        let prev = ids(io, "prev")
+        let y = m.decode(mut g, mem, prev, 2, .None)
+        let want = list(io, "scores")
+        assert far(g.value(y), want) < 0.0005
+        let t = prev.len() / 2
+        let k = m.vocab - 1
+        let whole = g.value(mem).to_vec()
+        let half = whole.len() / 2
+        let writer = m.start([whole.view_of()[0..half].to_vec(), whole.view_of()[half..].to_vec()], 1)
+        for i in 0..t {
+            let row = m.next(mut writer, [prev[i], prev[t + i]])
+            assert far(row, [want[(j / k * t + i) * k + j % k] for j in 0..2 * k]) < 0.0005
+        }
+        w.pad = .Some(yes(io, "pad"))
+        let mem2 = m.encode(mut g, w)
+        let y2 = m.decode(mut g, mem2, prev, 2, w.pad.clone())
+        let padded = list(io, "padded")
+        let got = g.value(y2)
+        for i in 0..got.len() { assert (i / k >= t + 9) || (got[i] - padded[i]).abs() < 0.0005 }
+    }
+}
+
+test "the replay model gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let m = bsgen.player_model.load("tests/golden/player_small.safetensors")?
+        let io = open("player_small_io")?
+        let v = bsgen.player_model.View { batch: 2, past: list(io, "past"), ints: ids(io, "ints"), times: list(io, "times"), hidden: yes(io, "mask"), cond: list(io, "cond") }
+        let g = bsgen.nn.Graph.new(false)
+        let x = g.input(240, 27, list(io, "noise"))
+        let y = m.flow(mut g, v, x, [0.2, 0.8])
+        assert far(g.value(y), list(io, "flow")) < 0.001
+        assert far(m.sample(v, list(io, "noise"), 4), list(io, "made")) < 0.001
+    }
+}
+
+test "the critic gives the numbers PyTorch gives" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let m = bsgen.critic_model.load("weights/critic.safetensors")?
+        let io = open("critic_io")?
+        let t = bsgen.critic_model.Table { batch: 2, hand: ids(io, "hand"), cell: ids(io, "cell"), dir: ids(io, "dir"), fore: ids(io, "fore"), phase: ids(io, "phase")
+                                           bar: ids(io, "bar"), cont: list(io, "cont"), audio: list(io, "audio"), fresh: ids(io, "new"), pad: yes(io, "pad") }
+        let g = bsgen.nn.Graph.new(false)
+        let y = m.notes(mut g, t)
+        let got = g.value(y).to_vec()
+        for i in 0..got.len() { if t.pad[i] { got[i] = 0.0 } }
+        assert far(got, list(io, "notes")) < 0.001
+        assert far([x.to_f32() for x in m.score(t)], list(io, "score")) < 0.001
+    }
+}

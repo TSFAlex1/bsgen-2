@@ -1,0 +1,78 @@
+namespace bsgen.rhythm
+
+priv fn off_by(name: str, got: [f64], want: [f64], within: f64) -> u64 {
+    if got.len() != want.len() {
+        dbg("$name: ${got.len()} values, not ${want.len()}")
+        return 1
+    }
+    let most: f64 = 0.0
+    let at: u64 = 0
+    for i in 0..got.len() {
+        let d = (got[i] - want[i]).abs()
+        if !(d <= most) {
+            most = d
+            at = i
+        }
+    }
+    if most <= within { return 0 }
+    dbg("$name: at $at ${got[at]}, not ${want[at]}")
+    1
+}
+
+priv fn wide(xs: [f32]) -> Vec<f64> { [x.to_f64() for x in xs] }
+priv fn numbers(v: std.json.Value, key: str) -> Vec<f64> { if v.get_view(key) is .Some(x) { bsgen.js.nums(x) } else { [] } }
+
+test "a rhythm model hears a song as the original does" {
+    provide { std.sys.SystemFs } {
+        let s = bsgen.song.made_up()?
+        let p = bsgen.golden.open("song")?
+        let about = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/song.json")?)?
+        let bad = off_by("frames", wide(song_frames(s, 200)), wide(bsgen.golden.list(p, "frames")), 3e-3)
+        bad += off_by("detail", wide(song_detail(s, 200)), wide(bsgen.golden.list(p, "detail")), 5e-3)
+        bad += off_by("seconds", wide(beat_seconds(s, 200)), wide(bsgen.golden.list(p, "seconds")), 1e-5)
+        let marks = accents(s.mel)
+        bad += off_by("accents", marks.at, numbers(about, "accents"), 1e-6)
+        bad += off_by("strength", marks.strength, numbers(about, "strength"), 2e-2)
+        assert bad == 0
+    }
+}
+
+test "rhythms are weighed as in the original" {
+    provide { std.sys.SystemFs } {
+        let s = bsgen.song.made_up()?
+        let about = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/song.json")?)?
+        let .Some(want) = about.get_view("rhythm") else { return }
+        let ticks: Vec<i64> = [x.to_i64() for x in numbers(about, "hits")]
+        let sec: Vec<f64> = [s.sec(t) for t in ticks]
+        let ear = Ear { rise: bsgen.song.flux(s.mel), marks: accents(s.mel).at, start: 1.0, end: 200.0 }
+        let (thin, drop) = drop_outs(ticks, s, ear, 0.95)
+        let bad = off_by("drop", [thin, drop], numbers(want, "drop"), 1e-9)
+        let one: Vec<f64> = [fine_share(ticks), evenness(sec), burst(sec), on_sound(sec, ear.marks), loud_corr(ticks, s, ear)]
+        let named: Vec<f64> = [bsgen.js.num_or(want, k, -9.0) for k in ["fine", "even", "burst", "on", "loud"]]
+        bad += off_by("measures", one, named, 1e-6)
+        let (ratio, peak) = spike(sec)
+        bad += off_by("spike", [ratio, peak], numbers(want, "spike"), 1e-9)
+        let steady = ticks.view_of()[0..200].to_vec()
+        for i in 0i64..167 { steady.push(5000 + i * 24) }
+        bad += off_by("repeat", [bar_repeat(steady)], [bsgen.js.num_or(want, "repeat", -9.0)], 1e-9)
+        assert bad == 0
+    }
+}
+
+test "a small model writes rhythms" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+        let r = with_words(bsgen.rhythm_model.load("tests/golden/rhythm_small.safetensors")?)
+        assert r.patterns.len() == 0
+        for i in 0..r.model.vocab - 1 { r.patterns.push([(i * 5 % 48).to_i64()]) }
+        let s = bsgen.song.made_up()?
+        let wide = bsgen.song.Mel { data: [], bands: 80, fps: s.mel.fps }
+        for x in s.mel.data {
+            wide.data.push(x)
+            wide.data.push(x)
+        }
+        let song = bsgen.song.Song { mel: wide, beats: s.beats.clone(), offset: s.offset }
+        let rng = std.rand.seeded(3)
+        let made = best_of(r, song, 60, [Ask { stars: 5.0 }, Ask { stars: 9.0, cfg: .Some(2.0), style: .Some("tech") }], 3, mut rng)?
+        assert made.len() == 2 && made[0].len() == 60 && made[1].len() == 60 && made[1][59] >= 59 * 48
+    }
+}

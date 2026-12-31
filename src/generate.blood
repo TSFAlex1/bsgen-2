@@ -1,0 +1,961 @@
+/// Makes a whole map: hears the song, asks the models, and writes the folder and the zip.
+namespace bsgen.generate
+
+const STAR_ROUNDS: u64 = 2
+const STAR_SPREAD: f64 = 2.5
+const HITS_PER_NOTE: f64 = 0.85
+const STAR_CLOSE: f64 = 0.75
+const STAR_MAX: f64 = 16.0
+const RHYTHM_BATCH: u64 = 3
+const STAR_ORDER_GAP: f64 = 0.5
+const PICK_OFF: f64 = 10.0
+const PLAN_LIFT: f64 = 2.5
+const PLAN_SPREAD: f64 = 0.8
+/// How much harder than usual the patterns of a style are planned, in the order of the vocabulary.
+const STYLE_PLAN_LIFT: [f64; 4] = [0.0, 3.2, 0.0, -2.4]
+const LIFT_CAP: f64 = 0.8
+const HITS_MIN: f64 = 0.5
+const HITS_MAX: f64 = 2.5
+const HITS_UP: f64 = 0.45
+/// Drafts of every window, with the critic or the playtester.
+const DRAFTS: u64 = 2
+
+/// How many versions of each part of a map are written.
+pub fn drafts_of(o: bsgen.Order) -> u64 { o.candidates ?? (if o.critic > 0.0 || o.playtest > 0.0 { DRAFTS } else { 1 }) }
+const AUTO_FAST_STARS: f64 = 7.0
+
+/// Something about the request or the song that a map can't be made with.
+pub struct NoMap { pub why: str }
+
+/// A difficulty as it was written.
+pub struct Made {
+    pub difficulty: str
+    pub stars: f64
+    /// The stars it was asked for to get there, and what the notes are rated.
+    pub ask: f64
+    pub est: Option<f64>
+    pub parts: bsgen.ranked.Parts
+    pub njs: f64
+    pub fixes: Vec<str> = []
+    pub sps: f64 = 0.0
+    /// The share of hits that are on a sound.
+    pub on: f64 = 1.0
+    /// The stars of its rhythm.
+    pub rhythm: f64 = 0.0
+    pub votes: str = "[]"
+    pub lights: Vec<bsgen.Light> = []
+    pub motion: Option<Vec<f32>> = .None
+    /// What it has to say about itself.
+    pub log: Vec<str> = []
+}
+
+// which stars to ask for
+
+/// The first stars to ask for, when `k` maps are made of one difficulty.
+pub fn first_asks(star: f64, k: u64, around: bool) -> Vec<f64> {
+    if k == 1 { return [star] }
+    let last = (k - 1).to_f64()
+    if around { return [std.num.max(star + PLAN_SPREAD * (2.0 * j.to_f64() / last - 1.0), 0.5) for j in 0..k] }
+    [std.num.min(star + STAR_SPREAD * j.to_f64() / last, STAR_MAX) for j in 0..k]
+}
+
+priv fn nearest(xs: [f64], to: f64) -> u64 {
+    let best: u64 = 0
+    for i in 1..xs.len() { if (xs[i] - to).abs() < (xs[best] - to).abs() { best = i } }
+    best
+}
+
+/// More stars to ask for, from what came of the first ones: `made` holds what was asked and what it was rated.
+pub fn next_asks(star: f64, made: [(f64, Option<f64>)], k: u64, climb: f64) -> Vec<f64> {
+    let a = [m.0 for m in made]
+    let e: Vec<f64> = []
+    for m in made { if m.1 is .Some(x) { e.push(x) } }
+    if k == 1 || e.len() < a.len() || a.len() == 0 { return [] }
+    let best = nearest(e, star)
+    if (e[best] - star).abs() <= STAR_CLOSE { return [] }
+    let (slope, from) = bsgen.num.line_fit(a, e)
+    let aim = if slope > 0.2 { (star - from) / slope } else { a[best] + star - e[best] }
+    let top = std.num.min(star + climb, STAR_MAX)
+    aim = bsgen.num.clip(aim, std.num.max(star - STAR_SPREAD, 0.5), top)
+    let out: Vec<f64> = []
+    for d in bsgen.num.linspace(-0.4, 0.4, k) {
+        let x = bsgen.num.clip(aim + d, 0.5, top)
+        if a.any({ y => (y - x).abs() <= 0.2 }) { continue }
+        let r = bsgen.num.round_to(x, 2)
+        if !out.view_of().any({ y => y == r }) { out.push(r) }
+    }
+    out.sort_by({ x, y => bsgen.num.cmp_f(x, y) })
+    out
+}
+
+/// Beyond a point harder patterns don't help any more, and more hits do: how many stars more the rhythm is asked for, and the asks then.
+pub fn more_hits(star: f64, made: [(f64, Option<f64>)], asks: [f64], cap: f64) -> (f64, Vec<f64>) {
+    if asks.len() == 0 || (bsgen.num.mean(asks) - star).abs() <= cap { return (0.0, asks.to_vec()) }
+    let sign = if bsgen.num.mean(asks) > star { 1.0f64 } else { -1.0 }
+    let edge = star + sign * cap
+    let a = [m.0 for m in made]
+    let e = [m.1 ?? 0.0 for m in made]
+    let (slope, from) = bsgen.num.line_fit(a, e)
+    let at_edge = if slope > 0.2 { from + slope * edge } else { e[nearest(e, star)] }
+    let more = sign * bsgen.num.clip(sign * (star - at_edge) / (if sign > 0.0 { HITS_UP } else { 1.0 }), HITS_MIN, HITS_MAX)
+    let out = [bsgen.num.round_to(star + sign * cap * f, 2) for f in bsgen.num.linspace(0.0, 1.0, asks.len())]
+    out.sort_by({ x, y => bsgen.num.cmp_f(x, y) })
+    (std.num.max(more, 0.5 - star), out)
+}
+
+/// Which of the maps made of every difficulty to keep, by their place, and whether their ratings rise with the stars asked. `made` holds the rating of each
+/// and the share of its hits on a sound; `cost` counts what is wrong with a choice.
+pub fn pick_levels(stars: [f64], made: [Vec<(Option<f64>, f64)>], cost: |[u64]| -> u64) -> (Vec<u64>, bool) {
+    let n = stars.len()
+    let near = [[if x.0 is .Some(e) && e != 0.0 { (e - stars[i]).abs() + PICK_OFF * (1.0 - x.1) } else { 0.0 } for x in made[i]] for i in 0..n]
+    if made.any({ m => m.any({ x => x.0 is .None }) }) {
+        let out: Vec<u64> = []
+        for m in near {
+            let best: u64 = 0
+            for i in 1..m.len() { if m[i] < m[best] { best = i } }
+            out.push(best)
+        }
+        return (out, true)
+    }
+    let order: Vec<u64> = [i for i in 0..n]
+    order.sort_by({ a, b => bsgen.num.cmp_f(stars[a], stars[b]) })
+    let at = Vec.filled(n, 0u64)
+    let best = at.clone()
+    let (b_short, b_cost, b_near) = (std.f64.INFINITY, 0u64, 0.0f64)
+    let exact = 0.0f64
+    loop {
+        let short: f64 = 0.0
+        for k in 1..n {
+            let (a, b) = (order[k - 1], order[k])
+            if stars[a] == stars[b] { continue }
+            short += std.num.max(0.0, std.num.min(STAR_ORDER_GAP, (stars[b] - stars[a]) / 2.0) - ((made[b][at[b]].0 ?? 0.0) - (made[a][at[a]].0 ?? 0.0)))
+        }
+        let r = bsgen.num.round_to(short, 3)
+        if r <= b_short {
+            let c = cost(at)
+            let far: f64 = 0.0
+            for i in 0..n { far += near[i][at[i]] }
+            if r < b_short || c < b_cost || c == b_cost && far < b_near {
+                b_short = r
+                b_cost = c
+                b_near = far
+                exact = short
+                best = at.clone()
+            }
+        }
+        // the next choice, the last difficulty changing the fastest
+        let i = n
+        while i > 0 {
+            i -= 1
+            at[i] += 1
+            if at[i] < made[i].len() { break }
+            at[i] = 0
+            if i == 0 { return (best, exact < 1e-9) }
+        }
+        if n == 0 { return (best, true) }
+    }
+}
+
+// the song
+
+const LEAD_S: f64 = 2.0
+const SOUND_DB: f64 = 30.0
+const START_S: f64 = 1.5
+const LOUD_TARGET: f64 = -8.0
+const LOUD_SLACK: f64 = 1.0
+const LOUD_PEAK: f64 = 0.891
+
+/// When the song really starts.
+pub fn sound_start(s: bsgen.audio.Sound) -> f64 {
+    let hop = std.num.max((s.rate.to_f64() * 0.05).to_u64(), 1)
+    let n = s.data.len() / hop
+    if n < 2 { return 0.0 }
+    let db: Vec<f64> = []
+    for i in 0..n {
+        let sum: f64 = 0.0
+        for x in s.data.view_of()[i * hop..(i + 1) * hop] { sum += x.to_f64() * x.to_f64() }
+        db.push(10.0 * (sum / hop.to_f64() + 1e-12).log10())
+    }
+    let least = bsgen.num.percentile(db, 75.0) - SOUND_DB
+    for i in 0..n { if db[i] >= least { return (i * hop).to_f64() / s.rate.to_f64() } }
+    0.0
+}
+
+priv fn pads(lead: f64, tail: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    if lead > 0.0 { out.push("adelay=${bsgen.num.round_i(lead * 1000.0)}:all=1") }
+    if tail > 0.0 { out.push("apad=pad_dur=${bsgen.num.fixed(tail, 3)}") }
+    out
+}
+
+/// The song as Ogg Vorbis, with silence around it.
+pub fn ogg_vorbis(path: str, lead: f64, tail: f64, gain: Option<f64>) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { bsgen.audio.NoSound, std.sys.IoError } {
+    let filters = pads(lead, tail)
+    if filters.len() == 0 && gain is .None {
+        let data = std.sys.Fs.read(path)?
+        if data.len() > 64 && data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S' && std.text.contains(std.text.from_utf8_lossy(data.view_of()[..64]), "vorbis") { return data }
+    }
+    if gain is .Some(g) { filters.push("volume=${bsgen.num.fixed(g, 2)}dB,alimiter=limit=$LOUD_PEAK:level=disabled:latency=1") }
+    let args: Vec<str> = ["-v", "error", "-i", path.clone(), "-vn"]
+    if filters.len() > 0 {
+        args.push("-af")
+        args.push(std.text.join(filters, ","))
+    }
+    for a in ["-c:a", "libvorbis", "-q:a", "6", "-f", "ogg", "-"] { args.push(a.clone()) }
+    bsgen.audio.ffmpeg(args)?
+}
+
+/// How loud a song is as a whole, in LUFS.
+pub fn loudness(path: str) -> Option<f64> needs { std.sys.Process } {
+    let c = std.sys.command("ffmpeg")
+    for a in ["-nostats", "-hide_banner", "-i", path.clone(), "-vn", "-af", "ebur128", "-f", "null", "-"] { std.sys.arg(mut c, a) }
+    let r = std.sys.run_bytes(c, 256_000_000) catch { _ => return .None }
+    if !(r.status is .Code { code: 0 }) { return .None }
+    let said = std.text.from_utf8_lossy(r.stderr).split("Summary:")
+    let .Some(g) = bsgen.words.groups("I:\\s+(-?[0-9.]+) LUFS", said[said.len() - 1]) else { return .None }
+    let .Some(x) = g[1] else { return .None }
+    bsgen.js.float(x)
+}
+
+/// The song as it goes into the map, louder when it is quieter than songs in maps usually are.
+priv fn leveled(path: str, as_is: Vec<u8>, lead: f64, tail: f64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, bsgen.Watch } fails { bsgen.audio.NoSound, std.sys.IoError } {
+    let .Some(lufs) = loudness(path) else { return as_is.clone() }
+    if lufs >= LOUD_TARGET - LOUD_SLACK { return as_is.clone() }
+    bsgen.Watch.say("song: ${bsgen.num.fixed(lufs, 1)} LUFS, quieter than songs in maps usually are; raised ${bsgen.num.fixed(LOUD_TARGET - lufs, 1)} dB")
+    ogg_vorbis(path, lead, tail, .Some(LOUD_TARGET - lufs))?
+}
+
+/// A folder for files that are only needed for a moment.
+pub fn scratch() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let dir = "${std.sys.temp_dir()}/bsgen2_${std.sys.Clock.wall().ns}"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+/// The sound in the bytes of a song file.
+pub fn heard(bytes: [u8]) -> bsgen.audio.Sound needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { bsgen.audio.NoSound, std.sys.IoError } {
+    let dir = scratch()?
+    defer { std.sys.Fs.remove_tree(dir) ?? () }
+    std.sys.Fs.write("$dir/song", bytes.to_vec())?
+    bsgen.audio.decode("$dir/song")?
+}
+
+// the tempo
+
+/// Has to go up when songs would be counted differently, so that old answers aren't used.
+const FIT: u64 = 5
+
+/// The tempo of a song, which is remembered by what the song sounds like.
+pub fn tempo_of(mut crew: bsgen.Crew, mel: bsgen.song.Mel) -> bsgen.timing.Tempo needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { bsgen.NoModel, bsgen.Stopped } {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(mel.data.len() * 2)
+    for x in mel.data {
+        let n = (bsgen.num.round_i(x.to_f64() * 64.0) + 32768).to_u64()
+        bytes.push((n % 256).to_u8())
+        bytes.push((n / 256 % 256).to_u8())
+    }
+    let folder = bsgen.hub.timing() catch {
+        bsgen.Stopped {} => fail bsgen.Stopped {}
+        _ => ""
+    }
+    for b in std.bytes.of_str("${mel.fps}|$FIT|${bsgen.hub.stamp("$folder/timing.safetensors") catch { _ => "" }}") { bytes.push(b) }
+    let cache = "${bsgen.hub.home()}/tempo_cache/${std.enc.hex_str(std.crypto.sha1(bytes))}.json"
+    if bsgen.hub.is_file(cache) {
+        let text = std.sys.Fs.read_text(cache) catch { _ => "" }
+        if bsgen.js.parse(text) is .Some(v) && bsgen.timing.read_tempo(v) is .Some(t) { return t }
+    }
+    crew.want_clock()?
+    let .Some(clock) = crew.clock else { fail bsgen.NoModel.Missing("The model that hears beats isn't here.") }
+    let t = clock.detect(mel)
+    try {
+        std.sys.Fs.make_dir_all("${bsgen.hub.home()}/tempo_cache")?
+        std.sys.Fs.write_atomic(cache, std.bytes.of_str(t.json()))?
+    } catch { _ => () }
+    t
+}
+
+/// The style that counts most.
+priv fn main_style(o: bsgen.Order) -> Option<str> {
+    let best: Option<(str, f64)> = .None
+    for s in o.styles { if best is .None || s.1 > (best ?? ("", 0.0)).1 { best = .Some(s.clone()) } }
+    if best is .Some(b) { .Some(b.0) } else { .None }
+}
+
+/// Whether a song that can be counted two ways should take the fast or the half count.
+pub fn octave_want(o: bsgen.Order) -> Option<str> {
+    if main_style(o) is .Some(s) {
+        return match s.clone() {
+            "speed" | "midspeed" => .Some("fast")
+            "tech" => .Some("half")
+            _ => .None
+        }
+    }
+    let most: Option<f64> = .None
+    let known: u64 = 0
+    for s in o.stars {
+        if s is .Some(x) {
+            known += 1
+            most = .Some(std.num.max(most ?? x, x))
+        }
+    }
+    if most is .Some(m) && (known == o.stars.len() || m >= AUTO_FAST_STARS) { return if m >= AUTO_FAST_STARS { .Some("fast") } else { .None } }
+    if o.names.any({ n => n == "Expert" || n == "ExpertPlus" }) { .Some("fast") } else { .None }
+}
+
+/// The song and its grid, ready for the models.
+struct Heard {
+    mel: bsgen.song.Mel
+    tempo: bsgen.TempoMap
+    offset: f64
+    bpm: f64
+    seconds: f64
+    /// The song as it is in the map already, and how much silence goes around it otherwise.
+    ogg: Vec<u8>
+    lead: f64
+    tail: f64
+    about: bsgen.artwork.About
+    /// The ticks of the hits of the map the timing is from.
+    hits: Vec<i64>
+}
+
+priv fn f3(x: f64) -> str { bsgen.num.fixed(x, 3) }
+
+priv fn hear_song(o: bsgen.Order, path: str, mut crew: bsgen.Crew) -> Heard
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.NoModel, bsgen.Stopped } {
+    let start = sound_start(bsgen.audio.decode(path)?)
+    let lead = if start < LEAD_S { bsgen.num.round_to(LEAD_S - start, 3) } else { 0.0 }
+    if lead > 0.0 {
+        bsgen.Watch.say("song: starts at ${bsgen.num.fixed(start, 2)} s; ${bsgen.num.fixed(lead, 2)} s of silence put before it, so the map doesn't start at once")
+    }
+    let ogg = ogg_vorbis(path, lead, 0.0, .None)?
+    let sound = heard(ogg)?
+    let mel = bsgen.audio.picture(sound)
+    let tail: f64 = 0.0
+    if o.ranked is .Some(key) && bsgen.ranked.site(key) is .Some(site) {
+        tail = bsgen.num.round_to(std.num.max(0.0, bsgen.song.song_end(mel) + site.end + 0.3 - sound.seconds()), 2)
+        if tail > 0.05 {
+            bsgen.Watch.say("song: ${bsgen.num.fixed(tail, 2)} s of silence put after it, since ranked maps need 2 s without notes at the end")
+            ogg = ogg_vorbis(path, lead, tail, .None)?
+            sound = heard(ogg)?
+            mel = bsgen.audio.picture(sound)
+        } else {
+            tail = 0.0
+        }
+    }
+    let first = (o.offset_ms ?? 0.0) / 1000.0 + lead
+    let tempo = bsgen.TempoMap.new(o.bpm ?? 120.0, [])
+    let bpm = o.bpm ?? 120.0
+    let offset = first * bpm / 60.0
+    if o.bpm is .Some(b) {
+        if o.offset_ms is .None {
+            crew.want_clock()?
+            let .Some(clock) = crew.clock else { fail bsgen.NoModel.Missing("The model that hears beats isn't here.") }
+            first = bsgen.timing.first_beat(clock.net.listen(mel), mel.fps, b)
+            offset = first * b / 60.0
+            bsgen.Watch.say("timing: ${f3(b)} BPM (given), first beat at ${bsgen.num.round_i(first * 1000.0)} ms")
+        }
+    } else {
+        let t = tempo_of(mut crew, mel)?
+        if !o.follow { t.warp = .None }
+        let want = octave_want(o)
+        let (secs, changed) = bsgen.timing.choose_octave(t.secs, want)
+        let (map, off) = bsgen.timing.tempo_map(secs, t.warp)
+        tempo = map
+        offset = off
+        bpm = secs[0].bpm
+        if changed.len() > 0 { bsgen.Watch.say("timing: ${want ?? ""} count for the ${main_style(o) ?? "stars asked"}: ${std.text.join(["${f3(c.1)} -> ${f3(c.2)} BPM" for c in changed], ", ")}") }
+        let said = ["${f3(s.bpm)} BPM${if s.start > 0.0 { " from ${bsgen.num.fixed(s.start, 1)} s" } else { "" }}" for s in secs]
+        bsgen.Watch.say("timing: ${std.text.join(said, ", then ")}, first beat at ${bsgen.num.round_i(secs[0].first * 1000.0)} ms")
+        if t.warp is .Some(_) { bsgen.Watch.say("timing: the grid follows the song (${tempo.bpms.len() - 1} small tempo steps)") }
+    }
+    Heard { mel, tempo, offset, bpm, seconds: sound.seconds(), ogg, lead, tail, about: bsgen.artwork.song_info(path), hits: [] }
+}
+
+priv fn hear_map(path: str, difficulty: str) -> Heard needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { bsgen.audio.NoSound, std.sys.IoError, bsgen.beatmap.BadMap } {
+    let l = bsgen.beatmap.load(path)?
+    let info = l.info()?
+    let d = l.difficulty(info, "Standard", difficulty)?
+    let ogg = l.file(info.audio_file)?
+    let sound = heard(ogg)?
+    let raw = l.json("Info.dat")?
+    let cover = bsgen.js.text_or(raw, "_coverImageFilename", bsgen.js.text_or(raw, "coverImageFilename", ""))
+    let picture: Option<Vec<u8>> = .None
+    if cover.len() > 0 { picture = try { .Some(l.file(cover)?) } catch { _ => .None } }
+    let (offset, _) = bsgen.beatmap.grid_offset([n.beat for n in d.parts.notes])
+    let hits = bsgen.num.unique([bsgen.tokens.tick_at(n.beat, offset) for n in d.parts.notes])
+    let seconds = sound.seconds()
+    Heard { mel: bsgen.audio.picture(sound), tempo: d.tempo, offset, bpm: info.bpm, seconds, ogg, lead: 0.0, tail: 0.0, about: bsgen.artwork.About { title: info.song_name, artist: info.song_author, seconds: .Some(seconds), picture }, hits }
+}
+
+// writing a difficulty
+
+/// Everything that is the same for all difficulties of a map.
+struct Work {
+    song: bsgen.song.Song
+    n_beats: i64
+    end_beat: f64
+    seconds: f64
+    marks: Vec<f64>
+    /// What the song is like, for the plan of the patterns.
+    feel: Vec<f64>
+    style_lift: f64
+    seed: u64
+    drafts: u64
+    objects: i64
+    several: bool
+    table: Option<bsgen.playtest.Table>
+    norms: bsgen.norms.Norms
+    critic: Option<str>
+    strict: bool
+}
+
+/// One map to write.
+struct Task {
+    /// Which difficulty this is, and which of the maps made for it.
+    of: u64
+    turn: u64
+    ask: f64
+    star: f64
+    name: str
+    njs: f64
+    times: Option<Vec<i64>>
+}
+
+/// Hits a second, tech and pass to ask for: what the order says, or what people do in songs like this one.
+struct Aim {
+    hps: Option<f64>
+    tech: Option<f64>
+    pass: Option<f64>
+}
+
+priv fn aim_for(o: bsgen.Order, crew: bsgen.Crew, mel: bsgen.song.Mel, stars: f64) -> Aim {
+    let a = Aim { hps: .None, tech: o.tech_rating, pass: o.pass_rating }
+    if !o.song_aim { return a }
+    if bsgen.songstars.how(crew.guess, mel, stars) is .Some(h) {
+        a.hps = .Some(h.hps)
+        if a.tech is .None { a.tech = .Some(h.tech) }
+        if a.pass is .None { a.pass = .Some(h.pass) }
+    }
+    a
+}
+
+/// Writes the rhythms for maps of these stars: what is asked for, and the stars the map should have.
+priv fn write_rhythms(o: bsgen.Order, crew: bsgen.Crew, w: Work, jobs: [(f64, f64)]) -> Vec<Option<Vec<i64>>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let out: Vec<Option<Vec<i64>>> = []
+    let .Some(r) = crew.rhythms else { return [.None for _ in 0..jobs.len()] }
+    let style = main_style(o)
+    let at: u64 = 0
+    while at < jobs.len() {
+        bsgen.Watch.check()?
+        let asks: Vec<bsgen.rhythm.Ask> = []
+        for (ask, wanted) in jobs[at..std.num.min(at + RHYTHM_BATCH, jobs.len())] {
+            let a = aim_for(o, crew, w.song.mel, ask)
+            let ratings: Option<(Option<f64>, Option<f64>)> = if a.tech is .None && a.pass is .None { .None } else { .Some((a.tech, a.pass)) }
+            if style is .Some(s) {
+                let usual = bsgen.sample.usual_for(ask, .Some(s.clone()))
+                if a.hps is .None { a.hps = .Some(usual.nps * HITS_PER_NOTE) }
+                if ratings is .None { ratings = .Some((usual.tech, .Some(usual.pass))) }
+            }
+            asks.push(bsgen.rhythm.Ask { stars: ask, aim: .Some(wanted), style: style.clone(), level: a.hps, ratings, temp: o.rhythm_temp, top_p: o.rhythm_top_p, cfg: o.rhythm_cfg, audio_cfg: o.rhythm_audio_cfg })
+        }
+        let rng = std.rand.seeded(w.seed)
+        for t in bsgen.rhythm.best_of(r, w.song, w.n_beats.to_u64(), asks, o.rhythm_tries, mut rng)? { out.push(.Some(t.clone())) }
+        at += RHYTHM_BATCH
+    }
+    out
+}
+
+/// Why a difficulty wasn't written.
+enum Trouble { Stopped, Other(str) }
+
+/// Writes one map.
+priv fn write_level(o: bsgen.Order, crew: bsgen.Crew, w: Work, t: Task, tempo: bsgen.TempoMap, offset: f64) -> Made needs { std.tasks.Tasks, bsgen.Watch, std.sys.Fs } fails { Trouble } {
+    let .Some(author) = crew.author else { fail Trouble.Other("There is no map model.") }
+    let log: Vec<str> = []
+    let planned = author.pattern
+    let a = aim_for(o, crew, w.song.mel, if planned { t.star } else { t.ask })
+    if t.times is .Some(x) && !o.human_times {
+        let aim = if a.hps is .Some(h) { " (aim ${bsgen.num.fixed(h, 1)}/s, tech ${bsgen.num.fixed(a.tech ?? 0.0, 1)}, pass ${bsgen.num.fixed(a.pass ?? 0.0, 1)})" } else { "" }
+        log.push("rhythm: ${x.len()} hits$aim")
+    }
+    let made_at = t.ask
+    let plan: Option<bsgen.pattern.Plan> = .None
+    if planned && t.times is .Some(x) && crew.planner is .Some(p) {
+        made_at = t.star
+        let r: Option<std.rand.Rng> = .Some(std.rand.seeded(w.seed))
+        plan = p.plan(x, w.song, t.star, w.feel, (t.ask - t.star) * PLAN_LIFT + w.style_lift, mut r)
+    }
+    let judges = bsgen.sample.Judges {}
+    if w.critic is .Some(path) {
+        let critic = bsgen.critic_model.load(path) catch { _ => fail Trouble.Other("The critic at $path can't be read.") }
+        judges.critic = .Some(bsgen.critic.Judge { critic, song: w.song.clone(), stars: t.star, detail: bsgen.rhythm.song_detail(w.song, w.n_beats.to_u64()), limits: bsgen.critic.human_range(w.norms, t.star), strength: o.critic })
+    }
+    if o.playtest > 0.0 && w.drafts > 1 { judges.tester = .Some(bsgen.playtest.Picker { song: w.song.clone(), njs: t.njs, strength: o.playtest, table: w.table.clone(), limits: bsgen.critic.human_range(w.norms, t.star) }) }
+    let (temp, top_p) = bsgen.sample.map_sampling(made_at)
+    let wish = bsgen.sample.Wish {
+        stars: .Some(made_at), njs: .Some(t.njs), nps: o.nps, pass: a.pass, acc: o.acc_rating, tech: a.tech, mapper: o.mapper.clone(), objects: w.objects
+        styles: [(bsgen.tokens.style_index(s.0) ?? 0, s.1) for s in o.styles], amounts: o.amounts, times: t.times.clone(), pattern: plan
+        taste: bsgen.sample.Taste { cfg: o.cfg, temp: o.temp ?? temp, top_p: o.top_p ?? top_p, min_p: o.min_p, xtc: o.xtc, xtc_floor: bsgen.sample.xtc_floor(t.star), arc_boost: o.arc_boost, top_bias: bsgen.sample.top_bias(t.star) }
+        candidates: w.drafts, max_loop: o.max_loop, dry: o.dry, turn: o.turn, hold: o.hold, arc_rate: o.arc_rate, walls: o.walls, music_fit: o.music_fit, off_grid: o.off_grid, repeat: o.repeat, copy_notes: o.copy, fast: .Some(t.star), strict: w.strict
+    }
+    let rng = std.rand.seeded(w.seed)
+    let got = bsgen.sample.generate(author, w.song, w.n_beats, wish, t.name, .None, judges, mut rng) catch {
+        bsgen.Stopped {} => fail Trouble.Stopped
+        bsgen.sample.NoMapper { name, .. } => fail Trouble.Other("This model doesn't know the mapper $name.")
+    }
+    let ev = got.events.view_of()
+    let x = bsgen.tokens.to_objects(ev, offset)
+    let end = w.end_beat
+    let all = bsgen.tokens.to_notes(ev, offset)
+    let p = bsgen.ranked.Parts { notes: [n for n in all if n.beat <= end], bombs: [b for b in x.bombs if b.beat <= end], walls: [q for q in x.walls if q.beat <= end], arcs: [q for q in x.arcs if q.tail_beat <= end] }
+    let late = all.len() - p.notes.len()
+    for q in mut p.walls { q.duration = std.num.min(q.duration, end - q.beat) }
+    p.set_times(tempo)
+    if !o.no_bombs {
+        let r = std.rand.seeded(w.seed)
+        p.bombs = bsgen.resets.reset_bombs(p.notes, p.bombs, p.walls, tempo, bsgen.resets.SWEEP, bsgen.resets.CELL_GAP, mut r)
+    }
+    let begin = tempo.to_beats(START_S)
+    p.bombs = [b for b in p.bombs if b.beat >= begin]
+    p.walls = [q for q in p.walls if q.beat >= begin]
+    p.chains = [q for q in bsgen.tokens.to_chains(ev, offset, tempo, p.bombs, p.walls, w.seed) if q.beat <= end]
+    let settled: Vec<str> = []
+    if w.strict && p.notes.len() > 1 { settled = bsgen.meaning.settle(mut p, tempo, !o.no_bombs) }
+    let fixes: Vec<str> = []
+    if o.ranked is .Some(key) && bsgen.ranked.site(key) is .Some(site) {
+        fixes = bsgen.ranked.repair(site, mut p, tempo, t.njs, w.seconds)
+        log.push("ranked rules: ${if fixes.len() > 0 { std.text.join(fixes, ", ") } else { "nothing had to change" }}")
+        // a repair can take a note or bomb that a reset needed
+        if w.strict && p.notes.len() > 1 { for s in bsgen.meaning.settle(mut p, tempo, !o.no_bombs) { settled.push(s.clone()) } }
+    }
+    if settled.len() > 0 { log.push("resets: ${std.text.join(settled, ", ")}") }
+    if late > 0 { log.push("$late notes in the song's quiet ending left out") }
+    p.set_times(tempo)
+    let secs = bsgen.num.unique_f([n.time for n in p.notes])
+    let span = if secs.len() > 1 { secs[secs.len() - 1] - secs[0] } else { 1.0 }
+    let swings = [e for e in ev if e.kind == bsgen.tokens.SWING]
+    let air = bsgen.num.count(swings, { e => e.air }).to_f64() / std.num.max(swings.len(), 1).to_f64()
+    let chains = if p.chains.len() > 0 { ", chains ${p.chains.len()}" } else { "" }
+    log.push("${bsgen.num.g(t.ask)}★, NJS ${bsgen.num.g(t.njs)}: ${p.notes.len()} notes, ${bsgen.num.fixed(p.notes.len().to_f64() / span, 2)} notes/s, swings ${swings.len()} (${bsgen.num.fixed(air * 100.0, 0)}% air), bombs ${p.bombs.len()}, walls ${p.walls.len()}, arcs ${p.arcs.len()}$chains")
+    let over = bsgen.num.count(got.blocked, { b => b > 0.5 }).to_f64() / std.num.max(got.blocked.len(), 1).to_f64()
+    log.push("probability the model put on moves the rules blocked: mean ${bsgen.num.fixed(bsgen.num.mean(got.blocked) * 100.0, 1)}%, steps where it was over half: ${bsgen.num.fixed(over * 100.0, 1)}%")
+    let est: Option<f64> = .None
+    if crew.rater is .Some(r) && r.rate(p.notes, t.njs) is .Some(e) {
+        est = .Some(bsgen.num.round_to(e.stars, 1))
+        log.push("estimated from the notes: ${bsgen.num.fixed(e.stars, 1)}★, tech ${bsgen.num.fixed(e.tech, 1)}, pass ${bsgen.num.fixed(e.pass, 1)}${if t.ask != t.star { " (made at ${bsgen.num.g(t.ask)}★)" } else { "" }}")
+    }
+    let votes: Vec<str> = []
+    for v in got.votes { votes.push(vote(v, w.song)) }
+    let sps = if o.ranked is .Some(_) && p.notes.len() > 0 { bsgen.ranked.sps(p.notes, bsgen.checks.swings(p.notes)) } else { 0.0 }
+    Made { difficulty: t.name.clone(), stars: t.star, ask: t.ask, est, on: bsgen.rhythm.on_sound(secs, w.marks), parts: p, njs: t.njs, fixes, sps, votes: bsgen.js.array(votes), log }
+}
+
+priv fn vote(v: bsgen.sample.Vote, s: bsgen.song.Song) -> str {
+    let o = bsgen.js.Obj.new()
+    o.num("beat", v.beat)
+    o.num("best", v.best)
+    o.num("mean", v.mean)
+    o.count("n", v.n)
+    o.num("time", bsgen.num.round_to(bsgen.num.interp(v.beat, bsgen.num.arange(s.beats.len()), s.beats), 2))
+    o.done()
+}
+
+// the whole map
+
+/// The difficulties to make, once the song is known.
+struct Levels {
+    stars: Vec<f64>
+    names: Vec<str>
+    njs: Vec<f64>
+    jump: Vec<Option<f64>>
+}
+
+/// One value for every difficulty: those given, or the only one given for all.
+priv fn for_each(given: [Option<f64>], n: u64) -> Option<Vec<Option<f64>>> {
+    if given.len() == n { return .Some(given.to_vec()) }
+    if given.len() == 0 { return .Some([.None for _ in 0..n]) }
+    if given.len() == 1 { .Some([given[0] for _ in 0..n]) } else { .None }
+}
+
+priv fn decide(o: bsgen.Order, crew: bsgen.Crew, mel: bsgen.song.Mel, seconds: f64) -> Levels needs { bsgen.Watch } fails { NoMap } {
+    let stars: Vec<f64> = []
+    if o.stars.len() == 0 || o.stars.any({ s => s is .None }) {
+        if o.names.len() == 0 || o.stars.len() > 0 && o.stars.len() != o.names.len() { fail NoMap { why: "give --stars, or --difficulty to take each one's stars from the song" } }
+        let wanted: Vec<Option<f64>> = if o.stars.len() > 0 { o.stars.clone() } else { [.None for _ in 0..o.names.len()] }
+        stars = bsgen.songstars.fill(o.names, wanted, o.song_stars ?? bsgen.songstars.stars(crew.guess, mel))
+        bsgen.Watch.say("stars from the song: ${std.text.join(["${o.names[i]} ${bsgen.num.g(stars[i])}★" for i in 0..stars.len()], ", ")}")
+    } else {
+        for s in o.stars { if s is .Some(x) { stars.push(x) } }
+    }
+    let .Some(njs) = for_each(o.njs, stars.len()) else { fail NoMap { why: "give one --njs, or one per --stars value" } }
+    let .Some(jump) = for_each(o.jump, stars.len()) else { fail NoMap { why: "give one --jump-offset, or one per --stars value" } }
+    let names = o.names.clone()
+    if o.ranked is .Some(key) && key == "scoresaber" && o.ranked_spread {
+        let full = bsgen.ranked.add_lower(stars, seconds)
+        if full.len() > stars.len() {
+            full.sort_by({ a, b => bsgen.num.cmp_f(a, b) })
+            bsgen.Watch.say("ranked rules: ScoreSaber asks for easier difficulties too, so this makes ${std.text.join(["${bsgen.num.g(x)}★" for x in full], ", ")}")
+            let all_njs: Vec<Option<f64>> = []
+            let all_jump: Vec<Option<f64>> = []
+            for x in full {
+                let at: Option<u64> = .None
+                for i in 0..stars.len() { if stars[i] == x { at = .Some(i) } }
+                all_njs.push(if at is .Some(i) { njs[i] } else { .None })
+                all_jump.push(if at is .Some(i) { jump[i] } else { .None })
+            }
+            stars = full
+            njs = all_njs
+            jump = all_jump
+            names = []
+        }
+    }
+    if o.ranked is .Some(key) && bsgen.ranked.site(key) is .Some(site) && site.notes_span > seconds - 3.0 { bsgen.Watch.say("ranked rules: ${site.name} needs 45 s of notes, and this song is too short for that") }
+    if stars.len() > bsgen.export.NAMES.len() { fail NoMap { why: "at most ${bsgen.export.NAMES.len()} difficulties in one map" } }
+    if names.len() == 0 { names = bsgen.export.difficulty_names(stars) }
+    if names.len() != stars.len() { fail NoMap { why: "give one --difficulty per --stars value" } }
+    for i in 0..names.len() { for j in 0..i { if names[i] == names[j] { fail NoMap { why: "two difficulties would share a name (${std.text.join(names, ", ")}); name them with --difficulty" } } } }
+    let speeds = [njs[i] ?? bsgen.export.typical_njs(stars[i]) for i in 0..stars.len()]
+    for i in 0..speeds.len() { if speeds[i] == 0.0 { speeds[i] = bsgen.export.typical_njs(stars[i]) } }
+    Levels { stars, names, njs: speeds, jump }
+}
+
+/// Something every failure on the way to a map can be told as.
+pub enum Failed { Stopped, Why(str) }
+
+pub fn Failed.text(f: Failed) -> str {
+    match f {
+        .Stopped => "stopped"
+        .Why(s) => s.clone()
+    }
+}
+
+/// Where the map is, and the order as it was filled in on the way.
+pub struct Done {
+    pub zip: str
+    pub stars: Vec<f64>
+    pub names: Vec<str>
+}
+
+/// Makes the map that is asked for. `crew` keeps the models for the next one.
+pub fn run(o: bsgen.Order, mut crew: bsgen.Crew) -> Done
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks } fails { Failed } {
+    try { with_song(o, mut crew)? } catch {
+        bsgen.Stopped {} => fail Failed.Stopped
+        NoMap { why } => fail Failed.Why(why)
+        bsgen.audio.NoSound { why } => fail Failed.Why(why)
+        bsgen.youtube.NoVideo { why } => fail Failed.Why(why)
+        bsgen.beatmap.BadMap { why } => fail Failed.Why(why)
+        bsgen.artwork.NoCover { why } => fail Failed.Why(why)
+        bsgen.export.NoZip { why } => fail Failed.Why(why)
+        bsgen.NoModel.Missing(why) => fail Failed.Why(why)
+        bsgen.NoModel.Broken(why) => fail Failed.Why(why)
+        e => fail Failed.Why("A file couldn't be read or written: $e")
+    }
+}
+
+priv fn with_song(o: bsgen.Order, mut crew: bsgen.Crew) -> Done
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks }
+    fails { bsgen.Stopped, NoMap, bsgen.audio.NoSound, bsgen.youtube.NoVideo, bsgen.beatmap.BadMap, bsgen.NoModel, bsgen.export.NoZip, bsgen.artwork.NoCover, std.sys.IoError } {
+    match o.source {
+        .Audio(path) => make(o, path, "", mut crew)?
+        .Map(path, difficulty) => make(o, path, difficulty, mut crew)?
+        .Youtube(url) => {
+            let dir = scratch()?
+            defer { std.sys.Fs.remove_tree(dir) ?? () }
+            bsgen.Watch.say("downloading the YouTube audio")
+            let path = bsgen.youtube.download(url, dir, o.browser, o.cookies)?
+            make(o, path, "", mut crew)?
+        }
+    }
+}
+
+priv fn random_seed() -> u64 needs { std.sys.Clock } {
+    let r = std.rand.seeded((std.sys.Clock.wall().ns % 1_000_000_007).to_u64())
+    r.below(1_000_000)
+}
+
+priv fn make(o: bsgen.Order, path: str, difficulty: str, mut crew: bsgen.Crew) -> Done
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, bsgen.Web, bsgen.Watch, std.tasks.Tasks }
+    fails { bsgen.Stopped, NoMap, bsgen.audio.NoSound, bsgen.beatmap.BadMap, bsgen.NoModel, bsgen.export.NoZip, bsgen.artwork.NoCover, std.sys.IoError } {
+    let drafts = drafts_of(o)
+    let seed = o.seed ?? random_seed()
+    bsgen.Watch.say("seed $seed")
+    let scene = o.environment.clone()
+    if scene == "auto" {
+        scene = bsgen.light_model.auto_env(seed, bsgen.artwork.stem(path))
+        bsgen.Watch.say("scene: $scene")
+    }
+    for s in o.styles { if bsgen.tokens.style_index(s.0) is .None { fail NoMap { why: "unknown style ${s.0}; one of ${std.text.join([x.clone() for x in bsgen.tokens.STYLES], ", ")}" } } }
+    if o.human_times && difficulty.len() == 0 { fail NoMap { why: "--human-times needs --map" } }
+
+    let h = if difficulty.len() > 0 { hear_map(path, difficulty)? } else { hear_song(o, path, mut crew)? }
+    let title = if o.title.len() > 0 { o.title.clone() } else { h.about.title.clone() }
+    let artist = if o.artist.len() > 0 { o.artist.clone() } else { h.about.artist.clone() }
+    let tempo: view bsgen.TempoMap = h.tempo
+    let n_beats = tempo.to_beats(h.seconds).to_i64()
+    bsgen.Watch.say("song: ${bsgen.num.fixed(h.seconds, 0)} s, $n_beats beats")
+    let count = std.num.max(n_beats + 16, 16).to_u64()
+    let beat_times = [tempo.to_seconds(i.to_f64()) for i in 0..count]
+    let grid_times = [tempo.to_seconds(i.to_f64() + h.offset) for i in 0..count]
+    let end_beat = tempo.to_beats(bsgen.song.song_end(h.mel))
+
+    crew.want_author(o.ckpt)?
+    crew.want_ratings()?
+    let lv = decide(o, crew, h.mel, h.seconds)?
+    bsgen.Watch.levels(lv.names, lv.stars)
+    let planned = false
+    if crew.author is .Some(a) {
+        planned = a.pattern
+        if !a.controls && (o.styles.len() > 0 || o.mapper is .Some(_) || o.nps is .Some(_)) { bsgen.Watch.say("note: this model only takes a star rating; the other controls are ignored") }
+    }
+    let with_rhythm = o.rhythm && !o.human_times && (o.rhythm_ckpt is .Some(_) || planned || o.ckpt is .None)
+    if with_rhythm { crew.want_rhythms(o.rhythm_ckpt)? } else { crew.rhythms = .None }
+    if planned { crew.want_planner()? }
+    if o.lights == "model" || o.lights == "old" { crew.want_lights(o.lights == "old")? }
+    if o.replay { crew.want_player()? }
+
+    let amount: f64 = 0.0
+    let lift: f64 = 0.0
+    for s in o.styles {
+        amount += s.1
+        lift += s.1 * STYLE_PLAN_LIFT[bsgen.tokens.style_index(s.0) ?? 0]
+    }
+    let accents = bsgen.rhythm.accents(h.mel)
+    let w = Work {
+        song: bsgen.song.Song { mel: h.mel.clone(), beats: grid_times, offset: 0.0 }, n_beats, end_beat, seconds: h.seconds, marks: accents.at
+        feel: if planned { bsgen.songstars.features(h.mel) } else { [] }, style_lift: if amount > 0.0 { lift / amount } else { 0.0 }, seed, drafts
+        objects: (if o.no_walls { 0 } else { bsgen.tokens.OBJ_WALLS }) + (if o.no_bombs { 0 } else { bsgen.tokens.OBJ_BOMBS }) + (if o.no_arcs { 0 } else { bsgen.tokens.OBJ_ARCS })
+        several: lv.stars.len() > 1, table: bsgen.playtest.load("${bsgen.hub.root()}/assets/moves.npz"), norms: bsgen.norms.load("${bsgen.hub.root()}/assets/norms.json")
+        critic: if o.critic > 0.0 && drafts > 1 { bsgen.hub.pick("critic") } else { .None }, strict: !o.surprise_resets
+    }
+
+    let levels = write_all(o, crew, w, lv, planned, tempo, h.offset)?
+
+    if o.lights != "none" { bsgen.Watch.say("making the lights") }
+    let light_song = bsgen.song.Song { mel: h.mel.clone(), beats: beat_times, offset: h.offset }
+    if o.lights == "model" && crew.seq is .Some(seq) {
+        let hard = levels[bsgen.num.argmax(lv.stars)].parts.notes.clone()
+        let hardest = bsgen.num.max_f(lv.stars)
+        if hard.len() > 0 && (hardest < bsgen.lightseq.GUIDE_STARS || bsgen.lightseq.thin(hard, h.offset)) && crew.rhythms is .Some(r) {
+            let rng = std.rand.seeded(seed)
+            let hits = bsgen.rhythm.generate(r, w.song, n_beats.to_u64(), [bsgen.rhythm.Ask { stars: bsgen.lightseq.GUIDE_STARS }], 1, mut rng)?
+            let beats = [t.to_f64() / bsgen.tokens.TICKS.to_f64() + h.offset for t in hits[0]]
+            hard = bsgen.lightseq.guide_notes(beats, hard[0].beat, hard[hard.len() - 1].beat)
+            bsgen.Watch.say("lights: written from a ${bsgen.num.g(bsgen.lightseq.GUIDE_STARS)}★ rhythm of the song (${hard.len()} hits), the hardest difficulty's notes being few")
+        }
+        let luck = bsgen.Luck.seeded(seed)
+        let show = seq.light(light_song, hard, bsgen.lightseq.Wish { bpm: h.bpm, end: .Some(end_beat), song_end: .Some(n_beats.to_f64()) }, mut luck)?
+        for m in mut levels { m.lights = show.clone() }
+    }
+    for m in mut levels {
+        finish(o, crew, mut m, light_song, scene, seed, w.several)?
+        if o.replay {
+            bsgen.Watch.check()?
+            let alone: Vec<bsgen.export.Level> = [bsgen.export.Level { difficulty: m.difficulty.clone(), parts: m.parts.clone(), njs: m.njs, stars: .Some(m.stars) }]
+            let one = open_level(move alone, bsgen.export.Pack { bpm: h.bpm, title: title.clone(), tempo: tempo.changes(), format3: o.format3 })?
+            let .Some(player) = crew.player else { fail bsgen.NoModel.Missing("There is no replay model.") }
+            let luck = bsgen.Luck.seeded(seed)
+            let name = "${m.difficulty} replay"
+            let c = if player.plans() && crew.hands is .Some(l) { bsgen.botplay.course(one, m.difficulty, .Some(l))? } else { bsgen.botplay.course(one, m.difficulty, .None)? }
+            m.motion = .Some(bsgen.botplay.motion(player, c, name, mut luck)?)
+        }
+    }
+
+    // a name that isn't taken
+    let tag = "${std.text.join([bsgen.num.g(x) for x in lv.stars], ",")}star"
+    if !levels.any({ m => m.est is .None }) { tag = "$tag (est ${std.text.join([bsgen.num.fixed(m.est ?? 0.0, 1) for m in levels], ",")})" }
+    let short = bsgen.words.first(title, 40)
+    let folder = "${o.out}/${bsgen.export.safe_name("$short $tag")}"
+    let k: u64 = 2
+    while std.sys.Fs.exists(folder)? || std.sys.Fs.exists("$folder.zip")? {
+        folder = "${o.out}/${bsgen.export.safe_name("$short $tag $k")}"
+        k += 1
+    }
+    let picture = h.about.picture.clone()
+    if o.cover is .Some(file) { picture = .Some(std.sys.Fs.read(file)?) }
+    let cover = bsgen.artwork.prepare(title, artist, .Some(h.seconds), picture, o.lookup)?
+    if artist.len() == 0 { artist = cover.artist ?? "" }
+    let (name, sub) = if o.ranked is .Some(_) { bsgen.ranked.names(title) } else { ("$title (AI map)", "") }
+    let audio = if difficulty.len() > 0 { h.ogg.clone() } else { leveled(path, h.ogg, h.lead, h.tail)? }
+    let out: Vec<bsgen.export.Level> = []
+    for m in levels {
+        let at: u64 = 0
+        for i in 0..lv.names.len() { if lv.names[i] == m.difficulty { at = i } }
+        let est = if m.est is .Some(e) { " (est ${bsgen.num.fixed(e, 1)})" } else { "" }
+        // both sites want plain names
+        let label = if o.ranked is .Some(_) { "" } else { "${bsgen.num.g(m.stars)}★$est" }
+        out.push(bsgen.export.Level { difficulty: m.difficulty.clone(), parts: m.parts.clone(), label, njs: m.njs, spawn: lv.jump[at], stars: .Some(m.stars), lights: m.lights.clone() })
+    }
+    let pack = bsgen.export.Pack { bpm: h.bpm, title: name, subtitle: sub, artist: artist.clone(), environment: scene.clone(), credit: o.credit.clone(), tempo: tempo.changes(), cover: .Some(cover.jpeg), format3: o.format3 }
+    std.sys.Fs.make_dir_all(o.out)?
+    bsgen.export.write_pack(folder, audio, pack, move out)?
+    std.sys.Fs.write_atomic("$folder/details.json", std.bytes.of_str(details(o, lv, levels, title, artist, h, seed, scene, w.critic)))?
+    bsgen.Watch.say("wrote $folder")
+    if o.replay {
+        let l = bsgen.beatmap.load("$folder.zip")?
+        for m in levels {
+            let .Some(motion) = m.motion else { continue }
+            let (bytes, result) = bsgen.botplay.replay(l, m.difficulty, motion, std.sys.Clock.wall().ns / 1_000_000_000)?
+            let which = if levels.len() > 1 { " ${bsgen.num.g(m.stars)}star" } else { "" }
+            std.sys.Fs.write_atomic("$folder$which ${m.difficulty}.bsor", bytes)?
+            bsgen.Watch.say("${m.difficulty} replay: ${result.text()}")
+        }
+    }
+    Done { zip: "$folder.zip", stars: lv.stars.clone(), names: lv.names.clone() }
+}
+
+/// A level that is only needed in memory.
+priv fn open_level(move levels: Vec<bsgen.export.Level>, pack: bsgen.export.Pack) -> bsgen.beatmap.Level fails { std.sys.IoError, bsgen.export.NoZip, bsgen.beatmap.BadMap } {
+    provide { std.sys.MemFs() } {
+        bsgen.export.write_pack("/level", [], pack, move levels)?
+        bsgen.beatmap.load("/level.zip")?
+    }
+}
+
+/// The lights of one difficulty, when they aren't the ones all share.
+priv fn finish(o: bsgen.Order, crew: bsgen.Crew, mut m: Made, s: bsgen.song.Song, scene: str, seed: u64, several: bool) needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    if o.lights == "none" { return }
+    let say = if several { "${m.difficulty}: " } else { "" }
+    let notes = m.parts.notes.clone()
+    let show = m.lights.clone()
+    if o.lights == "rules" {
+        show = simple(notes, s, seed)
+    } else if o.lights == "old" && crew.lighter is .Some(l) {
+        let luck = bsgen.Luck.seeded(seed)
+        show = l.light(s, notes, scene, bsgen.light_model.ALIKE, mut luck)?
+    }
+    let span = if notes.len() > 0 { notes[notes.len() - 1].beat - notes[0].beat } else { 0.0 }
+    if o.ranked is .Some(_) && notes.len() > 0 && show.len().to_f64() < span {
+        show = simple(notes, s, seed)
+        bsgen.Watch.say("${say}lights: too few for a ranked map, so the simple rules wrote them")
+    }
+    if o.ranked is .Some(_) && show.len() > 0 && m.parts.bombs.len() > 0 {
+        // the show starts with the notes, and bombs before them would be in the dark
+        let bomb = bsgen.num.min_f([b.beat for b in m.parts.bombs])
+        if bomb < bsgen.num.min_f([e.beat for e in show]) {
+            let with: Vec<bsgen.Light> = [bsgen.Light { beat: std.num.max(bomb - 1.0, 0.0), group: 4, value: 1 }]
+            for e in show { with.push(e) }
+            show = with
+        }
+    }
+    if show.len() > 0 { bsgen.Watch.say("${say}lights: ${show.len()} events, ${bsgen.num.fixed(show.len().to_f64() / std.num.max(span, 1.0), 1)} per beat") }
+    m.lights = show
+}
+
+priv fn simple(notes: [bsgen.Note], s: bsgen.song.Song, seed: u64) -> Vec<bsgen.Light> {
+    let r: Option<std.rand.Rng> = .Some(std.rand.seeded(seed))
+    bsgen.lights.show(notes, s.beats, s.mel, mut r)
+}
+
+/// What came of a task that ran beside others.
+enum Outcome { Made(Made), Trouble(Trouble) }
+
+/// Writes every difficulty, some of them more than once, and keeps the best of each.
+priv fn write_all(o: bsgen.Order, crew: bsgen.Crew, w: Work, lv: Levels, planned: bool, tempo: bsgen.TempoMap, offset: f64) -> Vec<Made> needs { std.tasks.Tasks, bsgen.Watch, std.sys.Fs } fails { bsgen.Stopped, NoMap } {
+    let n = lv.stars.len()
+    let k = if crew.rater is .Some(_) { std.num.max(o.star_tries ?? 1, 1) } else { 1 }
+    let made: Vec<Vec<Made>> = [[] for _ in 0..n]
+    let more = Vec.filled(n, 0.0f64)
+    let asks = [first_asks(s, k, planned) for s in lv.stars]
+    for _ in 0..if k > 1 { STAR_ROUNDS } else { 1u64 } {
+        let tasks: Vec<Task> = []
+        let jobs: Vec<(f64, f64)> = []
+        for i in 0..n {
+            for j in 0..asks[i].len() {
+                jobs.push((if planned { lv.stars[i] + more[i] } else { asks[i][j] }, lv.stars[i]))
+                tasks.push(Task { of: i, turn: j, ask: asks[i][j], star: lv.stars[i], name: lv.names[i].clone(), njs: lv.njs[i], times: .None })
+            }
+        }
+        if tasks.len() == 0 { break }
+        // tries of a planned map share a rhythm
+        let new: Vec<(f64, f64)> = []
+        for j in jobs { if !new.view_of().any({ x => x.0 == j.0 && x.1 == j.1 }) { new.push(j) } }
+        let rhythms = write_rhythms(o, crew, w, new)?
+        for i in 0..tasks.len() {
+            for x in 0..new.len() { if new[x].0 == jobs[i].0 && new[x].1 == jobs[i].1 { tasks[i].times = rhythms[x].clone() } }
+        }
+        let side = std.num.max(o.parallel ?? tasks.len(), 1)
+        let at: u64 = 0
+        while at < tasks.len() {
+            let part = tasks.view_of()[at..std.num.min(at + side, tasks.len())]
+            let got: Vec<Outcome> = std.tasks.par_map(part, { t: Task => try { Outcome.Made(write_level(o, crew, w, t, tempo, offset)?) } catch { e => Outcome.Trouble(e) } })
+            for i in 0..got.len() {
+                match got[i] {
+                    .Trouble(.Stopped) => fail bsgen.Stopped {}
+                    .Trouble(.Other(why)) => fail NoMap { why: why.clone() }
+                    .Made(m) => {
+                        let t: view Task = part[i]
+                        let keep = m.clone()
+                        keep.rhythm = lv.stars[t.of] + more[t.of]
+                        if t.turn == 0 || o.verbose { for line in keep.log { bsgen.Watch.say(if n > 1 { "${keep.difficulty}: $line" } else { line.clone() }) } }
+                        made[t.of].push(keep)
+                    }
+                }
+            }
+            at += side
+        }
+        for i in 0..n {
+            let sofar: Vec<(f64, Option<f64>)> = [(m.ask, m.est) for m in made[i]]
+            asks[i] = next_asks(lv.stars[i], sofar, k, o.star_climb)
+            if planned && crew.rhythms is .Some(_) {
+                let (up, new_asks) = more_hits(lv.stars[i], sofar, asks[i], LIFT_CAP)
+                more[i] = up
+                asks[i] = new_asks
+            }
+        }
+    }
+    let rated: Vec<Vec<(Option<f64>, f64)>> = [[(m.est, m.on) for m in ms] for ms in made]
+    let site: Option<bsgen.ranked.Site> = .None
+    if o.ranked is .Some(key) && key == "scoresaber" && o.ranked_spread { site = bsgen.ranked.site(key) }
+    let (best, in_order) = pick_levels(lv.stars, rated, { at: [u64] =>
+        let bad: u64 = 0
+        if site is .Some(s) {
+            let rows: Vec<(str, f64, Option<f64>)> = [(made[i][at[i]].difficulty.clone(), made[i][at[i]].sps, made[i][at[i]].est) for i in 0..at.len()]
+            for r in bsgen.ranked.spread(s, rows, w.seconds) { if r.state == "fail" { bad += 1 } }
+        }
+        bad
+    })
+    if !in_order { bsgen.Watch.say("the difficulties' ratings don't rise with their stars on this song; try another seed") }
+    let out: Vec<Made> = []
+    for i in 0..n {
+        let m = made[i][best[i]].clone()
+        if made[i].len() > 1 {
+            let how = if m.rhythm != m.stars { " on the ${bsgen.num.g(m.rhythm)}★ rhythm" } else { "" }
+            let all = std.text.join(["${bsgen.num.g(x.ask)}→${if x.est is .Some(e) { bsgen.num.fixed(e, 1) } else { "?" }}" for x in made[i]], ", ")
+            bsgen.Watch.say("${m.difficulty}: kept the one made at ${bsgen.num.g(m.ask)}★$how, rated ${bsgen.num.fixed(m.est ?? 0.0, 1)}★ of ${bsgen.num.g(m.stars)} asked (${made[i].len()} made: $all)")
+        }
+        out.push(m)
+    }
+    out
+}
+
+/// What the app shows about a map later, and what it takes to make it again.
+priv fn details(o: bsgen.Order, lv: Levels, levels: [Made], title: str, artist: str, h: Heard, seed: u64, scene: str, critic: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let j = bsgen.js.Obj.new()
+    j.text("title", title)
+    j.text("artist", artist)
+    j.maybe_text("ranked", o.ranked)
+    j.num("bpm", h.bpm)
+    j.count("seed", seed)
+    j.text("scene", scene)
+    j.num("seconds", bsgen.num.round_to(h.seconds, 2))
+    let models = bsgen.js.Obj.new()
+    for kind in ["map", "rhythm"] { models.text(kind, bsgen.hub.pick(kind) ?? "bsgen 1.5") }
+    models.text("critic", critic ?? "off")
+    j.raw("models", models.done())
+    // as filled in on the way, so that the same map can be asked for again
+    j.raw("settings", o.again(seed, scene, lv.stars, lv.names, lv.njs, lv.jump).json())
+    let rows: Vec<str> = []
+    for m in levels {
+        let r = bsgen.js.Obj.new()
+        r.text("difficulty", m.difficulty)
+        r.num("asked", m.stars)
+        r.maybe_num("est", m.est)
+        r.num("njs", m.njs)
+        r.raw("fixes", bsgen.js.strings(m.fixes))
+        r.num("on_sound", bsgen.num.round_to(m.on, 4))
+        r.raw("critic", m.votes)
+        rows.push(r.done())
+    }
+    j.raw("levels", bsgen.js.array(rows))
+    j.done()
+}

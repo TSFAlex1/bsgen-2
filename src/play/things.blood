@@ -1,0 +1,174 @@
+/// What comes at the player: notes, bombs, walls and the links of chains, in order of time.
+namespace bsgen.player
+
+pub const HZ: f64 = bsgen.player_model.HZ
+const P: u64 = bsgen.player_model.P
+const F: u64 = bsgen.player_model.F
+const DIM: u64 = bsgen.player_model.DIM
+/// Seconds that `F` frames take.
+const PART: f64 = 2.0
+pub const RED: i64 = 0
+pub const BLUE: i64 = 1
+pub const BOMB: i64 = 2
+pub const WALL: i64 = 3
+pub const CHAIN_HEAD: i64 = 6
+pub const CHAIN_LINK: i64 = 7
+const NO_DIR: i64 = 9
+const NEW_FORE: i64 = 2
+const NEW_BACK: i64 = 3
+
+@derive(Copy)
+pub struct Thing {
+    pub time: f64
+    pub end: f64
+    pub kind: i64
+    pub line: i64
+    pub layer: i64
+    pub dir: i64
+    pub width: i64 = 0
+    pub height: i64 = 0
+    /// How the hand should be turned for it: 0 unknown, 1 as before, 2 a new cut forehand, 3 a new cut backhand.
+    pub plan: i64 = 0
+    /// How far off its cell it is, in cells.
+    pub off_x: f64 = 0.0
+    pub off_y: f64 = 0.0
+    pub scoring: i64 = 0
+    /// For the last link of a chain: from its head to its end.
+    pub last_x: i64 = 0
+    pub last_y: i64 = 0
+}
+
+/// Everything in a difficulty. `plan` says how the hands should be turned for its notes, if that is known.
+pub fn things(p: bsgen.ranked.Parts, tempo: bsgen.TempoMap, offset: f64, plan: Option<Vec<u8>>) -> Vec<Thing> {
+    let out: Vec<Thing> = []
+    for i in 0..p.notes.len() {
+        let n = p.notes[i]
+        out.push(Thing { time: n.time, end: n.time, kind: n.color, line: n.line, layer: n.layer, dir: n.dir, plan: if plan is .Some(l) { l[i].to_i64() + 1 } else { 0 } })
+    }
+    for b in p.bombs { out.push(Thing { time: b.time, end: b.time, kind: BOMB, line: b.line, layer: b.layer, dir: NO_DIR }) }
+    for w in p.walls {
+        // between whole beats the end is where a steady tempo would put it
+        let to = std.num.max(w.beat + w.duration, 0.0)
+        let (a, b) = (tempo.to_seconds(to.floor()), tempo.to_seconds(to.floor() + 1.0))
+        out.push(Thing { time: w.time, end: a + (b - a) * (to - to.floor()) + offset, kind: WALL, line: w.line, layer: w.layer, dir: NO_DIR, width: w.width, height: w.height })
+    }
+    let whole = out.len()
+    for c in p.chains {
+        let start = tempo.to_seconds(c.beat) + offset
+        for i in 0..whole {
+            let t = out[i]
+            if (t.time - start).abs() < 1e-3 && t.kind == c.color && t.line == c.line && t.layer == c.layer && t.dir == c.dir { out[i].scoring = CHAIN_HEAD }
+        }
+        let n = c.slices - 1
+        if n < 1 { continue }
+        let (tx, ty) = (c.tail_line - c.line, c.tail_layer - c.layer)
+        let angle = turn_of(c.dir)
+        let half = (tx * tx + ty * ty).to_f64().sqrt() / 2.0
+        let (cx, cy) = (angle.sin() * half, angle.cos() * half)
+        let squish = if c.squish >= 0.001 { c.squish } else { 1.0 }
+        for i in 1..n + 1 {
+            let u = i.to_f64() / n.to_f64()
+            let v = u * squish
+            let time = tempo.to_seconds(c.beat + (c.tail_beat - c.beat) * u) + offset
+            out.push(Thing {
+                time, end: time, kind: c.color, line: c.line, layer: c.layer, dir: 8, plan: 1, scoring: CHAIN_LINK
+                off_x: (2.0 * (1.0 - v) * v * cx + v * v * tx.to_f64()).to_f32().to_f64(), off_y: (2.0 * (1.0 - v) * v * cy + v * v * ty.to_f64()).to_f32().to_f64()
+                last_x: if i == n { tx } else { 0 }, last_y: if i == n { ty } else { 0 }
+            })
+        }
+    }
+    out.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    out
+}
+
+/// The way an arrow points, in radians from straight up to the right.
+pub fn turn_of(dir: i64) -> f64 { (if dir >= 0 && dir < 9 { [0.0f64, 180.0, -90.0, 90.0, -45.0, 45.0, -135.0, 135.0, 0.0][dir.to_u64()] } else { 0.0 }) * std.f64.PI / 180.0 }
+
+/// The things in order of time, and their times for quick looking up.
+pub struct Course {
+    all: Vec<Thing>
+    times: Vec<f64>
+}
+
+fn Course.new(o: [Thing]) -> Course { Course { all: o.to_vec(), times: [x.time for x in o] } }
+
+/// What the model gets to see around second `t`.
+fn Course.around(c: Course, t: f64) -> Vec<Thing> {
+    let a = bsgen.num.search_left(c.times, t - 1.0)
+    let lo = bsgen.num.search_left(c.times, t - 31.0)
+    let hi = bsgen.num.search_right(c.times, t + PART + 1.5)
+    let out: Vec<Thing> = []
+    // the last note of either hand before, and the next one after
+    for hand in [RED, BLUE] {
+        let i = a
+        while i > 0 && i + 256 > a {
+            i -= 1
+            if c.all[i].kind == hand {
+                out.push(c.all[i])
+                break
+            }
+        }
+    }
+    for i in lo..std.num.max(hi, lo) { if c.all[i].end >= t - 1.0 { out.push(c.all[i]) } }
+    for hand in [RED, BLUE] {
+        for i in hi..std.num.min(hi + 256, c.all.len()) {
+            if c.all[i].kind == hand {
+                out.push(c.all[i])
+                break
+            }
+        }
+    }
+    if out.len() <= bsgen.player_model.MAX_OBJECTS { return out }
+    let rank = [need(o, t) for o in out]
+    let order = bsgen.num.argsort(rank)
+    let keep = Vec.filled(out.len(), false)
+    for i in 0..bsgen.player_model.MAX_OBJECTS { keep[order[i]] = true }
+    [out[i] for i in 0..out.len() if keep[i]]
+}
+
+/// How little a thing matters when there is no room for all: notes first, then walls in the way, bombs, and walls beside.
+fn need(o: Thing, t: f64) -> f64 {
+    let gap = std.num.max(std.num.max(t - o.end, o.time - (t + PART)), 0.0)
+    (if o.kind < BOMB { -2.0 } else if o.kind == BOMB { 0.0 } else if o.line < 4 && o.line + o.width > 0 { -1.0 } else { 1.0 }) + std.num.min(gap, 10.0) / 100.0
+}
+
+/// Describes them the way the model knows them, in as few rows as will do.
+fn describe(o: [Thing], t: f64) -> (Vec<u32>, Vec<f32>, Vec<bool>) {
+    let size: u64 = if o.len() <= 32 { 32 } else if o.len() <= 64 { 64 } else { bsgen.player_model.MAX_OBJECTS }
+    let ints = Vec.filled(size * 7, 0u32)
+    let times = Vec.filled(size * 2, 0.0f32)
+    let hidden = Vec.filled(size, true)
+    for i in 0..o.len() {
+        let x = o[i]
+        let row: [i64; 7] = [
+            x.kind, bsgen.num.clip_i(bsgen.num.round_i(x.line.to_f64() + x.off_x) + 4, 0, 11), bsgen.num.clip_i(bsgen.num.round_i(x.layer.to_f64() + x.off_y), 0, 4)
+            bsgen.num.clip_i(x.dir, 0, NO_DIR), bsgen.num.clip_i(x.width, 0, 7), bsgen.num.clip_i(x.height, 0, 7), bsgen.num.clip_i(x.plan, 0, 3)
+        ]
+        for k in 0..7u64 { ints[i * 7 + k] = row[k].to_u32() }
+        times[i * 2] = bsgen.num.clip(x.time - t, -30.0, 30.0).to_f32()
+        times[i * 2 + 1] = bsgen.num.clip(x.end - t, -30.0, 30.0).to_f32()
+        hidden[i] = false
+    }
+    (ints, times, hidden)
+}
+
+/// Where a hand comes up after a cut and has to come down for the next one with time to spare: it should stay up in between.
+fn drop_spans(o: [Thing]) -> [Vec<(f64, f64)>; 2] {
+    let bombs = [x.time for x in o if x.kind == BOMB]
+    let out: [Vec<(f64, f64)>; 2] = [[], []]
+    for c in [RED, BLUE] {
+        let last: Option<Thing> = .None
+        for x in o {
+            if x.kind != c { continue }
+            if last is .Some(a) {
+                if a.time == x.time { continue }
+                if bsgen.rules.is_up(a.dir) && bsgen.rules.is_down(x.dir) && x.time - a.time >= 0.5 {
+                    let (s, e) = (a.time + 0.15, x.time - 0.25)
+                    if bsgen.num.search_left(bombs, s) == bsgen.num.search_left(bombs, e) { out[c.to_u64()].push((s, e)) }
+                }
+            }
+            last = .Some(x)
+        }
+    }
+    out
+}

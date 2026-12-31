@@ -1,0 +1,259 @@
+/// The checklist: one difficulty, or all of them together, against one site.
+namespace bsgen.ranked
+
+/// How a rule came out.
+pub struct Rule {
+    pub refs: str
+    pub title: str
+    /// pass, warn or fail
+    pub state: str
+    pub count: u64
+    pub note: str
+    pub kind: str
+    pub items: Vec<(f64, str)>
+}
+
+priv fn rule(refs: str, title: str, state: str, move found: Vec<(f64, str)>, note: str = "", kind: str = "rule") -> Rule {
+    let count = found.len()
+    found.sort_by({ a, b => bsgen.num.cmp_f(a.0, b.0) })
+    found.truncate(60)
+    for f in mut found { f.0 = bsgen.num.round_to(f.0, 3) }
+    Rule { refs: refs.clone(), title: title.clone(), state: state.clone(), count, note: note.clone(), kind: kind.clone(), items: found }
+}
+
+pub fn Rule.json(r: Rule) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("ref", r.refs)
+    o.text("title", r.title)
+    o.text("state", r.state)
+    o.count("count", r.count)
+    o.text("note", r.note)
+    o.text("kind", r.kind)
+    let items: Vec<str> = []
+    for (t, x) in r.items {
+        let i = bsgen.js.Obj.new()
+        i.num("time", t)
+        i.text("text", x)
+        items.push(i.done())
+    }
+    o.raw("items", bsgen.js.array(items))
+    o.done()
+}
+
+/// Two cuts of a hand the same way.
+@derive(Copy)
+pub struct Twice {
+    pub time: f64
+    pub hand: i64
+    pub gap: f64
+    pub bomb: bool
+    /// It has bombs or time enough to be a reset.
+    pub reset: bool
+}
+
+/// What has to be known about a difficulty to check it.
+pub struct Level {
+    pub name: str
+    /// With times, and in order.
+    pub parts: Parts
+    pub tempo: bsgen.TempoMap
+    pub njs: f64
+    pub njs_offset: f64
+    pub bpm: f64
+    pub version: str
+    pub stars: Option<f64>
+    pub seconds: f64
+    /// When lights change, in seconds.
+    pub lights: Vec<f64>
+    pub twice: Vec<Twice>
+}
+
+priv fn hand(n: bsgen.Note) -> str { if n.color == 0 { "Left" } else { "Right" } }
+priv fn mild(ss: bool) -> str { if ss { "guideline" } else { "rule" } }
+priv fn found_is(bad: str, x: [(f64, str)]) -> str { if x.len() > 0 { bad.clone() } else { "pass" } }
+
+/// One difficulty against one site.
+pub fn check(s: Site, lv: Level) -> Vec<Rule> {
+    let ss = s.key == "scoresaber"
+    let notes = lv.parts.notes.clone()
+    bsgen.sort_notes(mut notes)
+    let bombs = lv.parts.bombs.view_of()
+    let walls = lv.parts.walls.view_of()
+    let sw = bsgen.checks.swings(notes)
+    let first = notes[0].time
+    let last = notes[notes.len() - 1].time
+    let span = last - first
+    for b in bombs {
+        first = std.num.min(first, b.time)
+        last = std.num.max(last, b.time)
+    }
+    for w in walls {
+        if w.line <= 2 && w.line + w.width >= 2 {
+            first = std.num.min(first, w.time)
+            last = std.num.max(last, w.end)
+        }
+    }
+    let dur = lv.seconds
+    let lights = bsgen.num.sorted(lv.lights)
+    let got: Vec<Rule> = []
+
+    got.push(rule(if ss { "R.6.B" } else { "R1.D" }, "At least 1.5 s before the first object", if first >= s.start - 5e-3 { "pass" } else { "fail" }, [], "${bsgen.num.fixed(first, 2)} s"))
+    got.push(rule(if ss { "R.6.B" } else { "R1.D" }, "At least 2 s after the last object", if dur - last >= s.end - 5e-3 { "pass" } else { "fail" }, [], "${bsgen.num.fixed(dur - last, 2)} s"))
+    if ss {
+        let tail = dur - std.num.max(last, if lights.len() > 0 { lights[lights.len() - 1] } else { 0.0 })
+        got.push(rule("R.6.B", "Nothing dead for 15 s at the end", if tail < 15.0 { "pass" } else { "fail" }, [], "${bsgen.num.fixed(std.num.max(tail, 0.0), 1)} s"))
+        got.push(rule("R.6.C", "Audio longer than 20 s and at most 10 minutes", if dur > 20.0 && dur <= s.max_seconds { "pass" } else { "fail" }, [], "${bsgen.num.fixed(dur, 0)} s"))
+        if lv.stars is .Some(st) && st != 0.0 {
+            let more = if st >= s.vote_stars { ". Over 12★ needs extra votes" } else { "" }
+            got.push(rule("Limits", "Within the star limit", if st < s.vote_stars { "pass" } else if st <= s.max_stars { "warn" } else { "fail" }, [], "about ${bsgen.num.fixed(st, 1)}★, estimated on BeatLeader's scale$more"))
+        }
+        let runs = speed_runs(notes, sw)
+        got.push(rule("Limits", "No hand above 350 BPM for longer than the burst rules allow", found_is("fail", runs), runs))
+        let chains: Vec<(f64, str)> = [(lv.tempo.to_seconds(c.beat), "Chain") for c in lv.parts.chains]
+        got.push(rule("Limits", "No chains", found_is("fail", chains), chains))
+        got.push(rule("Limits", "Map format before v4", if lv.version.starts_with("4") { "fail" } else { "pass" }, [], "v${lv.version}"))
+    } else {
+        got.push(rule("R1.F", "At least 45 s from first to last note", if span >= s.notes_span { "pass" } else { "fail" }, [], "${bsgen.num.fixed(span, 1)} s"))
+        let c: Vec<(f64, str)> = [(lv.tempo.to_seconds(lv.parts.chains[k].beat), "Chain $x") for (k, x) in bad_chains(lv.parts.chains, notes)]
+        got.push(rule("R6", "Chains are complete, not too early and leave time after them", found_is("fail", c), c))
+    }
+
+    let m = multi_hits(notes, sw)
+    let angle: Vec<(f64, str)> = [(notes[i].time, "${hand(notes[i])} hand: one swing asks for cuts more than 45° apart") for (i, k) in m if k == .Angle]
+    got.push(rule(if ss { "R.2.B" } else { "R4.B" }, "Notes in one swing cut within 45° of each other", found_is("fail", angle), angle))
+    let beside: Vec<(f64, str)> = [(notes[i].time, "${hand(notes[i])} hand: two notes side by side in one swing") for (i, k) in m if k == .Parallel]
+    got.push(rule(if ss { "R.2.B" } else { "R3.C (2022)" }, "Notes in one swing aren't side by side", found_is("fail", beside), beside))
+    let uneven: Vec<(f64, str)> = [(notes[i].time, "${hand(notes[i])} hand: uneven spacing in a slider") for (i, k) in m if k == .Uneven]
+    got.push(rule(if ss { "G.1.B" } else { "R4.A" }, "Sliders are evenly spaced", found_is(if ss { "warn" } else { "fail" }, uneven), uneven, "", mild(ss)))
+    let way: Vec<(f64, str)> = [(notes[a].time, "The other colour is in the way of this swing") for (a, _) in in_paths(notes)]
+    got.push(rule(if ss { "R.2.B" } else { "R3.B" }, "No note in the way of the other hand's swing", found_is("fail", way), way))
+    let behind: Vec<(f64, str)> = [(notes[i].time, "Sits behind the other hand's note, ${bsgen.num.fixed(1000.0 * (notes[i].time - notes[j].time), 0)} ms later") for (i, j) in stacked(notes, lv.njs)]
+    got.push(rule(if ss { "R.2.B" } else { "R3.G (2022)" }, "No note right behind the other hand's", found_is("warn", behind), behind))
+    let meet: Vec<(f64, str)> = [(notes[a].time, "The two sabers meet") for (a, _) in claps(notes)]
+    got.push(rule(if ss { "G.1.C" } else { "R3.D (2022)" }, "No handclaps", found_is(if ss { "warn" } else { "fail" }, meet), meet, "", mild(ss)))
+    let again: Vec<(f64, str)> = [(p.time, "${if p.hand == 0 { "Left" } else { "Right" }} hand cuts the same way twice, ${bsgen.num.fixed(p.gap, 2)} s apart") for p in lv.twice if !p.bomb && p.gap < 1.0]
+    got.push(rule(if ss { "G.1.A" } else { "R5.C" }, "Resets have enough time or bombs to show them", found_is("warn", again), again, "", mild(ss)))
+    let v = hidden(notes, lv)
+    let many = v.len().to_f64() > 0.03 * notes.len().to_f64()
+    let share = 100.0 * v.len().to_f64() / notes.len().to_f64()
+    got.push(rule(if ss { "G.1.D" } else { "R5.A" }, "Nothing hidden behind a note at eye height", if many { "warn" } else { "pass" }, v, if share > 0.0 { "${bsgen.num.fixed(share, 1)}% of notes" } else { "" }, mild(ss)))
+
+    let hits = bomb_hits(notes, bombs)
+    let on = hits.any({ x => bombs[x.0].line == notes[x.1].line && bombs[x.0].layer == notes[x.1].layer })
+    let hit: Vec<(f64, str)> = [(bombs[k].time, "Bomb on a note or in its swing") for (k, _) in hits]
+    got.push(rule(if ss { "R.2.D" } else { "R7" }, "No bomb in the way of a swing", found_is(if on { "fail" } else { "warn" }, hit), hit))
+    let close: Vec<(f64, str)> = [(bombs[k].time, "Two bombs in one spot") for k in close_bombs(bombs, s.bomb_gap)]
+    got.push(rule(if ss { "R.2.D" } else { "R5.D (2022)" }, "Bombs in one spot at least ${bsgen.num.fixed(1000.0 * s.bomb_gap, 0)} ms apart", found_is("fail", close), close))
+    let inside: Vec<(f64, str)> = []
+    for spots in [note_spots(notes), bomb_spots(bombs)] { for (_, i) in in_walls(spots, walls) { inside.push((spots[i].0, "Inside a wall")) } }
+    got.push(rule(if ss { "R.2.B, R.2.D" } else { "R3.A" }, "No note or bomb inside a wall", found_is("fail", inside), inside))
+
+    let thin: Vec<(f64, str)> = [(w.time, "Wall too short or thin") for w in walls if w.width <= 0 || w.end - w.time <= 0.0 || (w.end - w.time < s.short_wall - 2e-4 && w.line <= 2 && w.line + w.width >= 2)]
+    got.push(rule(if ss { "R.2.C" } else { "R8" }, "Walls have a real width and last ${bsgen.num.g(1000.0 * s.short_wall)} ms or more", found_is(if ss { "fail" } else { "warn" }, thin), thin))
+    let tight: Vec<(f64, str)> = [(walls[k].time, "Both middle lanes are walled") for k in squeezes(walls)]
+    got.push(rule(if ss { "R.2.C" } else { "R8" }, "Walls always leave a middle lane free", found_is("fail", tight), tight))
+    if ss {
+        let odd: Vec<(f64, str)> = [(w.time, "Non-standard wall") for w in walls if w.line < 4 && w.line + w.width > 0 && w.end > w.time && !standard(w)]
+        got.push(rule("R.2.C", "Walls have one of the two standard heights and stay in the grid", found_is("fail", odd), odd))
+    } else {
+        let x: Vec<(f64, str)> = [(t, "More than two dodges within a second") for t in busy_dodges(walls)]
+        for (t, given) in dodges(walls) { if given < 0.249 { x.push((t, "${bsgen.num.fixed(1000.0 * given, 0)} ms to change sides")) } }
+        got.push(rule("R8", "At most two dodges a second and 250 ms to move", found_is("warn", x), x))
+    }
+    let arcs: Vec<(f64, str)> = [(lv.tempo.to_seconds(lv.parts.arcs[k].beat), "Arc: $y") for (k, y) in bad_arcs(lv.parts.arcs, notes) if ss || y == "joined to no note"]
+    got.push(rule(if ss { "R.2.E" } else { "R6" }, if ss { "Arcs join notes and don't overlap the same hand" } else { "Arcs join notes" }, found_is(if ss { "fail" } else { "warn" }, arcs), arcs))
+    check_lights(ss, lv, lights, first, last, mut got)
+    got
+}
+
+priv fn standard(w: bsgen.Wall) -> bool { w.line >= 0 && w.line + w.width <= 4 && ((w.layer == 0 && w.height >= 5) || (w.layer == 2 && w.height >= 3)) }
+
+priv fn check_lights(ss: bool, lv: Level, lights: [f64], first: f64, last: f64, mut got: Vec<Rule>) {
+    let beats = std.num.max(lv.tempo.to_beats(last) - lv.tempo.to_beats(first), 1.0)
+    let each = bsgen.num.fixed(lights.len().to_f64() / beats, 1)
+    if ss {
+        let busy: Vec<f64> = [first]
+        for t in lights { if t >= first && t <= last { busy.push(t) } }
+        busy.push(last)
+        let x: Vec<(f64, str)> = [(busy[k - 1], "No lights for ${bsgen.num.fixed(busy[k] - busy[k - 1], 0)} s") for k in 1..busy.len() if busy[k] - busy[k - 1] > 8.0]
+        got.push(rule("R.6.A", "Lights all through the map", if lights.len() < 20 { "fail" } else if x.len() > 0 { "warn" } else { "pass" }, x, "$each events a beat"))
+    } else {
+        got.push(rule("R10", "At least one light event a beat on average", if lights.len().to_f64() >= beats { "pass" } else { "fail" }, [], "$each a beat"))
+    }
+    if lv.parts.bombs.len() > 0 {
+        let dark: Vec<(f64, str)> = []
+        for b in lv.parts.bombs {
+            let i = bsgen.num.search_right(lights, b.time)
+            if i == 0 || b.time - lights[i - 1] > 5.0 { dark.push((b.time, "No light event in the 5 s before this bomb")) }
+        }
+        got.push(rule(if ss { "R.2.D" } else { "R5.B (2022)" }, "Bombs are lit", found_is("warn", dark), dark))
+    }
+}
+
+/// Notes that come up behind one at eye height.
+priv fn hidden(notes: [bsgen.Note], lv: Level) -> Vec<(f64, str)> {
+    let (lo, most) = bsgen.checks.hidden_for(lv.name)
+    let hi = std.num.min(most, if lv.njs > 0.0 { bsgen.checks.half_jump(lv.njs, lv.bpm, lv.njs_offset) } else { 0.5 })
+    let seen = Vec.filled(notes.len(), false)
+    let t = times(notes)
+    let out: Vec<(f64, str)> = []
+    for f in notes {
+        if f.layer != 1 || (f.line != 1 && f.line != 2) { continue }
+        let (a, b) = within(t, f.time + lo, f.time + hi)
+        for j in a..b {
+            if (notes[j].line <= 1) == (f.line == 1) && !(notes[j].line == 0 && notes[j].layer == 2) && !seen[j] {
+                seen[j] = true
+                out.push((t[j], "Behind a note ${bsgen.num.fixed(1000.0 * (t[j] - f.time), 0)} ms earlier"))
+            }
+        }
+    }
+    out
+}
+
+/// Rules about the whole set. `levels` are (label, swings per second, stars).
+pub fn spread(s: Site, levels: [(str, f64, Option<f64>)], seconds: f64) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    if levels.len() == 0 { return out }
+    if s.key != "scoresaber" {
+        let order: [str; 5] = ["Easy", "Normal", "Hard", "Expert", "Expert+"]
+        let by: Vec<(str, f64)> = []
+        for name in order { for x in levels { if x.0 == name && x.2 is .Some(st) && st != 0.0 { by.push((name.clone(), st)) } } }
+        for x in levels { if !order.any({ n => n == x.0 }) && x.2 is .Some(st) && st != 0.0 { by.push((x.0.clone(), st)) } }
+        let bad: Vec<str> = []
+        for k in 1..std.num.max(by.len(), 1) { if by[k - 1].1 > by[k].1 + 0.5 { bad.push("${by[k - 1].0} ${bsgen.num.fixed(by[k - 1].1, 1)}★ above ${by[k].0} ${bsgen.num.fixed(by[k].1, 1)}★") } }
+        out.push(rule("R11.H", "Difficulties get harder in order", if bad.len() > 0 { "fail" } else { "pass" }, [], std.text.join(bad, ", ")))
+        return out
+    }
+    let by: Vec<(str, f64)> = [(x.0.clone(), x.1) for x in levels]
+    by.sort_by({ a, b => bsgen.num.cmp_f(b.1, a.1) })
+    let low = by[by.len() - 1].1
+    let top = by[0].1
+    if seconds >= 360.0 {
+        out.push(rule("Spread", "Songs of 6 minutes or more need no lower difficulty", "pass", []))
+    } else if seconds >= 240.0 {
+        out.push(rule("Spread", "A lower difficulty when the top one has 5.2 swings a second or more", if top < 5.2 || by.len() > 1 { "pass" } else { "fail" }, [], "${bsgen.num.fixed(top, 2)} swings a second"))
+    } else {
+        let limit: f64 = if seconds < 120.0 { 3.2 } else { 4.2 }
+        let ok = low < limit || low <= 0.4 * top
+        let more = if ok { "" } else { ", add an easier one" }
+        out.push(rule("Spread", "Easiest difficulty under ${bsgen.num.fixed(limit, 1)} swings a second", if ok { "pass" } else { "fail" }, [], "${by[by.len() - 1].0} has ${bsgen.num.fixed(low, 2)}$more"))
+    }
+    if by.len() > 1 && (seconds < 240.0 || (seconds < 360.0 && top >= 5.2)) {
+        let bad = false
+        let steps: Vec<str> = []
+        for k in 1..by.len() {
+            let p = 100.0 * (1.0 - by[k].1 / by[k - 1].1)
+            if p < 9.995 || p > 40.005 { bad = true }
+            steps.push("${by[k - 1].0} to ${by[k].0} ${bsgen.num.fixed(p, 0)}%")
+        }
+        out.push(rule("Spread", "Each step down has 10 to 40% fewer swings a second", if bad { "fail" } else { "pass" }, [], std.text.join(steps, ", ")))
+    }
+    out
+}
+
+/// How many rules passed, warned and failed.
+pub fn verdict(rules: [Rule]) -> str {
+    let o = bsgen.js.Obj.new()
+    for s in ["pass", "warn", "fail"] { o.count(s, bsgen.num.count(rules, { r => r.state == s })) }
+    o.done()
+}

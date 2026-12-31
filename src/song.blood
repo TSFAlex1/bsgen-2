@@ -1,0 +1,320 @@
+/// A song as the models hear it: its spectrogram, read along the beats instead of along the clock.
+namespace bsgen.song
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const WINDOW: i64 = bsgen.tokens.WINDOW
+const CONTEXT: i64 = bsgen.tokens.CONTEXT
+
+/// Beats the model hears beyond the ones it writes.
+pub const AHEAD: i64 = 16
+pub const OVERVIEW_BARS: i64 = 256
+const OVERVIEW_PER_BEAT: i64 = 4
+/// Beats of the map an earlier, similar part of the song is remembered with.
+pub const MEM_BEATS: i64 = 32
+pub const MEM_SLOTS: u64 = 192
+const MEM_TICKS: i64 = 8
+const SIM_PER_BEAT: i64 = 4
+const SIM_BANDS: u64 = 20
+pub const ROLL_DIM: u64 = 79
+const PER_HAND: u64 = 29
+const SLOT_TICKS: i64 = 8
+pub const HIT_SLOTS: u64 = 384
+pub const HIT_DIM: u64 = 9
+/// From here on a part of the song counts as similar, and from there as the same.
+pub const REPEAT_SIM: (f64, f64) = (0.8, 0.9)
+
+/// Loudness in decibels under the loudest moment: a row of `bands` for every frame, `fps` frames a second.
+pub struct Mel {
+    pub data: Vec<f32>
+    pub bands: u64
+    pub fps: f64
+}
+
+pub fn Mel.frames(m: Mel) -> u64 { m.data.len() / m.bands }
+pub fn Mel.seconds(m: Mel) -> f64 { m.frames().to_f64() / m.fps }
+pub fn Mel.row(m: Mel, i: u64) -> [f32] { m.data.view_of()[i * m.bands..(i + 1) * m.bands] }
+
+/// A song and its beats: `beats[i]` is when beat `i` is, in seconds, and the first note grid line is `offset` beats in.
+pub struct Song {
+    pub mel: Mel
+    pub beats: Vec<f64>
+    pub offset: f64
+}
+
+/// Seconds of a beat, going on at the same pace before the first and after the last one known.
+pub fn beat_to_sec(beat: f64, beats: [f64]) -> f64 {
+    let n = beats.len()
+    let last = (n - 1).to_f64()
+    if beat < 0.0 { return beats[0] + beat * (beats[1] - beats[0]) }
+    if beat > last { return beats[n - 1] + (beat - last) * (beats[n - 1] - beats[n - 2]) }
+    let i = std.num.min(beat.to_u64(), n - 2)
+    beats[i] + (beats[i + 1] - beats[i]) * (beat - i.to_f64())
+}
+
+pub fn sec_to_beat(sec: f64, beats: [f64]) -> f64 {
+    let n = beats.len()
+    if sec < beats[0] { return (sec - beats[0]) / (beats[1] - beats[0]) }
+    if sec > beats[n - 1] { return (n - 1).to_f64() + (sec - beats[n - 1]) / (beats[n - 1] - beats[n - 2]) }
+    let i = std.num.min(std.num.max(bsgen.num.search_right(beats, sec), 1) - 1, n - 2)
+    i.to_f64() + (sec - beats[i]) / (beats[i + 1] - beats[i])
+}
+
+/// When a tick of the map is, in seconds.
+pub fn Song.sec(s: Song, tick: i64) -> f64 { beat_to_sec(tick.to_f64() / TICKS.to_f64() + s.offset, s.beats) }
+
+/// The middle length of a beat, in seconds.
+pub fn beat_len(beats: [f64]) -> f64 { if beats.len() > 1 { bsgen.num.median(bsgen.num.diff(beats)) } else { 0.5 } }
+
+/// The spectrogram at `n` even steps from beat `first` on, `per_beat` of them a beat, scaled to about -1 to 1.
+pub fn beat_mel(m: Mel, beats: [f64], first: f64, n: u64, per_beat: i64) -> Vec<f32> {
+    let bands = m.bands
+    let out = Vec.filled<f32>(n * bands, -1.0)
+    let frames = m.frames()
+    for k in 0..n {
+        let x = beat_to_sec(first + k.to_f64() / per_beat.to_f64(), beats) * m.fps
+        let low = x.floor()
+        if low < 0.0 || low + 1.0 >= frames.to_f64() { continue }
+        let i = low.to_u64()
+        let a = x - low
+        let here = m.row(i)
+        let next = m.row(i + 1)
+        let to = out.slice_mut(k * bands, (k + 1) * bands)
+        for b in 0..bands { to[b] = (here[b].to_f64() * (1.0 - a) + next[b].to_f64() * a).to_f32() / 40.0 + 1.0 }
+    }
+    out
+}
+
+/// The whole song in at most 256 steps: the mean and the peak of every band, and how many beats a step is.
+pub struct Overview {
+    pub data: Vec<f32>
+    pub bar: i64
+}
+
+pub fn overview(s: Song) -> Overview {
+    let bands = s.mel.bands
+    let n_beats = sec_to_beat(s.mel.seconds(), s.beats).ceil().to_i64()
+    let bar = std.num.max(4, bsgen.num.ceil_div(n_beats, OVERVIEW_BARS))
+    let bars = bsgen.num.ceil_div(n_beats, bar)
+    let per = (bar * OVERVIEW_PER_BEAT).to_u64()
+    let m = beat_mel(s.mel, s.beats, s.offset, bars.to_u64() * per, OVERVIEW_PER_BEAT)
+    let data = Vec.filled<f32>(OVERVIEW_BARS.to_u64() * 2 * bands, -1.0)
+    for i in 0..bars.to_u64() {
+        for b in 0..bands {
+            let total: f32 = 0.0
+            let most: f32 = std.f32.NEG_INFINITY
+            for k in 0..per {
+                let v = m[(i * per + k) * bands + b]
+                total += v
+                most = std.num.max(most, v)
+            }
+            data[i * 2 * bands + b] = total / per.to_f32()
+            data[(i * 2 + 1) * bands + b] = most
+        }
+    }
+    Overview { data, bar }
+}
+
+/// How far every step of the overview is from the window that starts at `first_beat`, as places in a table.
+pub fn overview_rel(bar: i64, first_beat: i64) -> Vec<u32> {
+    let here = bsgen.num.floor_div(first_beat + CONTEXT, bar)
+    [(bsgen.num.clip_i(i - here, 1 - OVERVIEW_BARS, OVERVIEW_BARS - 1) + OVERVIEW_BARS - 1).to_u32() for i in 0i64..OVERVIEW_BARS]
+}
+
+/// The sound of `n` beats from `first` on, a row each, evened out so that rows can be compared.
+pub struct Prints {
+    rows: Vec<f32>
+    width: u64
+    first: i64
+}
+
+pub fn prints(s: Song, first: i64, n: i64) -> Prints {
+    let steps = (n * SIM_PER_BEAT).to_u64()
+    let m = beat_mel(s.mel, s.beats, first.to_f64() + s.offset, steps, SIM_PER_BEAT)
+    let bands = s.mel.bands
+    let wide = bands / SIM_BANDS
+    let rows = Vec.with_capacity<f32>(steps * SIM_BANDS)
+    for i in 0..steps {
+        for b in 0..SIM_BANDS {
+            let total: f32 = 0.0
+            for j in 0..wide { total += m[i * bands + b * wide + j] }
+            rows.push(total / wide.to_f32())
+        }
+    }
+    for b in 0..SIM_BANDS {
+        let total: f64 = 0.0
+        for i in 0..steps { total += rows[i * SIM_BANDS + b].to_f64() }
+        let mean = total / steps.to_f64()
+        let square: f64 = 0.0
+        for i in 0..steps { square += std.f64.pow(rows[i * SIM_BANDS + b].to_f64() - mean, 2.0) }
+        let spread = (square / steps.to_f64()).sqrt() + 1e-3
+        for i in 0..steps { rows[i * SIM_BANDS + b] = ((rows[i * SIM_BANDS + b].to_f64() - mean) / spread).to_f32() }
+    }
+    Prints { rows, width: SIM_PER_BEAT.to_u64() * SIM_BANDS, first }
+}
+
+/// An earlier part of the song: the beat it starts at, and how alike it is.
+@derive(Copy)
+pub struct Match {
+    pub beat: i64
+    pub sim: f64
+}
+
+/// The 32 beats, no earlier than `lo` and over before `start`, that sound most like the 32 from `start` on.
+pub fn Prints.best_match(p: Prints, start: i64, lo: i64) -> Option<Match> {
+    let from = std.num.max(lo - p.first, 0)
+    let to = start - MEM_BEATS - p.first
+    let at = start - p.first
+    let n = (p.rows.len() / p.width).to_i64()
+    if to < from || at + MEM_BEATS > n { return .None }
+    let size = MEM_BEATS.to_u64() * p.width
+    let a = at.to_u64() * p.width
+    let target = p.rows.view_of()[a..a + size]
+    let own = (bsgen.nn.dot(target, target).to_f64() + 1e-6).sqrt()
+    let best: Option<Match> = .None
+    for k in from..to + 1 {
+        let b = k.to_u64() * p.width
+        let there = p.rows.view_of()[b..b + size]
+        let sim = bsgen.nn.dot(there, target).to_f64() / ((bsgen.nn.dot(there, there).to_f64() + 1e-6).sqrt() * own)
+        if !(best is .Some(m) && m.sim >= sim) { best = .Some(Match { beat: k + p.first, sim }) }
+    }
+    best
+}
+
+/// The part of the song to remember while writing the window at beat `b`, once the map has started at beat `lo`.
+pub fn memory_match(s: Song, lo: Option<i64>, b: i64) -> Option<Match> {
+    let .Some(from) = lo else { return .None }
+    let start = b + CONTEXT
+    let first = std.num.min(from, b)
+    prints(s, first, start + MEM_BEATS - first).best_match(start, from)
+}
+
+/// What the map did in the 32 beats from `start` on.
+pub fn memory_roll(ev: [bsgen.tokens.Event], start: i64) -> Vec<f32> {
+    let out = Vec.filled<f32>(MEM_SLOTS * ROLL_DIM, 0.0)
+    let rest = 2 * PER_HAND
+    for e in ev {
+        let t = e.tick - start * TICKS
+        if t < 0 || t >= MEM_BEATS * TICKS { continue }
+        let row = (t / MEM_TICKS).to_u64() * ROLL_DIM
+        let h: u64 = if e.hand == 0 { 0 } else { 1 }
+        match e.kind {
+            0 => { out[row + rest + h * 3 + (if e.air { 2 } else if e.forehand { 0 } else { 1 })] = 1.0 }
+            1 => {
+                out[row + h * PER_HAND + e.cell.to_u64()] = 1.0
+                out[row + h * PER_HAND + 12 + e.dir.to_u64()] = 1.0
+                out[row + h * PER_HAND + 21 + (t % MEM_TICKS).to_u64()] = 1.0
+            }
+            2 => { out[row + rest + 19 + h] = 1.0 }
+            3 => { out[row + rest + 6 + e.cell.to_u64()] = 1.0 }
+            4 => { out[row + rest + 18] = 1.0 }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The ticks notes go on, laid out over the window at tick `t0`; the last column says that they are known.
+pub fn hit_roll(ticks: Option<Vec<i64>>, t0: i64) -> Vec<f32> {
+    let out = Vec.filled<f32>(HIT_SLOTS * HIT_DIM, 0.0)
+    let .Some(known) = ticks else { return out }
+    for i in 0..HIT_SLOTS { out[i * HIT_DIM + HIT_DIM - 1] = 1.0 }
+    for t in known {
+        let x = t - t0
+        if x >= 0 && x < HIT_SLOTS.to_i64() * SLOT_TICKS { out[(x / SLOT_TICKS).to_u64() * HIT_DIM + (x % SLOT_TICKS).to_u64()] = 1.0 }
+    }
+    out
+}
+
+/// How long the beats of the window are.
+pub fn tempo_roll(s: Song, t0: i64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..HIT_SLOTS {
+        let beat = (t0.to_f64() + (i.to_f64() + 0.5) * SLOT_TICKS.to_f64()) / TICKS.to_f64() + s.offset
+        let long = beat_to_sec(beat + 0.5, s.beats) - beat_to_sec(beat - 0.5, s.beats)
+        out.push((std.num.max(long, 1e-3) / 0.5).log2().to_f32())
+        out.push(1.0)
+    }
+    out
+}
+
+/// How much louder every frame is than the one before, over all bands: one value less than there are frames.
+pub fn flux(m: Mel) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 1..m.frames() {
+        let here = m.row(i)
+        let last = m.row(i - 1)
+        let total: f32 = 0.0
+        for b in 0..m.bands { total += std.num.max(here[b] - last[b], 0.0) }
+        out.push(total.to_f64())
+    }
+    out
+}
+
+/// How much goes on in every span of beats, against the middle one, and how many seconds each lasts.
+pub fn activity(s: Song, spans: [(i64, i64)]) -> (Vec<f64>, Vec<f64>) { activity_of(flux(s.mel), s, spans) }
+
+pub fn activity_of(rise: [f64], s: Song, spans: [(i64, i64)]) -> (Vec<f64>, Vec<f64>) {
+    let act: Vec<f64> = []
+    let long: Vec<f64> = []
+    let place = rise.len().to_f64()
+    for (from, to) in spans {
+        let a = beat_to_sec(from.to_f64() + s.offset, s.beats)
+        let b = beat_to_sec(to.to_f64() + s.offset, s.beats)
+        let i = bsgen.num.clip((a * s.mel.fps).trunc(), 0.0, place).to_u64()
+        let j = bsgen.num.clip((b * s.mel.fps).trunc(), 0.0, place).to_u64()
+        act.push(if j > i { bsgen.num.mean(rise[i..j]) } else { 0.0 })
+        long.push(b - a)
+    }
+    let usual = std.num.max(bsgen.num.median(act), 1e-6)
+    ([a / usual for a in act], long)
+}
+
+const TAIL_DB: f64 = 20.0
+const TAIL_GRACE: f64 = 1.0
+const FADE_DB: f64 = 8.0
+const FADE_SHORT: f64 = 1.5
+const FADE_LONG: f64 = 8.0
+const FADE_GRACE: f64 = 0.5
+const FADE_BEND: f64 = 2.5
+
+/// The loudness of the whole sound, smoothed over a second.
+priv fn loudness(m: Mel) -> Vec<f64> {
+    let db: Vec<f64> = []
+    for i in 0..m.frames() {
+        let total: f64 = 0.0
+        for x in m.row(i) { total += std.f64.pow(10.0, x.to_f64() / 10.0) }
+        db.push(10.0 * (total + 1e-10).log10())
+    }
+    bsgen.num.uniform_filter(db, std.num.max(m.fps.to_i64(), 1), 0)
+}
+
+priv fn last_above(xs: [f64], level: f64) -> Option<u64> {
+    let out: Option<u64> = .None
+    for i in 0..xs.len() { if xs[i] >= level { out = .Some(i) } }
+    out
+}
+
+/// The second the music is over: where it goes quiet, or where a long fade starts.
+pub fn song_end(m: Mel) -> f64 {
+    let db = loudness(m)
+    let usual = bsgen.num.percentile(db, 75.0)
+    let .Some(loud) = last_above(db, usual - TAIL_DB) else { return db.len().to_f64() / m.fps + TAIL_GRACE }
+    let full = last_above(db, usual - FADE_DB) ?? loud
+    let fade = (loud.to_f64() - full.to_f64()) / m.fps
+    if fade >= FADE_SHORT && fade <= FADE_LONG {
+        let fall = db.view_of()[full..loud + 1]
+        let straight = bsgen.num.linspace(fall[0], fall[fall.len() - 1], fall.len())
+        let bend: f64 = 0.0
+        for i in 0..fall.len() { bend = std.num.max(bend, (fall[i] - straight[i]).abs()) }
+        if bend <= FADE_BEND { return full.to_f64() / m.fps + FADE_GRACE }
+    }
+    loud.to_f64() / m.fps + TAIL_GRACE
+}
+
+/// The second the music starts.
+pub fn song_start(m: Mel) -> f64 {
+    let db = loudness(m)
+    let level = bsgen.num.percentile(db, 75.0) - TAIL_DB
+    for i in 0..db.len() { if db[i] >= level { return i.to_f64() / m.fps } }
+    0.0
+}

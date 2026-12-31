@@ -1,0 +1,975 @@
+{
+ "groups": [
+  {
+   "id": "ranked",
+   "title": "Ranked rules",
+   "note": "Follow a site's ranking criteria",
+   "items": [
+    {
+     "key": "ranked",
+     "label": "Make it by the rules of",
+     "type": "select",
+     "options": [
+      {
+       "value": "off",
+       "label": "Off"
+      },
+      {
+       "value": "beatleader",
+       "label": "BeatLeader"
+      },
+      {
+       "value": "scoresaber",
+       "label": "ScoreSaber"
+      }
+     ],
+     "default": "off",
+     "help": "Repairs notes, bombs, walls, arcs, start, end, names and lights to follow the site's criteria. The map page then lists every rule it checked. People still decide what gets ranked."
+    },
+    {
+     "key": "ranked_spread",
+     "label": "Add the easier difficulties ScoreSaber asks for",
+     "type": "switch",
+     "default": true,
+     "help": "Songs under 6 minutes need lower difficulties in even steps. Only used with ScoreSaber."
+    }
+   ]
+  },
+  {
+   "id": "style",
+   "title": "Style",
+   "note": "What kind of map this is",
+   "items": [
+    {
+     "key": "style_acc",
+     "label": "Acc",
+     "type": "range",
+     "min": 0,
+     "max": 100,
+     "step": 5,
+     "default": 0,
+     "auto": false,
+     "help": "Slower, precise patterns that reward clean, centred cuts.",
+     "unit": "%"
+    },
+    {
+     "key": "style_tech",
+     "label": "Tech",
+     "type": "range",
+     "min": 0,
+     "max": 100,
+     "step": 5,
+     "default": 0,
+     "auto": false,
+     "help": "Angles, crossovers and awkward shapes. Songs that can be counted two ways use the slower count.",
+     "unit": "%"
+    },
+    {
+     "key": "style_midspeed",
+     "label": "Midspeed",
+     "type": "range",
+     "min": 0,
+     "max": 100,
+     "step": 5,
+     "default": 0,
+     "auto": false,
+     "help": "Flowing dance-like maps at medium pace.",
+     "unit": "%"
+    },
+    {
+     "key": "style_speed",
+     "label": "Speed",
+     "type": "range",
+     "min": 0,
+     "max": 100,
+     "step": 5,
+     "default": 0,
+     "auto": false,
+     "help": "Streams and fast swings. Songs that can be counted two ways use the faster count.",
+     "unit": "%"
+    },
+    {
+     "key": "mapper",
+     "label": "Map like",
+     "type": "mapper",
+     "default": "",
+     "help": "Leans on what the model learned from this mapper's maps."
+    }
+   ]
+  },
+  {
+   "id": "objects",
+   "title": "Objects",
+   "note": "What goes in besides notes",
+   "items": [
+    {
+     "key": "bomb_amount",
+     "label": "Bombs",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "none",
+       "label": "Off"
+      },
+      {
+       "value": "rare",
+       "label": "Rare"
+      },
+      {
+       "value": "normal",
+       "label": "Normal"
+      },
+      {
+       "value": "lots",
+       "label": "Lots"
+      }
+     ],
+     "default": "auto",
+     "help": "How many bombs for the star level, next to human maps."
+    },
+    {
+     "key": "wall_amount",
+     "label": "Walls",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "none",
+       "label": "Off"
+      },
+      {
+       "value": "rare",
+       "label": "Rare"
+      },
+      {
+       "value": "normal",
+       "label": "Normal"
+      },
+      {
+       "value": "lots",
+       "label": "Lots"
+      }
+     ],
+     "default": "auto",
+     "help": "How many walls for the star level."
+    },
+    {
+     "key": "arc_amount",
+     "label": "Arcs",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "none",
+       "label": "Off"
+      },
+      {
+       "value": "rare",
+       "label": "Rare"
+      },
+      {
+       "value": "normal",
+       "label": "Normal"
+      },
+      {
+       "value": "lots",
+       "label": "Lots"
+      }
+     ],
+     "default": "auto",
+     "help": "Curved trails that join two notes."
+    },
+    {
+     "key": "chain_amount",
+     "label": "Chains",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "none",
+       "label": "Off"
+      },
+      {
+       "value": "rare",
+       "label": "Rare"
+      },
+      {
+       "value": "normal",
+       "label": "Normal"
+      },
+      {
+       "value": "lots",
+       "label": "Lots"
+      }
+     ],
+     "default": "auto",
+     "help": "Notes with links to slice through. Needs the v3 map format, which is used by itself when there are any."
+    },
+    {
+     "key": "walls",
+     "label": "Walls a minute",
+     "type": "range",
+     "min": 0,
+     "max": 120,
+     "step": 1,
+     "default": null,
+     "auto": true,
+     "help": "Steers toward this many walls instead of the usual rate for the stars.",
+     "unit": ""
+    },
+    {
+     "key": "arc_boost",
+     "label": "Arc push",
+     "type": "range",
+     "min": -3,
+     "max": 6,
+     "step": 0.25,
+     "default": 0,
+     "auto": false,
+     "help": "Makes arcs more likely wherever one is allowed.",
+     "unit": ""
+    }
+   ]
+  },
+  {
+   "id": "quality",
+   "title": "Quality",
+   "note": "Time spent against polish",
+   "items": [
+    {
+     "key": "candidates",
+     "label": "Drafts per phrase",
+     "type": "range",
+     "min": 1,
+     "max": 16,
+     "step": 1,
+     "default": null,
+     "auto": true,
+     "help": "Ways to map each 32 beats that get written before one is kept. Auto writes 2. More take longer.",
+     "unit": ""
+    },
+    {
+     "key": "playtest",
+     "label": "Playtester",
+     "type": "range",
+     "min": 0,
+     "max": 3,
+     "step": 0.1,
+     "default": 1.0,
+     "auto": false,
+     "help": "Keeps the draft that plays best: fewest resets, twisted wrists, tangled hands and moves people don't map. 0 turns it off.",
+     "unit": ""
+    },
+    {
+     "key": "critic",
+     "label": "Critic strength",
+     "type": "range",
+     "min": 0,
+     "max": 3,
+     "step": 0.1,
+     "default": 0.0,
+     "auto": false,
+     "help": "An experiment: a second model picks between drafts. In tests it made whole maps no better, so it is off. 1 is what was tested.",
+     "unit": ""
+    },
+    {
+     "key": "star_tries",
+     "label": "Maps per difficulty",
+     "type": "range",
+     "min": 1,
+     "max": 5,
+     "step": 1,
+     "default": null,
+     "auto": true,
+     "help": "Whole maps made for each difficulty. The one closest to the stars you asked for is kept.",
+     "unit": ""
+    },
+    {
+     "key": "star_climb",
+     "label": "Star overshoot",
+     "type": "range",
+     "min": 0,
+     "max": 5,
+     "step": 0.25,
+     "default": 2.5,
+     "auto": false,
+     "help": "How far above the asked stars a retry may aim to land on them.",
+     "unit": ""
+    },
+    {
+     "key": "rhythm_tries",
+     "label": "Rhythm drafts",
+     "type": "range",
+     "min": 1,
+     "max": 64,
+     "step": 1,
+     "default": 16,
+     "auto": false,
+     "help": "Rhythms written for each difficulty before one is picked.",
+     "unit": ""
+    }
+   ]
+  },
+  {
+   "id": "rhythm",
+   "title": "Rhythm",
+   "note": "When the notes come",
+   "items": [
+    {
+     "key": "nps",
+     "label": "Notes per second",
+     "type": "range",
+     "min": 0.5,
+     "max": 15,
+     "step": 0.1,
+     "default": null,
+     "auto": true,
+     "help": "Steers the density of the whole map. Auto takes it from the stars.",
+     "unit": ""
+    },
+    {
+     "key": "song_aim",
+     "label": "Fit density to the song",
+     "type": "switch",
+     "default": false,
+     "help": "Sets hits per second, tech and speed from how people map songs like this one."
+    },
+    {
+     "key": "rhythm_temp",
+     "label": "Rhythm variety",
+     "type": "range",
+     "min": 0.4,
+     "max": 1.4,
+     "step": 0.05,
+     "default": null,
+     "auto": true,
+     "help": "Low repeats the safest rhythm, high takes more chances.",
+     "unit": ""
+    },
+    {
+     "key": "rhythm_top_p",
+     "label": "Rhythm cut-off",
+     "type": "range",
+     "min": 0.5,
+     "max": 1,
+     "step": 0.01,
+     "default": null,
+     "auto": true,
+     "help": "Rules out the least likely rhythms below this share.",
+     "unit": ""
+    },
+    {
+     "key": "rhythm_cfg",
+     "label": "Push toward the stars",
+     "type": "range",
+     "min": 0.5,
+     "max": 3,
+     "step": 0.1,
+     "default": null,
+     "auto": true,
+     "help": "Above 1 exaggerates what sets this star level apart.",
+     "unit": ""
+    },
+    {
+     "key": "no_rhythm",
+     "label": "Skip the rhythm model",
+     "type": "switch",
+     "default": false,
+     "help": "Lets the map model time notes by itself. Usually worse."
+    },
+    {
+     "key": "off_grid",
+     "label": "Avoid odd timings",
+     "type": "range",
+     "min": 0,
+     "max": 8,
+     "step": 0.5,
+     "default": 0,
+     "auto": false,
+     "help": "Holds back triplets and other off-grid notes where the music has no hit.",
+     "unit": ""
+    }
+   ]
+  },
+  {
+   "id": "patterns",
+   "title": "Patterns",
+   "note": "How the notes are laid out",
+   "items": [
+    {
+     "key": "bomb_resets",
+     "label": "Only reset where bombs show it",
+     "type": "switch",
+     "default": true,
+     "help": "A hand never has to reset by surprise. Bombs where the saber rests mean a reset, and nothing else does, except a pause of 2 seconds or more."
+    },
+    {
+     "key": "cfg",
+     "label": "Push toward the settings",
+     "type": "range",
+     "min": 1,
+     "max": 3,
+     "step": 0.1,
+     "default": 1.5,
+     "auto": false,
+     "help": "How strongly the map model follows stars, style and mapper over its own habits.",
+     "unit": ""
+    },
+    {
+     "key": "temp",
+     "label": "Pattern variety",
+     "type": "range",
+     "min": 0.4,
+     "max": 1.4,
+     "step": 0.05,
+     "default": null,
+     "auto": true,
+     "help": "Low is safe and repetitive, high is surprising and riskier.",
+     "unit": ""
+    },
+    {
+     "key": "top_p",
+     "label": "Pattern cut-off",
+     "type": "range",
+     "min": 0.5,
+     "max": 1,
+     "step": 0.01,
+     "default": null,
+     "auto": true,
+     "help": "Rules out the least likely placements below this share.",
+     "unit": ""
+    },
+    {
+     "key": "min_p",
+     "label": "Minimum likelihood",
+     "type": "range",
+     "min": 0,
+     "max": 0.3,
+     "step": 0.01,
+     "default": 0,
+     "auto": false,
+     "help": "Keeps only placements at least this likely next to the best one. 0 uses the cut-off instead.",
+     "unit": ""
+    },
+    {
+     "key": "xtc",
+     "label": "Skip the obvious",
+     "type": "range",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "default": 0.3,
+     "auto": false,
+     "help": "How often the most predictable choice is passed over.",
+     "unit": ""
+    },
+    {
+     "key": "copy",
+     "label": "Reuse repeated parts",
+     "type": "range",
+     "min": 0,
+     "max": 10,
+     "step": 0.5,
+     "default": 4,
+     "auto": false,
+     "help": "Maps a returning chorus like the first one, as people do.",
+     "unit": ""
+    },
+    {
+     "key": "repeat",
+     "label": "Keep the groove",
+     "type": "range",
+     "min": 0,
+     "max": 10,
+     "step": 0.5,
+     "default": 4,
+     "auto": false,
+     "help": "Keeps a returning part in the same feel, straight or triplet.",
+     "unit": ""
+    },
+    {
+     "key": "dry",
+     "label": "Avoid recycling",
+     "type": "range",
+     "min": 0,
+     "max": 4,
+     "step": 0.1,
+     "default": 1,
+     "auto": false,
+     "help": "Holds back note runs already used in parts that sound different.",
+     "unit": ""
+    },
+    {
+     "key": "max_loop",
+     "label": "Longest loop",
+     "type": "range",
+     "min": 0,
+     "max": 64,
+     "step": 4,
+     "default": 16,
+     "auto": false,
+     "help": "Beats a pattern may repeat back to back. 0 lifts the limit.",
+     "unit": " beats"
+    },
+    {
+     "key": "turn",
+     "label": "Smooth flow",
+     "type": "range",
+     "min": 0,
+     "max": 8,
+     "step": 0.5,
+     "default": 2.5,
+     "auto": false,
+     "help": "Holds back swings that turn far from the natural way back.",
+     "unit": ""
+    },
+    {
+     "key": "hold",
+     "label": "Break up long streams",
+     "type": "range",
+     "min": 0,
+     "max": 8,
+     "step": 0.5,
+     "default": 0,
+     "auto": false,
+     "help": "Holds back one steady gap between hits going on too long.",
+     "unit": ""
+    },
+    {
+     "key": "music_fit",
+     "label": "Pick drafts by the music",
+     "type": "switch",
+     "default": false,
+     "help": "Also prefers drafts whose biggest patterns land on the strongest hits."
+    }
+   ]
+  },
+  {
+   "id": "ratings",
+   "title": "Rating targets",
+   "note": "For ranked-style control",
+   "items": [
+    {
+     "key": "pass_rating",
+     "label": "Pass rating",
+     "type": "range",
+     "min": 0,
+     "max": 16,
+     "step": 0.25,
+     "default": null,
+     "auto": true,
+     "help": "How hard the map is to get through.",
+     "unit": ""
+    },
+    {
+     "key": "acc_rating",
+     "label": "Acc rating",
+     "type": "range",
+     "min": 0,
+     "max": 16,
+     "step": 0.25,
+     "default": null,
+     "auto": true,
+     "help": "How hard it is to score well on.",
+     "unit": ""
+    },
+    {
+     "key": "tech_rating",
+     "label": "Tech rating",
+     "type": "range",
+     "min": 0,
+     "max": 16,
+     "step": 0.25,
+     "default": null,
+     "auto": true,
+     "help": "How much it leans on technical patterns.",
+     "unit": ""
+    }
+   ]
+  },
+  {
+   "id": "timing",
+   "title": "Timing",
+   "note": "Tempo and beat grid",
+   "items": [
+    {
+     "key": "bpm",
+     "label": "BPM",
+     "type": "number",
+     "default": null,
+     "help": "Leave empty to detect it from the song.",
+     "placeholder": "Detect"
+    },
+    {
+     "key": "offset_ms",
+     "label": "First beat (ms)",
+     "type": "number",
+     "default": null,
+     "help": "Song time of the first beat. Only used together with a BPM.",
+     "placeholder": "Detect"
+    },
+    {
+     "key": "no_follow",
+     "label": "Fixed tempo",
+     "type": "switch",
+     "default": false,
+     "help": "One steady tempo per section, for music made on a computer. Off follows live playing that drifts."
+    }
+   ]
+  },
+  {
+   "id": "lights",
+   "title": "Lights and scene",
+   "note": "The show around the map",
+   "items": [
+    {
+     "key": "lights",
+     "label": "Light show",
+     "type": "select",
+     "options": [
+      {
+       "value": "model",
+       "label": "Lighting model"
+      },
+      {
+       "value": "old",
+       "label": "Earlier model"
+      },
+      {
+       "value": "rules",
+       "label": "Simple rules"
+      },
+      {
+       "value": "none",
+       "label": "None"
+      }
+     ],
+     "default": "model",
+     "help": "The lighting model hears the whole song and writes one show for all difficulties."
+    },
+    {
+     "key": "environment",
+     "label": "Scene",
+     "type": "select",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Auto"
+      },
+      {
+       "value": "DefaultEnvironment",
+       "label": "The First"
+      },
+      {
+       "value": "OriginsEnvironment",
+       "label": "Origins"
+      },
+      {
+       "value": "TriangleEnvironment",
+       "label": "Triangle"
+      },
+      {
+       "value": "NiceEnvironment",
+       "label": "Nice"
+      },
+      {
+       "value": "BigMirrorEnvironment",
+       "label": "Big Mirror"
+      },
+      {
+       "value": "DragonsEnvironment",
+       "label": "Dragons"
+      },
+      {
+       "value": "KDAEnvironment",
+       "label": "K/DA"
+      },
+      {
+       "value": "MonstercatEnvironment",
+       "label": "Monstercat"
+      },
+      {
+       "value": "CrabRaveEnvironment",
+       "label": "Crab Rave"
+      },
+      {
+       "value": "PanicEnvironment",
+       "label": "Panic"
+      },
+      {
+       "value": "RocketEnvironment",
+       "label": "Rocket League"
+      },
+      {
+       "value": "GreenDayEnvironment",
+       "label": "Green Day"
+      },
+      {
+       "value": "GreenDayGrenadeEnvironment",
+       "label": "Green Day Grenade"
+      },
+      {
+       "value": "TimbalandEnvironment",
+       "label": "Timbaland"
+      },
+      {
+       "value": "FitBeatEnvironment",
+       "label": "FitBeat"
+      },
+      {
+       "value": "LinkinParkEnvironment",
+       "label": "Linkin Park"
+      },
+      {
+       "value": "BTSEnvironment",
+       "label": "BTS"
+      },
+      {
+       "value": "KaleidoscopeEnvironment",
+       "label": "Kaleidoscope"
+      },
+      {
+       "value": "InterscopeEnvironment",
+       "label": "Interscope"
+      },
+      {
+       "value": "SkrillexEnvironment",
+       "label": "Skrillex"
+      },
+      {
+       "value": "BillieEnvironment",
+       "label": "Billie Eilish"
+      },
+      {
+       "value": "HalloweenEnvironment",
+       "label": "Spooky"
+      },
+      {
+       "value": "GagaEnvironment",
+       "label": "Lady Gaga"
+      }
+     ],
+     "default": "auto",
+     "help": "The in-game stage. Paid scenes only show if you own them."
+    }
+   ]
+  },
+  {
+   "id": "output",
+   "title": "Output",
+   "note": "Files and repeatability",
+   "items": [
+    {
+     "key": "title",
+     "label": "Song title",
+     "type": "text",
+     "default": "",
+     "help": "Leave empty to read it from the file.",
+     "placeholder": "From the file"
+    },
+    {
+     "key": "artist",
+     "label": "Artist",
+     "type": "text",
+     "default": "",
+     "help": "Leave empty to read it from the file.",
+     "placeholder": "From the file"
+    },
+    {
+     "key": "format",
+     "label": "Map format",
+     "type": "select",
+     "options": [
+      {
+       "value": "v3",
+       "label": "v3 (current game)"
+      },
+      {
+       "value": "v2",
+       "label": "v2 (every viewer and old game versions)"
+      }
+     ],
+     "default": "v3",
+     "help": "v3 keeps exact wall shapes. v2 opens everywhere."
+    },
+    {
+     "key": "replay",
+     "label": "Make",
+     "type": "select",
+     "options": [
+      {
+       "value": false,
+       "label": "Only the map"
+      },
+      {
+       "value": true,
+       "label": "Map and replays"
+      }
+     ],
+     "default": false,
+     "help": "A replay is the bot playing the map, as a .bsor file. With only the map, you can make one later wherever the map is shown."
+    },
+    {
+     "key": "lookup",
+     "label": "Find cover art online",
+     "type": "switch",
+     "default": true,
+     "help": "Sends the song title and artist to Deezer, Apple and MusicBrainz to find the cover. Off keeps everything on this computer."
+    },
+    {
+     "key": "seed",
+     "label": "Seed",
+     "type": "number",
+     "default": null,
+     "help": "The same seed and settings make the same map. Empty picks a new one every time.",
+     "placeholder": "Random"
+    },
+    {
+     "key": "parallel",
+     "label": "Maps at the same time",
+     "type": "range",
+     "min": 1,
+     "max": 5,
+     "step": 1,
+     "default": null,
+     "auto": true,
+     "help": "How many are written side by side. Lower it if the computer runs out of memory.",
+     "unit": ""
+    }
+   ]
+  }
+ ],
+ "presets": [
+  {
+   "id": "balanced",
+   "label": "Balanced",
+   "note": "A bit of everything",
+   "set": {}
+  },
+  {
+   "id": "scoresaber",
+   "label": "ScoreSaber",
+   "note": "By its ranking criteria",
+   "set": {
+    "ranked": "scoresaber",
+    "temp": 0.85,
+    "xtc": 0.15,
+    "turn": 4
+   }
+  },
+  {
+   "id": "beatleader",
+   "label": "BeatLeader",
+   "note": "By its ranking criteria",
+   "set": {
+    "ranked": "beatleader",
+    "temp": 0.9,
+    "xtc": 0.2,
+    "turn": 3
+   }
+  },
+  {
+   "id": "tech",
+   "label": "Tech",
+   "note": "Angles and crossovers",
+   "set": {
+    "style_tech": 100,
+    "arc_amount": "normal",
+    "chain_amount": "rare"
+   }
+  },
+  {
+   "id": "speed",
+   "label": "Speed",
+   "note": "Streams and fast swings",
+   "set": {
+    "style_speed": 100,
+    "wall_amount": "rare",
+    "arc_amount": "rare"
+   }
+  },
+  {
+   "id": "acc",
+   "label": "Accuracy",
+   "note": "Slow, centred, precise",
+   "set": {
+    "style_acc": 100,
+    "bomb_amount": "rare"
+   }
+  },
+  {
+   "id": "dance",
+   "label": "Dance",
+   "note": "Flow, walls and movement",
+   "set": {
+    "style_midspeed": 100,
+    "wall_amount": "lots",
+    "arc_amount": "lots"
+   }
+  },
+  {
+   "id": "wild",
+   "label": "Wild",
+   "note": "Surprising and risky",
+   "set": {
+    "temp": 1.15,
+    "xtc": 0.6,
+    "cfg": 1.2,
+    "dry": 2,
+    "chain_amount": "lots",
+    "copy": 1
+   }
+  },
+  {
+   "id": "quick",
+   "label": "Quick draft",
+   "note": "First look in the least time",
+   "set": {
+    "candidates": 1,
+    "star_tries": 1,
+    "rhythm_tries": 4,
+    "lights": "rules"
+   }
+  }
+ ],
+ "difficulties": [
+  {
+   "name": "Easy",
+   "label": "Easy",
+   "stars": 3.0
+  },
+  {
+   "name": "Normal",
+   "label": "Normal",
+   "stars": 4.5
+  },
+  {
+   "name": "Hard",
+   "label": "Hard",
+   "stars": 6.0
+  },
+  {
+   "name": "Expert",
+   "label": "Expert",
+   "stars": 8.0
+  },
+  {
+   "name": "ExpertPlus",
+   "label": "Expert+",
+   "stars": 10.0
+  }
+ ]
+}

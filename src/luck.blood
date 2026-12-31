@@ -1,0 +1,38 @@
+namespace bsgen
+
+/// Where a run gets its random numbers from.
+///
+/// Without a source it gives evenly spread numbers that are always the same, so that a run can be compared with another program's.
+pub struct Luck {
+    rng: Option<std.rand.Rng>
+    n: u64 = 0
+}
+
+pub fn Luck.seeded(seed: u64) -> Luck { Luck { rng: .Some(std.rand.seeded(seed)) } }
+
+pub fn Luck.even() -> Luck { Luck { rng: .None } }
+
+/// A number from 0 to just below 1.
+pub fn Luck.next(mut l: Luck) -> f64 {
+    if l.rng is .Some(given) {
+        let r = given
+        let x = r.unit()
+        l.rng = .Some(r)
+        return x
+    }
+    l.n += 1
+    let x = l.n.to_f64() * 0.6180339887498949
+    x - x.floor()
+}
+
+/// A bell-shaped number around 0, one wide.
+pub fn Luck.bell(mut l: Luck) -> f64 {
+    if l.rng is .Some(given) {
+        let r = given
+        let x = r.normal()
+        l.rng = .Some(r)
+        return x
+    }
+    let a = std.num.max(l.next(), 1e-12)
+    (-2.0 * a.ln()).sqrt() * (2.0 * std.f64.PI * l.next()).cos()
+}

@@ -1,0 +1,64 @@
+namespace bsgen.nn
+
+priv fn noise(n: u64, seed: u64) -> Vec<f32> {
+    let r = std.rand.seeded(seed)
+    let out = Vec.with_capacity<f32>(n)
+    for _ in 0..n { out.push(r.normal_f32()) }
+    out
+}
+
+priv fn check_product(m: u64, k: u64, n: u64) -> f32 needs { std.tasks.Tasks } {
+    let a = noise(m * k, 1)
+    let b = noise(k * n, 2)
+    let c = Vec.filled<f32>(m * n, 7.0)
+    mul(m, a, Packed.from_rows(b, k, n, n), mut c)
+    let worst: f32 = 0.0
+    for i in 0..m {
+        for j in 0..n {
+            let s: f64 = 0.0
+            for p in 0..k { s += a[i * k + p].to_f64() * b[p * n + j].to_f64() }
+            worst = std.f32.max(worst, (s.to_f32() - c[i * n + j]).abs())
+        }
+    }
+    worst
+}
+
+test "products are right at every edge of the kernel" {
+    provide { std.tasks.PoolTasks } {
+        assert check_product(1, 1, 1) < 1e-4
+        assert check_product(7, 5, 17) < 1e-4
+        assert check_product(13, 401, 33) < 1e-3
+        assert check_product(64, 390, 130) < 1e-3
+    }
+}
+
+test "a packed transpose is the same matrix" {
+    let b = noise(5 * 19, 3)
+    let t = Vec.filled<f32>(5 * 19, 0.0)
+    for i in 0..5u64 { for j in 0..19u64 { t[j * 5 + i] = b[i * 19 + j] } }
+    let x = Packed.from_rows(b, 5, 19, 19)
+    let y = Packed.from_cols(t, 5, 19)
+    assert x.data == y.data
+}
+
+test "exp and GELU are exact to single precision" {
+    let worst_e: f32 = 0.0
+    let worst_g: f64 = 0.0
+    for i in 0..4000u64 {
+        let x = (i.to_f32() - 2000.0) * 0.004
+        let e = std.simd.f32x8.lane(exp8(std.simd.f32x8.splat(x)), 0)
+        worst_e = std.f32.max(worst_e, (e / x.exp() - 1.0).abs())
+        let g: [f32; 3] = [x; 3]
+        gelu_here(mut g)
+        let want = x.to_f64() * 0.5 * (1.0 + (x.to_f64() / 1.4142135623730951).erf())
+        worst_g = std.f64.max(worst_g, (g[1].to_f64() - want).abs())
+    }
+    assert worst_e < 3e-7
+    assert worst_g < 1e-6
+}
+
+test "softmax adds up to one and survives large scores" {
+    let xs: [f32; 11] = [1000.0, 999.0, -1000.0, 3.0, 0.0, 1.0, 2.0, 5.0, 998.0, std.f32.NEG_INFINITY, 1000.0]
+    softmax_row(mut xs)
+    assert (sum(xs) - 1.0).abs() < 1e-6 && xs[9] < 1e-30 && (xs[0] - xs[10]).abs() < 1e-7
+}

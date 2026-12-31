@@ -1,0 +1,617 @@
+/// When the notes of a map go: a model writes several rhythms for the song, and the one that suits it best is kept.
+namespace bsgen.rhythm
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const PER_BEAT: u64 = bsgen.rhythm_model.PER_BEAT
+const N_IN: u64 = bsgen.rhythm_model.N_IN
+const DETAIL_BANDS: u64 = 8
+pub const DETAIL_DIM: u64 = 22
+/// Beats the model writes in one go; longer songs overlap by half.
+const MAX_BEATS: u64 = 1536
+const TRIES_CHUNK: u64 = 16
+
+/// How strongly the stars asked and the music count, and how freely the model draws, by the stars.
+const AUDIO_STARS: [f64; 2] = [8.0, 11.0]
+const AUDIO_CFG: [f64; 2] = [0.0, 1.0]
+const TEMP: f64 = 0.8
+const TOP_P: f64 = 0.95
+
+/// Stars, and the tech and pass ratings ranked maps have at them.
+const USUAL_STARS: [f64; 14] = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+const USUAL_TECH: [f64; 14] = [0.70, 1.46, 2.23, 2.90, 3.35, 3.94, 4.59, 5.06, 5.52, 5.60, 6.11, 7.98, 9.04, 10.40]
+const USUAL_PASS: [f64; 14] = [0.57, 1.25, 2.01, 2.85, 3.56, 4.51, 5.18, 6.26, 7.26, 8.54, 9.71, 10.15, 10.86, 13.72]
+
+/// What the rhythm to keep is chosen by.
+const LOUD_CORR: f64 = 0.3
+const GAP_ACT: f64 = 0.5
+const GAP_BEATS: f64 = 32.0
+const FINE_MAX: f64 = 8.0
+const EVEN_STARS: [f64; 6] = [2.0, 5.5, 8.0, 10.0, 12.0, 14.5]
+const EVEN_MIN: [f64; 6] = [0.65, 0.60, 0.58, 0.53, 0.54, 0.47]
+const REPEAT_STARS: [f64; 4] = [3.5, 7.5, 10.5, 14.0]
+const REPEAT_MAX: [f64; 4] = [0.73, 0.80, 0.83, 0.90]
+const REPEAT_BARS: u64 = 55
+const OFF_STARS: [f64; 2] = [9.0, 11.0]
+const OFF_WEIGHTS: [f64; 2] = [4.0, 2.0]
+const ACCENT_S: f64 = 0.03
+const BURST_SECS: f64 = 2.0
+const BURST_STARS: [f64; 11] = [2.0, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 13.0]
+const BURST_MAX: [f64; 11] = [4.5, 6.5, 8.5, 9.6, 12.5, 14.0, 17.0, 19.5, 22.5, 27.5, 29.6]
+
+/// The sound around every 24th of a beat: the spectrogram, and how strongly something starts there.
+pub fn song_frames(s: bsgen.song.Song, n_beats: u64) -> Vec<f32> {
+    let n = n_beats * PER_BEAT
+    let bands = s.mel.bands
+    let m = bsgen.song.beat_mel(s.mel, s.beats, s.offset, n, PER_BEAT.to_i64())
+    let full: Vec<f64> = [0.0]
+    full.append_move(bsgen.song.flux(s.mel))
+    let some: Vec<f64> = [x for x in full if x > 0.0]
+    let usual = std.num.max(if some.len() > 0 { bsgen.num.median(some) } else { 1.0 }, 1e-6)
+    let frames = full.len()
+    let edge: Vec<u64> = [bsgen.num.clip_i(bsgen.num.round_i(bsgen.song.beat_to_sec(s.offset + (i.to_f64() - 0.5) / PER_BEAT.to_f64(), s.beats) * s.mel.fps), 0, frames.to_i64()).to_u64() for i in 0..n + 1]
+    let out = Vec.with_capacity<f32>(n * (bands + 1))
+    for i in 0..n {
+        bsgen.nn.append(mut out, m.view_of()[i * bands..(i + 1) * bands])
+        let most: f64 = 0.0
+        for f in edge[i]..std.num.min(std.num.max(edge[i + 1], edge[i] + 1), frames) { most = std.num.max(most, full[f] / usual) }
+        out.push((1.0 + most).ln().to_f32())
+    }
+    out
+}
+
+/// How far each value stands out from the two seconds around it.
+priv fn stand_out(x: [f64], fps: f64) -> Vec<f64> {
+    let span = (2.0 * fps).to_i64() | 1
+    let mean = bsgen.num.uniform_filter(x, span, 0)
+    let square = bsgen.num.uniform_filter([v * v for v in x], span, 0)
+    [bsgen.num.clip((x[i] - mean[i]) / std.num.max(square[i] - mean[i] * mean[i], 1e-6).sqrt(), -1.0, 8.0) / 4.0 for i in 0..x.len()]
+}
+
+/// Column `c` of rows of `width` values.
+priv fn column(xs: [f32], width: u64, c: u64) -> Vec<f64> { [xs[i * width + c].to_f64() for i in 0..xs.len() / width] }
+priv fn put_column(mut xs: Vec<f32>, width: u64, c: u64, v: [f64]) { for i in 0..v.len() { xs[i * width + c] = v[i].to_f32() } }
+
+/// What reading the spectrogram at points misses, pooled over every 24th of a beat so that no short hit falls between them: the start
+/// of sounds and their strength in 8 bands, how the whole, the drums and held sounds stand out, how the colour changes, how bright
+/// and how loud it is.
+pub fn song_detail(s: bsgen.song.Song, n_beats: u64) -> Vec<f32> {
+    let bands = s.mel.bands
+    let fps = s.mel.fps
+    let frames = s.mel.frames()
+    let lm: Vec<f32> = [std.num.max(x, -80.0) for x in s.mel.data]
+    let rise = Vec.filled<f32>(lm.len(), 0.0)
+    for i in bands..lm.len() { rise[i] = std.num.max(lm[i] - lm[i - bands], 0.0) }
+    let w = std.num.max(bsgen.num.round_i(0.05 * fps), 1)
+    let steady = Vec.filled<f32>(lm.len(), 0.0)
+    let after = Vec.filled<f32>(lm.len(), 0.0)
+    let before = Vec.filled<f32>(lm.len(), 0.0)
+    for b in 0..bands {
+        let col = column(lm, bands, b)
+        let left = bsgen.num.uniform_filter(col, 2 * w + 1, w)
+        let right = bsgen.num.uniform_filter(col, 2 * w + 1, -w)
+        put_column(mut steady, bands, b, [std.num.min(left[i], right[i]) for i in 0..frames])
+        put_column(mut after, bands, b, bsgen.num.uniform_filter(col, w, -(w / 2)))
+        put_column(mut before, bands, b, bsgen.num.uniform_filter(col, w, (w - 1) / 2))
+    }
+    let x = Vec.filled<f32>(frames * DETAIL_DIM, 0.0)
+    let wide = bands / DETAIL_BANDS
+    let whole: Vec<f64> = []
+    let broad: Vec<f64> = []
+    let held: Vec<f64> = []
+    let loud: Vec<f64> = []
+    let size = bands.to_f64()
+    for i in 0..frames {
+        let row = i * bands
+        for b in 0..DETAIL_BANDS {
+            let up: f64 = 0.0
+            let level: f64 = 0.0
+            for k in b * wide..(b + 1) * wide {
+                up += rise[row + k].to_f64()
+                level += lm[row + k].to_f64()
+            }
+            x[i * DETAIL_DIM + b] = (1.0 + up / wide.to_f64()).ln().to_f32()
+            x[i * DETAIL_DIM + DETAIL_BANDS + b] = (level / wide.to_f64() / 40.0 + 1.0).to_f32()
+        }
+        let ups: Vec<f64> = [rise[row + k].to_f64() for k in 0..bands]
+        whole.push(bsgen.num.mean(ups))
+        broad.push(bsgen.num.sorted(ups)[bands / 4])
+        let kept: f64 = 0.0
+        if i > 0 { for k in 0..bands { kept += std.num.max(steady[row + k] - steady[row - bands + k], 0.0).to_f64() } }
+        held.push(kept / size)
+        loud.push(bsgen.num.mean([lm[row + k].to_f64() for k in 0..bands]))
+        let old = (if i > 0 { i - 1 } else { frames - 1 }) * bands
+        let ma: f64 = 0.0
+        let mb: f64 = 0.0
+        for k in 0..bands {
+            ma += after[row + k].to_f64()
+            mb += before[old + k].to_f64()
+        }
+        ma /= size
+        mb /= size
+        let aa: f64 = 0.0
+        let bb: f64 = 0.0
+        let ab: f64 = 0.0
+        let power: f64 = 0.0
+        let high: f64 = 0.0
+        for k in 0..bands {
+            let a = after[row + k].to_f64() - ma
+            let b = before[old + k].to_f64() - mb
+            aa += a * a
+            bb += b * b
+            ab += a * b
+            let p = std.f64.pow(10.0, lm[row + k].to_f64() / 10.0)
+            power += p
+            high += p * k.to_f64()
+        }
+        x[i * DETAIL_DIM + 19] = bsgen.num.clip(1.0 - ab / (aa * bb + 1e-3).sqrt(), 0.0, 2.0).to_f32()
+        x[i * DETAIL_DIM + 20] = (high / std.num.max(power, 1e-8) / size).to_f32()
+    }
+    put_column(mut x, DETAIL_DIM, 16, stand_out(whole, fps))
+    put_column(mut x, DETAIL_DIM, 17, stand_out(broad, fps))
+    put_column(mut x, DETAIL_DIM, 18, stand_out(held, fps))
+    let top = bsgen.num.percentile(loud, 75.0)
+    put_column(mut x, DETAIL_DIM, 21, [(v - top) / 20.0 for v in loud])
+    let n = n_beats * PER_BEAT
+    let edge: Vec<i64> = [bsgen.num.round_i(bsgen.song.beat_to_sec(s.offset + (i.to_f64() - 0.5) / PER_BEAT.to_f64(), s.beats) * fps) for i in 0..n + 1]
+    let width = std.num.max(bsgen.num.median([(edge[i + 1] - edge[i]).to_f64() for i in 0..n]).to_i64(), 1)
+    if width > 1 { for c in 0..DETAIL_DIM { put_column(mut x, DETAIL_DIM, c, bsgen.num.maximum_filter(column(x, DETAIL_DIM, c), width, -((width - 1) / 2))) } }
+    let out = Vec.filled<f32>(n * DETAIL_DIM, 0.0)
+    for i in 0..n {
+        if edge[i] < 0 || edge[i] >= frames.to_i64() { continue }
+        let from = edge[i].to_u64() * DETAIL_DIM
+        for c in 0..DETAIL_DIM { out[i * DETAIL_DIM + c] = x[from + c] }
+    }
+    out
+}
+
+/// How long every beat is, as a logarithm of seconds.
+pub fn beat_seconds(s: bsgen.song.Song, n_beats: u64) -> Vec<f32> {
+    let at: Vec<f64> = [bsgen.song.beat_to_sec(s.offset + i.to_f64(), s.beats) for i in 0..n_beats + 1]
+    [std.num.max(d, 1e-2).ln().to_f32() for d in bsgen.num.diff(at)]
+}
+
+/// All the model hears of the song.
+pub fn model_frames(m: bsgen.rhythm_model.RhythmModel, s: bsgen.song.Song, n_beats: u64) -> Vec<f32> {
+    let x = song_frames(s, n_beats)
+    if m.detail == 0 { return x }
+    let more = song_detail(s, n_beats)
+    let out = Vec.with_capacity<f32>(x.len() + more.len())
+    for i in 0..n_beats * PER_BEAT {
+        bsgen.nn.append(mut out, x.view_of()[i * N_IN..(i + 1) * N_IN])
+        bsgen.nn.append(mut out, more.view_of()[i * DETAIL_DIM..(i + 1) * DETAIL_DIM])
+    }
+    out
+}
+
+/// A rhythm model, and the notes of a beat that each of its words stands for.
+pub struct Rhythms {
+    pub model: bsgen.rhythm_model.RhythmModel
+    pub patterns: Vec<Vec<i64>>
+    /// Stars and the hits a second maps have at them, for models that take the latter.
+    pub usual: Option<(Vec<f64>, Vec<f64>)>
+    pub temp_add: f64
+}
+
+pub fn load(path: str) -> Rhythms needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { with_words(bsgen.rhythm_model.load(path)?) }
+
+pub fn with_words(move model: bsgen.rhythm_model.RhythmModel) -> Rhythms {
+    let patterns: Vec<Vec<i64>> = [[x.to_i64() for x in bsgen.js.nums(p)] for p in bsgen.js.list(model.about, "patterns")]
+    let usual: Vec<Vec<f64>> = [bsgen.js.nums(p) for p in bsgen.js.list(model.about, "usual")]
+    let temp_add = bsgen.js.num_or(model.about, "temp_add", 0.0)
+    Rhythms { model, patterns, usual: if usual.len() > 0 { .Some(([p[0] for p in usual], [p[1] for p in usual])) } else { .None }, temp_add }
+}
+
+/// What a rhythm is written for. Numbers left out are the usual ones for the stars.
+pub struct Ask {
+    pub stars: f64
+    /// The stars the finished map should have, when the rhythm is asked for others to get there.
+    pub aim: Option<f64> = .None
+    pub style: Option<str> = .None
+    /// Hits a second.
+    pub level: Option<f64> = .None
+    /// The tech and the pass rating.
+    pub ratings: Option<(Option<f64>, Option<f64>)> = .None
+    pub temp: Option<f64> = .None
+    pub top_p: Option<f64> = .None
+    /// How strongly the stars asked, and the music, are pushed; 1 and 0 leave the model alone.
+    pub cfg: Option<f64> = .None
+    pub audio_cfg: Option<f64> = .None
+}
+
+priv fn style_index(style: Option<str>) -> u32 {
+    let none = bsgen.tokens.STYLES.len()
+    (if style is .Some(name) { bsgen.tokens.style_index(name) ?? none } else { none }).to_u32()
+}
+
+/// Draws a place, the likelier the higher its score, out of the likeliest that together have a chance of `p`.
+pub fn sample_top_p(mut rng: std.rand.Rng, scores: [f32], temp: f64, p: f64) -> u32 {
+    let most: f64 = std.f64.NEG_INFINITY
+    for s in scores { most = std.num.max(most, s.to_f64()) }
+    let probs: Vec<f64> = [((s.to_f64() - most) / temp).exp() for s in scores]
+    let whole = bsgen.num.sum(probs)
+    let order = bsgen.num.argsort([-x for x in probs])
+    let sum: f64 = 0.0
+    let kept: u64 = 0
+    while kept < order.len() && sum / whole < p {
+        sum += probs[order[kept]]
+        kept += 1
+    }
+    let at = rng.unit() * sum
+    for i in 0..kept {
+        at -= probs[order[i]]
+        if at < 0.0 { return order[i].to_u32() }
+    }
+    order[std.num.max(kept, 1) - 1].to_u32()
+}
+
+/// Writes `each` rhythms for every wish: the ticks of the hits, for all the wishes in order.
+pub fn generate(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], each: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let m = asks.len()
+    let n = m * each
+    let width = N_IN + r.model.detail
+    let frames = model_frames(r.model, s, n_beats)
+    let sec = beat_seconds(s, n_beats)
+    let level: Vec<f32> = []
+    let ratings: Vec<f32> = []
+    let temp: Vec<f64> = []
+    let top_p: Vec<f64> = []
+    let cfg: Vec<f32> = []
+    let audio: Vec<f32> = []
+    for a in asks {
+        let l = a.level
+        if l is .None && r.model.has_level && r.usual is .Some((x, y)) { l = .Some(bsgen.num.interp(a.stars, x, y)) }
+        level.push(if l is .Some(v) { v.ln().to_f32() } else { std.f32.NAN })
+        let (tech, pass) = a.ratings ?? (.Some(bsgen.num.interp(a.stars, USUAL_STARS, USUAL_TECH)), .Some(bsgen.num.interp(a.stars, USUAL_STARS, USUAL_PASS)))
+        ratings.push((tech ?? std.f64.NAN).to_f32())
+        ratings.push((pass ?? std.f64.NAN).to_f32())
+        temp.push(a.temp ?? TEMP + r.temp_add)
+        top_p.push(a.top_p ?? TOP_P)
+        cfg.push((a.cfg ?? 1.0).to_f32())
+        audio.push((a.audio_cfg ?? bsgen.num.interp(a.stars, AUDIO_STARS, AUDIO_CFG)).to_f32())
+    }
+    let guided = cfg.any({ x => x != 1.0 })
+    let heard = r.model.audio_guidance && audio.any({ x => x != 0.0 })
+    let words = r.model.vocab - 1
+    let out: Vec<Vec<u32>> = [[] for _ in 0..n]
+    let start: u64 = 0
+    let done: u64 = 0
+    while done < n_beats {
+        let span = std.num.min(MAX_BEATS, n_beats - start)
+        let part = frames.view_of()[start * PER_BEAT * width..(start + span) * PER_BEAT * width]
+        let memories: Vec<Vec<f32>> = []
+        for kind in 0..3 {
+            if (kind == 1 && !guided) || (kind == 2 && !heard) { continue }
+            for i in 0..m {
+                bsgen.Watch.check()?
+                let free = kind == 1
+                let wish = bsgen.rhythm_model.Wish {
+                    frames: part.to_vec(), sec: sec.view_of()[start..start + span].to_vec(), stars: [if free { std.f32.NAN } else { asks[i].stars.to_f32() }], style: [style_index(asks[i].style.clone())]
+                    level: [if free { std.f32.NAN } else { level[i] }], ratings: if free { [std.f32.NAN, std.f32.NAN] } else { [ratings[2 * i], ratings[2 * i + 1]] }, deaf: if kind == 2 { [true] } else { [] }
+                }
+                let g = bsgen.nn.Graph.new(false)
+                let far = r.model.encode(mut g, wish)
+                memories.push(g.value(far).to_vec())
+            }
+        }
+        let rows = memories.len() * each
+        let w = r.model.start(memories, each)
+        let prev = Vec.filled<u32>(rows, words.to_u32())
+        for t in 0..span {
+            if t % 16 == 0 { bsgen.Watch.check()? }
+            let scores = r.model.next(mut w, prev)
+            for i in 0..n {
+                let word: u32 = 0
+                if start + t < done {
+                    word = out[i][start + t]
+                } else {
+                    let a = i / each
+                    let own = scores.view_of()[i * words..(i + 1) * words]
+                    let mixed = own.to_vec()
+                    let next = n
+                    if guided {
+                        let other = scores.view_of()[(next + i) * words..(next + i + 1) * words]
+                        for k in 0..words { mixed[k] = other[k] + cfg[a] * (own[k] - other[k]) }
+                        next += n
+                    }
+                    if heard {
+                        let other = scores.view_of()[(next + i) * words..(next + i + 1) * words]
+                        for k in 0..words { mixed[k] += audio[a] * (own[k] - other[k]) }
+                    }
+                    word = sample_top_p(mut rng, mixed, temp[a], top_p[a])
+                    out[i].push(word)
+                }
+                for k in 0..rows / n { prev[k * n + i] = word }
+            }
+        }
+        done = start + span
+        start = if done < n_beats { done - MAX_BEATS / 2 } else { done }
+    }
+    [ticks_of(r, o) for o in out]
+}
+
+/// The ticks that words of beats stand for.
+pub fn ticks_of(r: Rhythms, words: [u32]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in 0..words.len() { for x in r.patterns[words[k].to_u64()] { out.push(k.to_i64() * TICKS + x) } }
+    out
+}
+
+/// How many of the sorted `ticks` lie in every span of beats.
+priv fn counts(ticks: [i64], spans: [(i64, i64)]) -> Vec<f64> {
+    [(bsgen.num.search_left_i(ticks, b * TICKS) - bsgen.num.search_left_i(ticks, a * TICKS)).to_f64() for (a, b) in spans]
+}
+
+priv fn spans_of(lo: i64, hi: i64, size: i64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let s = lo
+    while s < hi - size + 1 {
+        out.push((s, s + size))
+        s += size
+    }
+    out
+}
+
+/// A song as rhythms are held against it, worked out once.
+pub struct Ear {
+    rise: Vec<f64>
+    marks: Vec<f64>
+    start: f64
+    end: f64
+}
+
+pub fn Ear.new(s: bsgen.song.Song, n_beats: u64) -> Ear {
+    let start = bsgen.song.sec_to_beat(bsgen.song.song_start(s.mel), s.beats) - s.offset
+    let end = bsgen.song.sec_to_beat(bsgen.song.song_end(s.mel), s.beats) - s.offset
+    Ear { rise: bsgen.song.flux(s.mel), marks: accents(s.mel).at, start: std.num.max(start, 0.0), end: std.num.min(end, n_beats.to_f64()) }
+}
+
+/// The share of lively parts with too few hits, and the longest stretch of beats without any while the music goes on.
+pub fn drop_outs(ticks: [i64], s: bsgen.song.Song, ear: Ear, active: f64) -> (f64, f64) {
+    if ticks.len() < 10 { return (1.0, 1e9) }
+    let lo = std.num.min(bsgen.num.floor_div(ticks[0], TICKS), std.num.max(ear.start.to_i64(), 0))
+    let hi = std.num.max(bsgen.num.floor_div(ticks[ticks.len() - 1], TICKS), ear.end.to_i64())
+    let thin: f64 = 0.0
+    let parts = spans_of(lo, hi, 32)
+    if parts.len() >= 2 {
+        let (act, long) = bsgen.song.activity_of(ear.rise, s, parts)
+        let n = counts(ticks, parts)
+        let rate: Vec<f64> = [n[i] / long[i] for i in 0..n.len()]
+        let few = 0.6 * bsgen.num.median(rate)
+        let busy: Vec<f64> = [if rate[i] < few { 1.0 } else { 0.0 } for i in 0..n.len() if act[i] >= 0.95]
+        if busy.len() > 0 { thin = bsgen.num.mean(busy) }
+    }
+    let small = spans_of(lo, hi, 8)
+    let run: u64 = 0
+    let longest: u64 = 0
+    if small.len() > 0 {
+        let (act, _) = bsgen.song.activity_of(ear.rise, s, small)
+        let n = counts(ticks, small)
+        for i in 0..n.len() {
+            run = if n[i] == 0.0 && act[i] >= active { run + 1 } else { 0 }
+            longest = std.num.max(longest, run)
+        }
+    }
+    (thin, (8 * longest).to_f64())
+}
+
+/// The percentage of hits on triplets and finer.
+pub fn fine_share(ticks: [i64]) -> f64 {
+    if ticks.len() == 0 { return 0.0 }
+    100.0 * bsgen.num.count(ticks, { t => t % 3 == 0 && t % (TICKS / 4) != 0 }).to_f64() / ticks.len().to_f64()
+}
+
+/// Hits in stretches of 8 seconds.
+priv fn by_8s(sec: [f64]) -> Vec<f64> {
+    let last = sec[sec.len() - 1]
+    let edges: Vec<f64> = []
+    let i: u64 = 0
+    while sec[0] + 8.0 * i.to_f64() < last {
+        edges.push(sec[0] + 8.0 * i.to_f64())
+        i += 1
+    }
+    edges.push(last + 1e-9)
+    bsgen.num.histogram(sec, edges)
+}
+
+/// How near the usual number of hits is to the most: 1 for a map as busy everywhere.
+pub fn evenness(sec: [f64]) -> f64 {
+    if sec.len() < 10 { return 1.0 }
+    let n = by_8s(sec)
+    bsgen.num.median(n) / std.num.max(bsgen.num.percentile(n, 90.0), 1e-9)
+}
+
+/// The largest share of 55 bars in a row that are the same.
+pub fn bar_repeat(ticks: [i64]) -> f64 {
+    if ticks.len() == 0 { return 0.0 }
+    let bar = 4 * TICKS
+    let first = bsgen.num.floor_div(ticks[0], bar) * bar
+    let keys: Vec<str> = []
+    let s = first
+    while s <= ticks[ticks.len() - 1] {
+        let a = bsgen.num.search_left_i(ticks, s)
+        let b = bsgen.num.search_left_i(ticks, s + bar)
+        keys.push(std.text.join(["${ticks[i] - s}" for i in a..b], ","))
+        s += bar
+    }
+    if keys.len() < REPEAT_BARS { return 0.0 }
+    let most: u64 = 0
+    for i in 0..keys.len() - REPEAT_BARS + 1 {
+        let seen: Map<str, u64> = Map.new()
+        for k in keys.view_of()[i..i + REPEAT_BARS] {
+            if k.len() == 0 { continue }
+            let c = (seen.get_cloned_str(k) ?? 0) + 1
+            seen.insert(k.clone(), c)
+            most = std.num.max(most, c)
+        }
+    }
+    most.to_f64() / REPEAT_BARS.to_f64()
+}
+
+/// How much busier the busiest 8 seconds are than usual, and their hits a second.
+pub fn spike(sec: [f64]) -> (f64, f64) {
+    if sec.len() < 10 { return (1.0, 0.0) }
+    let n: Vec<f64> = [x / 8.0 for x in by_8s(sec)]
+    let peak = bsgen.num.max_f(n)
+    let i: u64 = 0
+    while i < sec.len() {
+        peak = std.num.max(peak, (bsgen.num.search_left(sec, sec[i] + 8.0) - bsgen.num.search_left(sec, sec[i])).to_f64() / 8.0)
+        i += 4
+    }
+    (peak / std.num.max(bsgen.num.median(n), 0.1), peak)
+}
+
+/// The most hits a second over two seconds.
+pub fn burst(sec: [f64]) -> f64 {
+    if sec.len() < 2 { return 0.0 }
+    let most: u64 = 0
+    for i in 0..sec.len() { most = std.num.max(most, bsgen.num.search_left(sec, sec[i] + BURST_SECS) - i) }
+    most.to_f64() / BURST_SECS
+}
+
+/// The moments where the music hits, in seconds, and how much each stands out.
+pub struct Accents {
+    pub at: Vec<f64>
+    pub strength: Vec<f64>
+}
+
+pub fn accents(m: bsgen.song.Mel) -> Accents {
+    let up: Vec<f64> = [0.0]
+    for i in 1..m.frames() {
+        let here = m.row(i)
+        let last = m.row(i - 1)
+        let total: f32 = 0.0
+        for b in 0..m.bands { total += std.num.max(std.num.max(here[b], -45.0) - std.num.max(last[b], -45.0), 0.0) }
+        up.push(total.to_f64())
+    }
+    let rise = bsgen.num.uniform_filter(up, std.num.max(bsgen.num.round_i(0.03 * m.fps), 1), 0)
+    let span = std.num.max(bsgen.num.round_i(2.0 * m.fps) | 1, 3)
+    let mean = bsgen.num.uniform_filter(rise, span, 0)
+    let square = bsgen.num.uniform_filter([x * x for x in rise], span, 0)
+    let tops = bsgen.num.maximum_filter(rise, std.num.max(bsgen.num.round_i(0.07 * m.fps) | 1, 3), 0)
+    let least = 0.12 * bsgen.num.percentile(rise, 99.5)
+    let out = Accents { at: [], strength: [] }
+    for i in 0..rise.len() {
+        let spread = std.num.max(square[i] - mean[i] * mean[i], 1e-9).sqrt()
+        if rise[i] == tops[i] && rise[i] > mean[i] + 0.8 * spread && rise[i] > least {
+            out.at.push(i.to_f64() / m.fps)
+            out.strength.push((rise[i] - mean[i]) / spread)
+        }
+    }
+    out
+}
+
+/// How far `t` is from the nearest of the sorted `marks`.
+priv fn from_nearest(marks: [f64], t: f64) -> f64 {
+    let j = bsgen.num.search_left(marks, t)
+    let after = (marks[std.num.min(j, marks.len() - 1)] - t).abs()
+    let before = (marks[std.num.max(j, 1) - 1] - t).abs()
+    std.num.min(after, before)
+}
+
+/// The share of moments that fall on a sound.
+pub fn on_sound(sec: [f64], marks: [f64]) -> f64 {
+    if sec.len() == 0 || marks.len() == 0 { return 0.0 }
+    bsgen.num.count(sec, { t => from_nearest(marks, t) <= ACCENT_S }).to_f64() / sec.len().to_f64()
+}
+
+/// How well the number of hits follows how much goes on in the music, from -1 to 1.
+pub fn loud_corr(ticks: [i64], s: bsgen.song.Song, ear: Ear) -> f64 {
+    let parts = spans_of(bsgen.num.floor_div(ticks[0], TICKS), bsgen.num.floor_div(ticks[ticks.len() - 1], TICKS), 8)
+    if parts.len() < 4 { return 0.0 }
+    let (act, _) = bsgen.song.activity_of(ear.rise, s, parts)
+    bsgen.num.corr(ranks(counts(ticks, parts)), ranks(act))
+}
+
+priv fn ranks(xs: [f64]) -> Vec<f64> {
+    let out = Vec.filled<f64>(xs.len(), 0.0)
+    let order = bsgen.num.argsort(xs)
+    for i in 0..order.len() { out[order[i]] = i.to_f64() }
+    out
+}
+
+/// A rhythm being weighed.
+struct Try {
+    ticks: Vec<i64>
+    sec: Vec<f64>
+}
+
+/// Drops the tries `good` says no to, unless that leaves none: then the one with the lowest `cost` stays.
+priv fn sift(move tries: Vec<Try>, costs: [f64], most: f64) -> Vec<Try> {
+    let least = bsgen.num.min_f(costs)
+    let first = bsgen.num.argmin(costs)
+    let out: Vec<Try> = []
+    let i: u64 = 0
+    for t in move tries {
+        if costs[i] <= most || (least > most && i == first) { out.push(t) }
+        i += 1
+    }
+    out
+}
+
+priv fn weigh(t: Try, s: bsgen.song.Song, ear: Ear, want: Option<f64>, off: f64) -> f64 {
+    let (thin, drop) = drop_outs(t.ticks, s, ear, 0.95)
+    if t.ticks.len() < 10 { return 4.0 * thin + drop / 32.0 }
+    let (_, gap) = drop_outs(t.ticks, s, ear, GAP_ACT)
+    drop += std.num.max(gap - GAP_BEATS, 0.0)
+    let cost = 4.0 * thin + drop / 32.0 + std.num.max(loud_corr(t.ticks, s, ear) - LOUD_CORR, 0.0) + off * (1.0 - on_sound(t.sec, ear.marks))
+    let .Some(rate) = want else { return cost }
+    let n = t.ticks.len()
+    let a = bsgen.song.beat_to_sec(std.num.min(t.ticks[0].to_f64() / TICKS.to_f64(), ear.start) + s.offset, s.beats)
+    let b = bsgen.song.beat_to_sec(std.num.max(t.ticks[n - 1].to_f64() / TICKS.to_f64(), ear.end) + s.offset, s.beats)
+    cost + (n.to_f64() / std.num.max(b - a, 1.0) / rate).ln().abs()
+}
+
+/// Of rhythms written for one wish, the one that keeps up with the music best without going to extremes.
+pub fn choose(r: Rhythms, s: bsgen.song.Song, ear: Ear, a: Ask, move rhythms: Vec<Vec<i64>>) -> Vec<i64> {
+    let tries: Vec<Try> = []
+    for t in move rhythms {
+        let sec: Vec<f64> = [s.sec(x) for x in t]
+        tries.push(Try { ticks: t, sec })
+    }
+    let want = a.level
+    if want is .None && r.usual is .Some((x, y)) { want = .Some(bsgen.num.interp(a.stars, x, y)) }
+    let least = bsgen.num.interp(a.stars, EVEN_STARS, EVEN_MIN)
+    if tries.any({ t => evenness(t.sec) >= least }) { tries.retain({ t => evenness(t.sec) >= least }) }
+    let most = bsgen.num.interp(a.stars, REPEAT_STARS, REPEAT_MAX)
+    if tries.any({ t => bar_repeat(t.ticks) <= most }) { tries.retain({ t => bar_repeat(t.ticks) <= most }) }
+    let fine: Vec<f64> = [fine_share(t.ticks) for t in tries]
+    tries = sift(tries, fine, FINE_MAX)
+    let style = a.style ?? ""
+    let cap = if style == "acc" { 2.9 } else if style == "speed" { 4.5 } else { 3.5 }
+    let peak_cap = if style == "acc" { 8.0 } else { std.f64.INFINITY }
+    let over: Vec<f64> = []
+    for t in tries {
+        let (ratio, peak) = spike(t.sec)
+        over.push(std.num.max(ratio / cap, peak / peak_cap))
+    }
+    tries = sift(tries, over, 1.0)
+    let rates: Vec<f64> = [burst(t.sec) for t in tries]
+    tries = sift(tries, rates, bsgen.num.interp(a.aim ?? a.stars, BURST_STARS, BURST_MAX))
+    let off = bsgen.num.interp(a.stars, OFF_STARS, OFF_WEIGHTS)
+    let costs: Vec<f64> = [weigh(t, s, ear, want, off) for t in tries]
+    tries[bsgen.num.argmin(costs)].ticks.clone()
+}
+
+/// Writes `tries` rhythms for every wish and keeps the best of each.
+pub fn best_of(r: Rhythms, s: bsgen.song.Song, n_beats: u64, asks: [Ask], tries: u64, mut rng: std.rand.Rng) -> Vec<Vec<i64>> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let made: Vec<Vec<Vec<i64>>> = [[] for _ in asks]
+    let left = std.num.max(tries, 1)
+    while left > 0 {
+        let each = std.num.min(left, TRIES_CHUNK)
+        let i: u64 = 0
+        for t in move generate(r, s, n_beats, asks, each, mut rng)? {
+            made[i / each].push(t)
+            i += 1
+        }
+        left -= each
+    }
+    let out: Vec<Vec<i64>> = []
+    let ear = Ear.new(s, n_beats)
+    let i: u64 = 0
+    for one in move made {
+        let a = asks[i].clone()
+        out.push(if one.len() == 1 { one[0].clone() } else { choose(r, s, ear, a, one) })
+        i += 1
+    }
+    out
+}

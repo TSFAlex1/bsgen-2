@@ -1,0 +1,443 @@
+/// The human maps on this computer: downloads them, reads them, and stores what training needs: spectrogram, notes, swings, timing and ratings.
+/// The zips are deleted once they are read. One finished song is one file and one line of songs.jsonl, so it can stop and go on.
+namespace bsgen.maps
+
+const CDN: [str; 2] = ["https://r2cdn.beatsaver.com/", "https://cdn.beatsaver.com/"]
+const MIN_NOTES: u64 = 60
+/// Goes up when the same filters would pick other maps.
+const RULES: i64 = 1
+
+/// One difficulty of a map that is here.
+pub struct Diff {
+    pub id: str
+    pub hash: str
+    pub song: str
+    pub mapper: str
+    pub ranked: bool
+    pub split: str
+    pub seconds: f64
+    pub name: str
+    /// How it plays, see playtest.
+    pub plays: [f64; 9]
+    pub offset: f64
+    pub n_beats: i64
+    pub notes: i64
+    pub stars: f64
+    pub tech: f64
+    pub pass: f64
+    pub njs: f64
+    pub version: str
+    pub nps: f64
+    pub hps: f64
+    pub on_grid: f64
+    pub bombs: i64
+    pub walls: i64
+    pub arcs: i64
+    pub chains: i64
+}
+
+pub struct Song { pub row: bsgen.catalog.Row, pub seconds: f64, pub diffs: Vec<Diff> }
+
+fn index_file(data: str) -> str { "$data/songs.jsonl" }
+pub fn song_file(data: str, id: str) -> str { "$data/songs/$id.song" }
+
+fn Song.json(s: Song) -> str {
+    let o = bsgen.js.Obj.new()
+    let r: view bsgen.catalog.Row = s.row
+    o.text("id", r.id)
+    o.text("hash", r.hash)
+    o.text("song", r.song)
+    o.text("author", r.author)
+    o.text("mapper", r.mapper)
+    o.text("uploaded", r.uploaded)
+    o.num("duration", r.duration)
+    o.flag("ranked", r.ranked)
+    o.text("split", r.split)
+    o.num("quality", r.quality)
+    o.num("seconds", s.seconds)
+    let all: Vec<str> = []
+    for d in s.diffs {
+        let x = bsgen.js.Obj.new()
+        x.text("name", d.name)
+        x.raw("plays", bsgen.js.numbers(d.plays))
+        x.num("offset", d.offset)
+        x.int("n_beats", d.n_beats)
+        x.int("notes", d.notes)
+        x.num("stars", d.stars)
+        x.num("tech", d.tech)
+        x.num("pass_rating", d.pass)
+        x.num("njs", d.njs)
+        x.text("version", d.version)
+        x.num("nps", d.nps)
+        x.num("hps", d.hps)
+        x.num("on_grid", d.on_grid)
+        x.int("bombs", d.bombs)
+        x.int("walls", d.walls)
+        x.int("arcs", d.arcs)
+        x.int("chains", d.chains)
+        all.push(x.done())
+    }
+    o.raw("diffs", bsgen.js.array(all))
+    o.done()
+}
+
+fn read_line(v: std.json.Value) -> Song {
+    let row = bsgen.catalog.Row { id: bsgen.js.text_or(v, "id", ""), hash: bsgen.js.text_or(v, "hash", ""), song: bsgen.js.text_or(v, "song", ""), author: bsgen.js.text_or(v, "author", ""), mapper: bsgen.js.text_or(v, "mapper", ""), uploaded: bsgen.js.text_or(v, "uploaded", ""), duration: bsgen.js.num_or(v, "duration", 0.0), ranked: bsgen.js.flag(v, "ranked"), split: bsgen.js.text_or(v, "split", "train"), quality: bsgen.js.num_or(v, "quality", 0.0) }
+    let seconds = bsgen.js.num_or(v, "seconds", 0.0)
+    let diffs: Vec<Diff> = []
+    for d in bsgen.js.list(v, "diffs") {
+        let plays: [f64; 9] = [0.0; 9]
+        if d.get_view("plays") is .Some(p) {
+            let xs = bsgen.js.nums(p)
+            for i in 0..std.num.min(xs.len(), 9) { plays[i] = xs[i] }
+        }
+        diffs.push(Diff {
+            id: row.id.clone(), hash: row.hash.clone(), song: row.song.clone(), mapper: row.mapper.clone(), ranked: row.ranked, split: row.split.clone(), seconds, name: bsgen.js.text_or(d, "name", ""), plays
+            offset: bsgen.js.num_or(d, "offset", 0.0), n_beats: bsgen.js.int_or(d, "n_beats", 0), notes: bsgen.js.int_or(d, "notes", 0), stars: bsgen.js.num_or(d, "stars", 0.0), tech: bsgen.js.num_or(d, "tech", 0.0)
+            pass: bsgen.js.num_or(d, "pass_rating", 0.0), njs: bsgen.js.num_or(d, "njs", 0.0), version: bsgen.js.text_or(d, "version", ""), nps: bsgen.js.num_or(d, "nps", 0.0), hps: bsgen.js.num_or(d, "hps", 0.0)
+            on_grid: bsgen.js.num_or(d, "on_grid", 0.0), bombs: bsgen.js.int_or(d, "bombs", 0), walls: bsgen.js.int_or(d, "walls", 0), arcs: bsgen.js.int_or(d, "arcs", 0), chains: bsgen.js.int_or(d, "chains", 0)
+        })
+    }
+    Song { row, seconds, diffs }
+}
+
+/// Every map that was downloaded.
+pub fn index(data: str) -> Vec<Song> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(index_file(data)) catch { _ => return [] }
+    let out: Vec<Song> = []
+    for line in text.split("\n") {
+        // the last line is only half there when the power went
+        if line.len() > 0 && bsgen.js.parse(line) is .Some(v) { out.push(read_line(v)) }
+    }
+    out
+}
+
+/// Adds a line to a file.
+pub fn add_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = std.sys.Fs.open(path, .Append)?
+    defer { std.sys.Fs.close_quiet(move f) }
+    std.sys.Fs.write_all(f, std.bytes.of_str("$line\n"))?
+}
+
+// reading a map
+
+/// Why a map isn't used. `stars` when none of its difficulties is in the range that was asked for.
+pub enum Unfit { Bad(str), Stars(Vec<f64>) }
+
+/// What reads maps: the swings of the hands, the stars, and which moves are odd.
+pub struct Eyes { pub hands: bsgen.labeler.Labeler, pub rater: bsgen.rating.Rater, pub moves: Option<bsgen.playtest.Table> }
+
+/// How often people make each move.
+pub fn moves() -> Option<bsgen.playtest.Table> needs { std.sys.Fs, std.sys.Env } { bsgen.playtest.load("${bsgen.hub.root()}/assets/moves.npz") }
+
+pub fn eyes() -> Eyes needs { std.sys.Fs, std.sys.Env, bsgen.Web, bsgen.Watch } fails { bsgen.NoModel, bsgen.Stopped } {
+    let c = bsgen.Crew.new()
+    c.want_hands()?
+    c.want_ratings()?
+    if c.hands is .None || c.rater is .None { fail bsgen.NoModel.Missing("What rates maps couldn't be downloaded. Check the internet connection and try again.") }
+    let (hands, rater) = (std.mem.take(mut c.hands), std.mem.take(mut c.rater))
+    match move hands {
+        .Some(h) => match move rater {
+            .Some(r) => Eyes { hands: h, rater: r, moves: moves() }
+            .None => fail bsgen.NoModel.Missing("")
+        }
+        .None => fail bsgen.NoModel.Missing("")
+    }
+}
+
+fn bad(why: str) -> Unfit { .Bad(why.clone()) }
+
+/// Everything about one map from its zip.
+pub fn read_song(zip: [u8], row: bsgen.catalog.Row, e: Eyes, stars: Option<(f64, f64)>) -> (Song, bsgen.songfile.SongFile) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Unfit } {
+    let l = bsgen.beatmap.open(zip) catch { bsgen.beatmap.BadMap { why } => fail bad(why) }
+    let info = l.info() catch { bsgen.beatmap.BadMap { why } => fail bad(why) }
+    if info.song_offset.abs() > 1e-3 { fail bad("song offset") }
+    let audio = l.file(info.audio_file) catch { bsgen.beatmap.BadMap { why } => fail bad(why) }
+    let sound = bsgen.generate.heard(audio) catch { _ => fail bad("the song can't be read") }
+    let mel = bsgen.audio.picture(sound)
+    let dur = sound.seconds()
+    let diffs: Vec<Diff> = []
+    let levels: Vec<bsgen.songfile.Level> = []
+    for meta in info.difficulties {
+        if meta.characteristic.lower() != "standard" { continue }
+        let d = l.difficulty(info, "Standard", meta.difficulty) catch { _ => continue }
+        d.parts.set_times(d.tempo)
+        let notes = [n for n in d.parts.notes if n.line >= 0 && n.line < 4 && n.layer >= 0 && n.layer < 3 && n.dir >= 0 && n.dir <= 8 && n.time < dur]
+        if notes.len() < MIN_NOTES { continue }
+        notes = [notes[i] for i in bsgen.labeler.order(notes)]
+        let (offset, _) = bsgen.beatmap.grid_offset([n.beat for n in notes])
+        let near = 0u64
+        for n in notes {
+            let t = (n.beat - offset) * 48.0
+            if (t - bsgen.num.round_to(t, 0)).abs() < 0.1 { near += 1 }
+        }
+        let on_grid = near.to_f64() / notes.len().to_f64()
+        if on_grid < 0.8 { continue }
+        let .Some(est) = e.rater.rate(notes, if d.njs > 0.0 { d.njs } else { 16.0 }) else { continue }
+        let (owner, swings) = bsgen.labeler.to_swings(notes, e.hands.turns(notes, d.parts.bombs, false), offset)
+        let n_beats = d.tempo.to_beats(dur).trunc().to_i64()
+        if n_beats < 1 || n_beats > 100_000 { continue }
+        let (flaws, many) = bsgen.playtest.find(e.moves, notes, d.parts.bombs, 18.0, "ExpertPlus")
+        let plays = bsgen.playtest.rates(flaws, many)
+        for k in 0..9u64 { plays[k] = bsgen.num.round_to(plays[k], 2) }
+        let secs = [n.time for n in notes]
+        let span = std.num.max(bsgen.num.max_f(secs) - bsgen.num.min_f(secs), 1.0)
+        let hits = bsgen.num.unique_f([bsgen.num.round_to(t, 3) for t in secs]).len().to_f64()
+        diffs.push(Diff {
+            id: row.id.clone(), hash: row.hash.clone(), song: row.song.clone(), mapper: row.mapper.clone(), ranked: row.ranked, split: row.split.clone(), seconds: bsgen.num.round_to(dur, 2), name: meta.difficulty.clone(), plays
+            offset, n_beats, notes: notes.len().to_i64(), stars: bsgen.num.round_to(est.stars, 3), tech: bsgen.num.round_to(est.tech, 3), pass: bsgen.num.round_to(est.pass, 3), njs: d.njs, version: d.version.clone()
+            nps: bsgen.num.round_to(notes.len().to_f64() / span, 3), hps: bsgen.num.round_to(hits / span, 3), on_grid: bsgen.num.round_to(on_grid, 3), bombs: d.parts.bombs.len().to_i64(), walls: d.parts.walls.len().to_i64()
+            arcs: d.parts.arcs.len().to_i64(), chains: d.parts.chains.len().to_i64()
+        })
+        levels.push(bsgen.songfile.Level {
+            name: meta.difficulty.clone(), notes, bombs: d.parts.bombs.clone(), walls: d.parts.walls.clone(), arcs: d.parts.arcs.clone(), chains: d.parts.chains.clone()
+            owner: [if o is .Some(x) { x.to_i64() } else { -1 } for o in owner], swings: [bsgen.tokens.Swing { hand: s.0, forehand: s.1, beat: s.2 } for s in swings]
+            beats: [d.tempo.to_seconds(i.to_f64()) for i in 0..(n_beats + 16).to_u64()], tempo: [(c.beat, c.bpm) for c in d.tempo.changes()]
+        })
+    }
+    if diffs.len() == 0 { fail bad("no usable difficulty") }
+    if stars is .Some(s) && !diffs.view_of().any({ d => d.stars >= s.0 && d.stars <= s.1 }) { fail Unfit.Stars([d.stars for d in diffs]) }
+    (Song { row: bsgen.catalog.Row { id: row.id.clone(), hash: row.hash.clone(), song: row.song.clone(), author: row.author.clone(), mapper: row.mapper.clone(), uploaded: row.uploaded.clone(), duration: row.duration, ranked: row.ranked, split: row.split.clone(), quality: row.quality }, seconds: bsgen.num.round_to(dur, 2), diffs }, bsgen.songfile.SongFile { mel, levels })
+}
+
+/// The zip of a map.
+pub fn download(hash: str) -> Vec<u8> needs { bsgen.Web, std.sys.Clock } fails { bsgen.NoWeb } {
+    let k = 0u64
+    loop {
+        let got: Result<Vec<u8>, str> = try { .Ok(bsgen.Web.fetch("${CDN[k % 2]}${hash.lower()}.zip", .None, 90)?) } catch { bsgen.NoWeb { why, .. } => .Err(why) }
+        match got {
+            .Ok(b) => return b.clone()
+            .Err(why) => {
+                k += 1
+                if k == 4 { fail bsgen.NoWeb { code: 0, why: why.clone() } }
+                std.sys.Clock.sleep(std.time.seconds(k.to_i64()))
+            }
+        }
+    }
+}
+
+// what is learned from
+
+/// The filters last asked for.
+pub fn wanted(data: str) -> bsgen.filters.Filters needs { std.sys.Fs, std.sys.Env } { bsgen.filters.check(bsgen.filters.page(), "filters", bsgen.paths.read("$data/filters.json") ?? std.json.Value.from_i64(0)) }
+
+pub fn want(data: str, f: bsgen.filters.Filters) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data)?
+    bsgen.paths.write("$data/filters.json", f.json())?
+}
+
+/// Of the maps here, which difficulties to learn from. Downloaded maps that no longer pass the filters stay on disk, unused. `fit` holds the ids
+/// that pass; without it, when the list of all maps isn't here, every map counts.
+pub fn choose(songs: [Song], f: bsgen.filters.Filters, fit: Option<Set<str>>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    let (lo, hi) = f.span("stars")
+    let levels = f.tags("levels")
+    for s in songs {
+        if fit is .Some(ids) {
+            if !ids.contains(s.row.id) || (f.moved("stars") && !s.diffs.view_of().any({ d => d.stars >= lo && d.stars <= hi })) { continue }
+            let names = [d.name.clone() for d in s.diffs if (levels.len() == 0 || levels.view_of().any({ x => x == d.name })) && !(f.on("clean") && bsgen.playtest.awful(d.plays).len() > 0)]
+            if names.len() > 0 { let _ = out.insert(s.row.id.clone(), names) }
+        } else { let _ = out.insert(s.row.id.clone(), [d.name.clone() for d in s.diffs]) }
+    }
+    out
+}
+
+/// The ids of all maps that pass the filters, if the list of all maps is here.
+pub fn fitting(data: str, f: bsgen.filters.Filters) -> Option<Set<str>> needs { std.sys.Fs, std.sys.Env } {
+    let path = bsgen.catalog.list_file(data)
+    if !bsgen.hub.is_file(path) { return .None }
+    let all = bsgen.catalog.table(path) catch { _ => return .None }
+    let out: Set<str> = Set.new()
+    for i in bsgen.catalog.pick(all, f, []) { let _ = out.insert(all[i].id.clone()) }
+    .Some(out)
+}
+
+/// What the trainers learn from, by the filters last asked for. Kept in a file, since most steps ask for the same.
+pub fn chosen(data: str) -> Map<str, Vec<str>> needs { std.sys.Fs, std.sys.Env, bsgen.Watch } {
+    let f = wanted(data)
+    let size: u64 = try { std.sys.Fs.stat(index_file(data))?.len } catch { _ => 0 }
+    let key = "[${f.json()},$size,${bsgen.hub.is_file(bsgen.catalog.list_file(data))},$RULES]"
+    if bsgen.paths.read("$data/chosen.json") is .Some(old) && bsgen.js.text_or(old, "key", "") == key && old.get_view("maps") is .Some(m) {
+        let out: Map<str, Vec<str>> = Map.new()
+        for k in bsgen.js.keys(m) { let _ = out.insert(k.clone(), [(x.as_str() ?? "").clone() for x in bsgen.js.list(m, k)]) }
+        return out
+    }
+    let songs = [s for s in move index(data) if s.row.split == "train"]
+    let got = choose(songs, f, fitting(data, f))
+    let m = bsgen.js.Obj.new()
+    let levels = 0u64
+    let all = 0u64
+    for s in songs {
+        all += s.diffs.len()
+        if got.get_view(s.row.id) is .Some(names) {
+            levels += names.len()
+            m.raw(s.row.id, bsgen.js.strings(names.to_owned()))
+        }
+    }
+    let o = bsgen.js.Obj.new()
+    o.text("key", key)
+    o.raw("maps", m.done())
+    bsgen.paths.write("$data/chosen.json", o.done()) ?? ()
+    bsgen.Watch.say("learning from ${got.len()} of the ${songs.len()} maps here, $levels of $all difficulties; the filters leave out the rest")
+    got
+}
+
+/// "test" is only ever measured on. "val", one training song in twenty, is what training picks its best step by.
+pub fn split_of(s: bsgen.catalog.Row) -> str { if s.split == "train" && std.hash.crc32(std.bytes.of_str(s.song)) % 20 == 0 { "val" } else { s.split.clone() } }
+
+/// One entry per difficulty of a split. Maps the filters leave out aren't among them; the test songs are always the same.
+pub fn diffs(move songs: Vec<Song>, split: str, use: Option<Map<str, Vec<str>>>) -> Vec<Diff> {
+    let out: Vec<Diff> = []
+    for s in move songs {
+        if split_of(s.row) != split { continue }
+        let names: Option<Vec<str>> = if use is .Some(u) { if u.get_view(s.row.id) is .Some(n) { .Some(n.to_owned()) } else { .Some([]) } } else { .None }
+        for d in move s.diffs {
+            if names is .Some(n) && !n.view_of().any({ x => x == d.name }) { continue }
+            if d.on_grid >= 0.9 && d.n_beats >= 32 { out.push(d) }
+        }
+    }
+    out
+}
+
+/// The difficulties of a split that the filters let in.
+pub fn split(data: str, which: str) -> Vec<Diff> needs { std.sys.Fs, std.sys.Env, bsgen.Watch } {
+    if which == "test" { diffs(index(data), which, .None) } else { diffs(index(data), which, .Some(chosen(data))) }
+}
+
+// getting them
+
+/// Maps not worth downloading again. One without a fitting difficulty is, once the stars asked for change.
+fn skipped(path: str, stars: Option<(f64, f64)>) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    let text: str = std.sys.Fs.read_text(path) catch { _ => return out }
+    for line in text.split("\n") {
+        let .Some(v) = bsgen.js.parse(line) else { continue }
+        let fits = false
+        if v.get_view("stars") is .Some(x) { fits = if stars is .Some(s) { bsgen.js.nums(x).view_of().any({ y => y >= s.0 && y <= s.1 }) } else { true } }
+        if !fits { let _ = out.insert(bsgen.js.text_or(v, "id", "")) }
+    }
+    out
+}
+
+struct Work {
+    tests: Vec<bsgen.catalog.Row>
+    pool: Vec<bsgen.catalog.Row>
+    ready: Vec<bsgen.catalog.Row>
+    turn: bool = true
+    /// Maps to train on that are being read.
+    going: u64 = 0
+    kept: u64
+    have: u64 = 0
+    done: u64 = 0
+    bad: u64 = 0
+    count: bsgen.pace.Count
+}
+
+fn last(mut rows: Vec<bsgen.catalog.Row>) -> Option<bsgen.catalog.Row> { (try rows.pop()).ok() }
+
+fn next(mut w: Work, maps: u64, stars: Option<(f64, f64)>) -> Option<bsgen.catalog.Row> needs { std.sys.Fs, std.sys.Env, bsgen.Web, std.sys.Clock } {
+    if bsgen.live.over() { return .None }
+    // by turns, so that there is something of both when it is ended early
+    let turn = w.turn
+    w.turn = !turn
+    if w.kept + w.going < maps && (turn || w.tests.len() == 0) {
+        while w.ready.len() == 0 && w.pool.len() > 0 {
+            let part: Vec<bsgen.catalog.Row> = []
+            while part.len() < 50 {
+                if w.pool.len() == 0 { break }
+                part.push(w.pool.pop() catch { _ => break })
+            }
+            if stars is .Some(s) { part = bsgen.catalog.near_stars(part, s) }
+            part.reverse()
+            w.ready = part
+        }
+        if w.ready.len() > 0 {
+            w.going += 1
+            return last(mut w.ready)
+        }
+    }
+    last(mut w.tests)
+}
+
+/// Downloads until there are `maps` that pass the filters.
+pub fn gather(data: str, maps: u64, test_songs: u64, workers: u64, f: bsgen.filters.Filters) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { bsgen.NoWeb, bsgen.NoModel, bsgen.Stopped, std.sys.IoError, bsgen.parquet.BadTable, bsgen.npz.BadArray } {
+    let stars: Option<(f64, f64)> = if f.moved("stars") { .Some(f.span("stars")) } else { .None }
+    std.sys.Fs.make_dir_all("$data/songs")?
+    want(data, f)?
+    let held = bsgen.catalog.test_rows(test_songs)?
+    let all = bsgen.catalog.table(bsgen.catalog.snapshot(data)?)?
+    let places = bsgen.catalog.pick(all, f, [bsgen.catalog.song_key(r.song, r.author) for r in held])
+    let bad_path = "$data/skipped.jsonl"
+    // what was being read when the last run broke off is what broke it
+    for x in bsgen.paths.files("$data/reading") {
+        add_line(bad_path, "{\"id\":${bsgen.js.quoted(x.name)},\"why\":\"reading it broke off\"}")?
+        std.sys.Fs.remove(x.path) ?? ()
+    }
+    std.sys.Fs.make_dir_all("$data/reading")?
+    let done = skipped(bad_path, stars)
+    let fits: Set<str> = Set.new()
+    for s in index(data) {
+        let _ = done.insert(s.row.id.clone())
+        if stars is .None || (stars is .Some(r) && s.diffs.view_of().any({ d => d.stars >= r.0 && d.stars <= r.1 })) { let _ = fits.insert(s.row.id.clone()) }
+    }
+    let kept = 0u64
+    let pool: Vec<bsgen.catalog.Row> = []
+    for i in places {
+        if fits.contains(all[i].id) { kept += 1 }
+        if !done.contains(all[i].id) { pool.push(all[i].row()) }
+    }
+    pool.reverse()
+    let tests = [r for r in move held if !done.contains(r.id)]
+    bsgen.Watch.say("${places.len()} maps pass the filters, ${std.num.min(kept, maps)} of the $maps asked for are here already; ${tests.len()} test maps to get")
+    let total = tests.len() + std.num.min(maps, places.len()) - std.num.min(kept, std.num.min(maps, places.len()))
+    let began = bsgen.paths.now()
+    if tests.len() > 0 || kept < maps {
+        let e = eyes()?
+        let m = std.sync.Mutex.new(Work { tests, pool, ready: [], kept, count: bsgen.pace.Count.new("maps", total, 0, 0.0, "work") })
+        scope {
+            let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+            for _ in 0..workers {
+                all.push(fork {
+                    loop {
+                        let r = m.with({ mut w => next(mut w, maps, stars) })
+                        let .Some(row) = r else { break }
+                        let mark = "$data/reading/${row.id}"
+                        std.sys.Fs.write(mark, []) ?? ()
+                        let line = ""
+                        let got = false
+                        try {
+                            let zip = download(row.hash)?
+                            let (song, file) = read_song(zip, row, e, if row.split == "train" { stars } else { .None })?
+                            std.sys.Fs.write_atomic(song_file(data, row.id), file.pack())?
+                            line = song.json()
+                            got = true
+                        } catch {
+                            Unfit.Stars(s) => line = "{\"id\":${bsgen.js.quoted(row.id)},\"why\":\"stars\",\"stars\":${bsgen.js.numbers(s)}}"
+                            Unfit.Bad(why) => line = "{\"id\":${bsgen.js.quoted(row.id)},\"why\":${bsgen.js.quoted(why)}}"
+                            bsgen.NoWeb { why, .. } => line = "{\"id\":${bsgen.js.quoted(row.id)},\"why\":${bsgen.js.quoted(why)}}"
+                            std.sys.IoError { .. } => line = "{\"id\":${bsgen.js.quoted(row.id)},\"why\":\"it couldn't be saved\"}"
+                        }
+                        std.sys.Fs.remove(mark) ?? ()
+                        m.with({ mut w =>
+                            add_line(if got { index_file(data) } else { bad_path }, line) ?? ()
+                            w.done += 1
+                            if row.split == "train" { w.going -= 1 }
+                            if got {
+                                w.have += 1
+                                if row.split == "train" { w.kept += 1 }
+                            } else { w.bad += 1 }
+                            w.count.at(w.have)
+                            if w.done % 10 == 0 { bsgen.Watch.say("${w.kept} of $maps maps, ${w.bad} skipped, ${bsgen.num.fixed(w.done.to_f64() / (bsgen.paths.now() - began) * 60.0, 0)} a minute") }
+                        })
+                    }
+                })
+            }
+            for t in move all { t.join_ok() }
+        }
+        let w = std.sync.Mutex.into_inner(move m)
+        w.count.done(w.have)
+        kept = w.kept
+    }
+    bsgen.Watch.say("done: $kept maps to train on${if kept >= maps { "" } else if bsgen.live.over() { ". Ended early, as you asked" } else { ", which is every one that passes the filters. Loosen them to get $maps." }}")
+    let _ = chosen(data)
+}

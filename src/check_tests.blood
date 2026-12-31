@@ -1,0 +1,77 @@
+/// Whether a trained model is better, and which songs decide that.
+namespace bsgen.check
+
+fn draw(mut rng: std.rand.Rng, mean: f64, wide: f64, n: u64) -> Vec<f64> { [mean + wide * rng.normal() for _ in 0..n] }
+
+test "a verdict needs a clear gain on enough songs" {
+    let rng = std.rand.seeded(0)
+    let old = draw(mut rng, 1.0, 0.1, 40)
+    assert verdict("m", old, [x - 0.05 for x in old], 1.0).word == "better" && verdict("m", old, [x + 0.05 for x in old], 1.0).word == "worse"
+    assert verdict("m", old, [old[i] + (if i % 2 == 0 { 0.1 } else { -0.1 }) for i in 0..40u64], 1.0).word == "same"
+    assert verdict("m", old[..5], [x - 1.0 for x in old[..5]], 1.0).word == "unsure"
+    // more looks need a clearer result
+    let sure: Vec<f64> = [verdict("m", old, [x - 0.05 for x in old], n).sure for n in [1.0f64, 2.0, 10.0]]
+    assert sure == [95.0, 97.5, 99.5]
+}
+
+test "breaking fewer rules can win" {
+    let rng = std.rand.seeded(0)
+    let old = draw(mut rng, 1.0, 0.1, 60)
+    let level = [old[i] + (if i % 2 == 0 { 0.02 } else { -0.02 }) for i in 0..60u64]
+    let (many, few) = (draw(mut rng, 9.0, 2.0, 60), draw(mut rng, 3.0, 1.0, 60))
+    let got = with_rules(verdict("m", old, level, 1.0), many, few, 1.0)
+    let .Some(r) = got.rules else { return assert false }
+    assert got.word == "better" && got.by_rules && r.new < r.old
+    assert with_rules(verdict("m", old, level, 1.0), many, many, 1.0).word == "same"
+    // a win that breaks more rules is none
+    assert with_rules(verdict("m", old, [x - 0.1 for x in old], 1.0), few, many, 1.0).word == "same"
+    // and rules don't make a worse model better
+    assert with_rules(verdict("m", old, [x + 0.1 for x in old], 1.0), many, few, 1.0).word == "worse"
+}
+
+fn song(name: str) -> bsgen.maps.Diff {
+    bsgen.maps.Diff { id: name.clone(), hash: "", song: name.clone(), mapper: "", ranked: false, split: "", seconds: 100.0, name: "Expert", plays: [0.0; 9], offset: 0.0, n_beats: 100, notes: 100, stars: 5.0, tech: 0.0, pass: 0.0, njs: 16.0, version: "2", nps: 4.0, hps: 4.0, on_grid: 1.0, bombs: 0, walls: 0, arcs: 0, chains: 0 }
+}
+
+test "the songs to choose by aren't the ones to judge by" {
+    let aside = [song("new $i") for i in 0..80u64]
+    let val = [song("old $i") for i in 0..30u64]
+    let choose = [d.song.clone() for d in choose_songs(aside, val, 60, .None, CHOOSING)]
+    let judge = [d.song.clone() for d in choose_songs(aside, val, 60, .None, VERDICT)]
+    assert choose.len() > 25 && judge.len() > 25
+    for x in choose { assert x.starts_with("new") && !judge.view_of().any({ y => x == y }) }
+    for x in judge { assert x.starts_with("new") }
+    // with too few new songs the others help out
+    assert choose_songs(aside[..4], val, 60, .None, VERDICT).len() > 25
+}
+
+test "writing the average doesn't win" {
+    let rng = std.rand.seeded(0)
+    let (alike, average) = (0.0f64, 0.0f64)
+    let flat: [f64; 11] = [0.0; 11]
+    for _ in 0..300 {
+        let all: Vec<[f64; 11]> = []
+        for _ in 0..6 {
+            let x: [f64; 11] = [0.0; 11]
+            for k in 0..11u64 { x[k] = SPREAD[k] * rng.normal() }
+            all.push(x)
+        }
+        alike += apart(all[0], all[1..5])
+        average += apart(all[5], [flat, flat, flat, flat])
+    }
+    assert alike < average
+}
+
+test "a map that strays from people's habits is marked down" {
+    let s = bsgen.song.Song { mel: bsgen.song.Mel { data: [], bands: 80, fps: 86.0 }, beats: [i.to_f64() * 0.5 for i in 0..400u64], offset: 0.0 }
+    let limits = bsgen.critic.Limits { all: [("swing_speed", 20.0, 160.0)] }
+    let far: Vec<f64> = []
+    for step in [TICKS, TICKS / 8] {
+        let ev: Vec<bsgen.tokens.Event> = []
+        for k in 0i64..80 { for kind in [bsgen.tokens.SWING, bsgen.tokens.NOTE] { ev.push(bsgen.tokens.Event { tick: k * step, kind, hand: k % 2, cell: 1 + k % 2, dir: k / 2 % 2 }) } }
+        far.push(bsgen.critic.outside(ev, s, limits))
+        far.push(bsgen.critic.outside(ev.view_of()[..20], s, limits))
+    }
+    // too short to tell is no mark either
+    assert far[0] == 0.0 && far[1] == 0.0 && far[2] > 1.0 && far[3] == 0.0
+}

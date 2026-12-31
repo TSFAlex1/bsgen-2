@@ -1,0 +1,1 @@
+{"args": {"d": 64, "layers": 1, "conv_blocks": 1, "global_cond": true, "memory": true, "mem_align": false, "per_beat": 12, "hits": false, "pattern": false, "tempo": false, "amounts": false, "chains": false, "plan": true}, "mappers": ["somebody", "else"], "dot_boost": 0.4}

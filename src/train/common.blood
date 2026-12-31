@@ -1,0 +1,261 @@
+/// What every trainer shares: the step that learns (AdamW), a warm-up and cosine schedule, a running average of the weights, the log the
+/// Training page plots, and saving.
+namespace bsgen.train
+
+/// The part of the full learning rate at a step: up quickly, then slowly down to a twentieth.
+pub fn schedule(step: f64, total: f64) -> f64 {
+    let w = std.num.max((total * 0.03).floor(), 1.0)
+    if step < w { return (step + 1.0) / w }
+    0.05 + 0.95 * 0.5 * (1.0 + (std.f64.PI * std.num.min((step - w) / std.num.max(total - w, 1.0), 1.0)).cos())
+}
+
+/// Weight decay on matrices only; new layers may learn faster than the ones already trained.
+pub struct Adam {
+    pub base: f64
+    /// Names that start with this learn at `fast_rate`.
+    pub fast: str = ""
+    pub fast_rate: f64 = 0.0
+    pub decay: f64 = 0.02
+    /// Names of numbers that are not learned.
+    pub still: Vec<str> = []
+    pub first: Vec<Vec<f32>> = []
+    pub second: Vec<Vec<f32>> = []
+    pub steps: Vec<f64> = []
+}
+
+/// One step along the gradients, after shortening them all together to a length of at most 1.
+pub fn Adam.step(mut a: Adam, mut p: bsgen.nn.Params, move grads: Vec<Vec<f32>>, part: f64) needs { std.tasks.Tasks } {
+    let n = p.all.len()
+    while a.first.len() < n {
+        a.first.push([])
+        a.second.push([])
+        a.steps.push(0.0)
+    }
+    let whole: Vec<f64> = std.tasks.par_map(grads, { g => squares(g) })
+    let long = bsgen.num.sum(whole).sqrt()
+    let cut = std.num.min(1.0 / (long + 1e-6), 1.0).to_f32()
+    let how = schedule((part * 10000.0).floor(), 10000.0)
+    for i in 0..n {
+        if i >= grads.len() || grads[i].len() == 0 || a.still.contains(p.names[i]) { continue }
+        let size = grads[i].len()
+        if a.first[i].len() == 0 {
+            a.first[i] = Vec.filled(size, 0.0)
+            a.second[i] = Vec.filled(size, 0.0)
+        }
+        a.steps[i] += 1.0
+        let rate = how * if a.fast.len() > 0 && p.names[i].starts_with(a.fast) { a.fast_rate } else { a.base }
+        let keep = if p.all[i].shape.len() >= 2 { 1.0 - rate * a.decay } else { 1.0 }
+        let one = rate / (1.0 - 0.9f64.pow(a.steps[i]))
+        let two = (1.0 - 0.98f64.pow(a.steps[i])).sqrt()
+        move_row(mut p.all[i].data, grads[i], mut a.first[i], mut a.second[i], cut, keep.to_f32(), one.to_f32(), two.to_f32())
+    }
+}
+
+fn squares(g: [f32]) -> f64 {
+    let s = 0.0f64
+    for x in g { s += x.to_f64() * x.to_f64() }
+    s
+}
+
+fn move_row(mut x: [f32], g: [f32], mut m: [f32], mut v: [f32], cut: f32, keep: f32, one: f32, two: f32) {
+    for k in 0..x.len() {
+        let d = g[k] * cut
+        let a = 0.9 * m[k] + 0.1 * d
+        let b = 0.98 * v[k] + 0.02 * d * d
+        m[k] = a
+        v[k] = b
+        x[k] = x[k] * keep - one * a / (b.sqrt() / two + 0.00000001)
+    }
+}
+
+/// The average of the weights over the last steps; it is what gets tested and saved.
+pub struct Average { decay: f64, pub n: f64 = 0.0, pub all: Vec<Vec<f32>> }
+
+pub fn Average.new(p: bsgen.nn.Params, decay: f64) -> Average { Average { decay, all: [t.data.clone() for t in p.all] } }
+
+pub fn Average.update(mut a: Average, p: bsgen.nn.Params) {
+    a.n += 1.0
+    let d = (1.0 - std.num.min(a.decay, (1.0 + a.n) / (10.0 + a.n))).to_f32()
+    for i in 0..a.all.len() { near(mut a.all[i], p.all[i].data, d) }
+}
+
+fn near(mut x: [f32], y: [f32], d: f32) { for k in 0..x.len() { x[k] += (y[k] - x[k]) * d } }
+
+/// Puts the average in the model's place, or the model back in its own.
+pub fn Average.swap(mut a: Average, mut p: bsgen.nn.Params) {
+    for i in 0..a.all.len() {
+        let t = std.mem.take(mut p.all[i].data)
+        p.all[i].data = std.mem.take(mut a.all[i])
+        a.all[i] = t
+    }
+}
+
+/// Progress as JSON lines, which is also what the app's Training page plots.
+pub struct Log { pub folder: str, from: f64 }
+
+pub fn Log.new(folder: str) -> Log needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    Log { folder: folder.clone(), from: bsgen.paths.now() }
+}
+
+/// A number for the log.
+pub fn n(x: f64) -> str { bsgen.js.number(bsgen.num.round_to(x, 6)) }
+pub fn s(x: str) -> str { bsgen.js.quoted(x) }
+
+/// Writes a row, given as names and finished JSON values.
+pub fn Log.put(l: Log, row: [(str, str)]) needs { std.sys.Fs, std.sys.Clock, bsgen.Watch } {
+    let o = bsgen.js.Obj.new()
+    let said: Vec<str> = []
+    for (k, v) in row {
+        o.raw(k, v)
+        said.push("$k=${if v.starts_with("\"") { v[1..v.len() - 1] } else { v[..] }}")
+    }
+    let at = bsgen.num.round_to(bsgen.paths.now() - l.from, 1)
+    o.num("at", at)
+    bsgen.maps.add_line("${l.folder}/log.jsonl", o.done()) ?? ()
+    bsgen.Watch.say(std.text.join(said, " "))
+}
+
+/// Saves a model with what is told about it, the description first, so that weights are never there without it.
+pub fn save(path: str, p: bsgen.nn.Params, about: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    bsgen.paths.write(path.replace(".safetensors", ".json"), about)?
+    bsgen.nn.save_safetensors(bsgen.nn.join_attention(p), path)?
+}
+
+/// What a trainer needs to go on later: the weights, their average and the optimizer.
+pub fn save_state(path: str, p: bsgen.nn.Params, avg: Average, a: Adam, facts: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = bsgen.nn.Params.new()
+    for i in 0..p.all.len() {
+        let shape: Vec<u64> = p.all[i].shape.clone()
+        let name = p.names[i].clone()
+        all.add("raw/$name", bsgen.nn.Tensor { shape: shape.clone(), data: p.all[i].data.clone() })
+        all.add("average/$name", bsgen.nn.Tensor { shape: shape.clone(), data: avg.all[i].clone() })
+        if i < a.first.len() && a.first[i].len() > 0 {
+            all.add("first/$name", bsgen.nn.Tensor { shape: shape.clone(), data: a.first[i].clone() })
+            all.add("second/$name", bsgen.nn.Tensor { shape: shape.clone(), data: a.second[i].clone() })
+            all.add("steps/$name", bsgen.nn.Tensor { shape: [1], data: [a.steps[i].to_f32()] })
+        }
+    }
+    bsgen.nn.save_safetensors(all, path)?
+    bsgen.paths.write(path.replace(".safetensors", ".json"), facts)?
+}
+
+/// Puts back what `save_state` kept. Nothing when it is of another model.
+pub fn load_state(path: str, mut p: bsgen.nn.Params, mut avg: Average, mut a: Adam) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let .Some(facts) = bsgen.paths.read(path.replace(".safetensors", ".json")) else { return .None }
+    let all = bsgen.nn.load_safetensors(path) catch { _ => return .None }
+    for i in 0..p.all.len() { if row(all, "raw/${p.names[i]}").len() != p.all[i].data.len() || row(all, "average/${p.names[i]}").len() != p.all[i].data.len() { return .None } }
+    a.first = []
+    a.second = []
+    a.steps = []
+    for i in 0..p.all.len() {
+        let name = p.names[i].clone()
+        p.all[i].data = row(all, "raw/$name")
+        avg.all[i] = row(all, "average/$name")
+        a.first.push(row(all, "first/$name"))
+        a.second.push(row(all, "second/$name"))
+        let n = row(all, "steps/$name")
+        a.steps.push(if n.len() > 0 { n[0].to_f64() } else { 0.0 })
+    }
+    .Some(facts)
+}
+
+fn row(p: bsgen.nn.Params, name: str) -> Vec<f32> { if p.at.get_cloned_str(name) is .Some(i) { p.all[i].data.clone() } else { [] } }
+
+/// How surprised a model is by what came next: `scores` has a row of `cols` for every place, `target` what was there and `weight` how much
+/// it counts. Gives the sum, and how each score moves it times `by`.
+pub fn surprise(scores: [f32], cols: u64, target: [u32], weight: [f32], by: f64) -> (f64, Vec<f32>) {
+    let to = Vec.filled<f32>(scores.len(), 0.0)
+    let sum = 0.0f64
+    for r in 0..target.len() {
+        if weight[r] == 0.0 { continue }
+        let x = scores[r * cols..(r + 1) * cols]
+        let k = target[r].to_u64()
+        let (most, whole) = spread_of(x)
+        sum += weight[r].to_f64() * ((most - x[k]).to_f64() + whole.ln())
+        let w = (weight[r].to_f64() * by).to_f32()
+        for j in 0..cols { to[r * cols + j] = w * ((x[j] - most).exp().to_f64() / whole).to_f32() }
+        to[r * cols + k] -= w
+    }
+    (sum, to)
+}
+
+/// The largest score, and the sum of the exponents of all next to it.
+pub fn spread_of(x: [f32]) -> (f32, f64) {
+    let most = std.f32.NEG_INFINITY
+    for v in x { if v > most { most = v } }
+    let whole = 0.0f64
+    for v in x { whole += (v - most).exp().to_f64() }
+    (most, whole)
+}
+
+/// The mean of the last `most` numbers.
+pub fn recent(xs: [f64], most: u64) -> f64 { if xs.len() == 0 { 0.0 } else { bsgen.num.mean(xs[xs.len() - std.num.min(xs.len(), most)..]) } }
+
+/// `n` places in any order.
+pub fn mixed_up(n: u64, mut rng: std.rand.Rng) -> Vec<u64> {
+    let out: Vec<u64> = [i for i in 0..n]
+    rng.shuffle(mut out)
+    out
+}
+
+/// Draws `n` places, each as likely as its weight says.
+pub fn weighted(w: [f64], n: u64, mut rng: std.rand.Rng) -> Vec<u64> {
+    let sums: Vec<f64> = []
+    let s = 0.0f64
+    for x in w {
+        s += x
+        sums.push(s)
+    }
+    [std.num.min(bsgen.num.search_right(sums, rng.unit() * s), w.len() - 1) for _ in 0..n]
+}
+
+/// What went wrong with a model, in one line.
+pub fn unread(what: str) -> CantTrain { CantTrain { why: "The $what can't be read." } }
+
+/// Why training can't start.
+pub struct CantTrain { pub why: str }
+
+/// A model that is going to change must not keep its laid out matrices.
+pub fn loosen(mut p: bsgen.nn.Params) { for i in 0..p.packed.len() { p.packed[i] = .None } }
+
+/// The place in 1,000 or so where a batch of items ends.
+pub fn batches(move order: Vec<u64>, size: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..order.len() / size { out.push(order.view_of()[i * size..(i + 1) * size].to_vec()) }
+    out
+}
+
+/// One JSON object with more names in it.
+pub fn with_facts(about: std.json.Value, more: [(str, str)]) -> str {
+    let o = bsgen.js.Obj.new()
+    for k in bsgen.js.keys(about) { if !more.any({ m => m.0 == k }) && about.get_view(k) is .Some(v) { o.raw(k, v.encode()) } }
+    for (k, v) in more { o.raw(k, v) }
+    o.done()
+}
+
+test "a step like PyTorch's" {
+    provide { std.tasks.PoolTasks } {
+        // torch.optim.AdamW with betas .9/.98, weight decay .02, after clipping to 1, two steps at a rate of .01
+        let p = bsgen.nn.Params.new()
+        p.add("a.weight", bsgen.nn.Tensor { shape: [2, 2], data: [1.0, -2.0, 0.5, 3.0] })
+        p.add("a.bias", bsgen.nn.Tensor { shape: [2], data: [0.1, -0.1] })
+        let a = Adam { base: 0.01 / schedule(300.0, 10000.0) }
+        a.step(mut p, [[3.0, -1.0, 0.0, 2.0], [0.5, 0.0]], 0.03)
+        a.step(mut p, [[-0.1, 0.2, 0.3, 0.0], [0.0, 0.4]], 0.03)
+        assert bsgen.golden.far(p.all[0].data, [0.9838567, -1.9883395, 0.4923942, 2.9820695]) < 0.00001
+        assert bsgen.golden.far(p.all[1].data, [0.0832670, -0.1074059]) < 0.00001
+    }
+}
+
+test "the average follows the weights" {
+    let p = bsgen.nn.Params.new()
+    p.add("a", bsgen.nn.Tensor { shape: [1], data: [0.0] })
+    let a = Average.new(p, 0.9)
+    p.all[0].data = [11.0]
+    a.update(p)
+    assert bsgen.golden.far(a.all[0], [9.0]) < 0.0001
+    a.swap(mut p)
+    assert p.all[0].data[0] < 10.0
+    assert a.all[0][0] == 11.0
+}

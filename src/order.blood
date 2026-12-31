@@ -1,0 +1,132 @@
+/// Everything that can be asked of a map.
+namespace bsgen
+
+pub enum Source {
+    Audio(str)
+    Youtube(str)
+    /// Song and timing of a map that is there, with the difficulty to look at.
+    Map(str, str)
+}
+
+pub struct Order {
+    pub source: Source
+    /// The stars of every difficulty; left out, they come from the song.
+    pub stars: Vec<Option<f64>> = []
+    pub names: Vec<str> = []
+    pub njs: Vec<Option<f64>> = []
+    pub jump: Vec<Option<f64>> = []
+    pub title: str = ""
+    pub artist: str = ""
+    pub cover: Option<str> = .None
+    pub lookup: bool = true
+    pub bpm: Option<f64> = .None
+    pub offset_ms: Option<f64> = .None
+    pub follow: bool = true
+    pub ckpt: Option<str> = .None
+    pub rhythm_ckpt: Option<str> = .None
+    pub rhythm: bool = true
+    pub cfg: f64 = 1.5
+    pub temp: Option<f64> = .None
+    pub top_p: Option<f64> = .None
+    pub min_p: f64 = 0.0
+    pub xtc: f64 = 0.3
+    pub candidates: Option<u64> = .None
+    pub surprise_resets: bool = false
+    pub playtest: f64 = 1.0
+    pub critic: f64 = 0.0
+    pub ranked: Option<str> = .None
+    pub ranked_spread: bool = false
+    pub music_fit: bool = false
+    pub off_grid: f64 = 0.0
+    pub copy: f64 = 4.0
+    pub repeat: f64 = 4.0
+    pub max_loop: i64 = 16
+    pub dry: f64 = 1.0
+    pub hold: f64 = 0.0
+    pub turn: f64 = 2.5
+    /// Notes only and always where the map that the timing is from has them.
+    pub human_times: bool = false
+    pub song_aim: bool = false
+    pub rhythm_temp: Option<f64> = .None
+    pub rhythm_top_p: Option<f64> = .None
+    pub rhythm_cfg: Option<f64> = .None
+    pub rhythm_audio_cfg: Option<f64> = .None
+    pub rhythm_tries: u64 = 16
+    pub star_tries: Option<u64> = .None
+    pub star_climb: f64 = 2.5
+    pub arc_boost: f64 = 0.0
+    pub arc_rate: f64 = 0.0
+    /// Walls a minute.
+    pub walls: Option<f64> = .None
+    /// Styles and how much of each.
+    pub styles: Vec<(str, f64)> = []
+    pub mapper: Option<str> = .None
+    pub nps: Option<f64> = .None
+    pub pass_rating: Option<f64> = .None
+    pub acc_rating: Option<f64> = .None
+    pub tech_rating: Option<f64> = .None
+    /// Of walls, bombs, arcs and chains.
+    pub amounts: [Option<u64>; 4] = [.None, .None, .None, .None]
+    pub no_walls: bool = false
+    pub no_bombs: bool = false
+    pub no_arcs: bool = false
+    /// "model", "old", "rules" or "none".
+    pub lights: str = "model"
+    pub environment: str = "auto"
+    pub format3: bool = false
+    pub replay: bool = false
+    pub seed: Option<u64> = .None
+    pub parallel: Option<u64> = .None
+    pub verbose: bool = false
+    pub out: str = "out"
+    pub credit: str = ""
+    /// The stars this song suits, when they were worked out before.
+    pub song_stars: Option<[f64; 5]> = .None
+    pub browser: Option<str> = .None
+    pub cookies: Option<str> = .None
+}
+
+/// The settings as they are kept beside the map, without the ones that say where things are on this computer.
+pub fn Order.json(o: Order) -> str {
+    let j = bsgen.js.Obj.new()
+    if o.source is .Youtube(url) { j.text("youtube", url) }
+    j.raw("stars", maybe(o.stars))
+    j.raw("difficulty", bsgen.js.strings(o.names))
+    j.raw("njs", maybe(o.njs))
+    if o.jump.any({ x => x is .Some(_) }) { j.raw("jump_offset", maybe(o.jump)) }
+    if o.title.len() > 0 { j.text("title", o.title) }
+    if o.artist.len() > 0 { j.text("artist", o.artist) }
+    j.flag("no_lookup", !o.lookup)
+    j.flag("no_follow", !o.follow)
+    j.flag("no_rhythm", !o.rhythm)
+    for (name, x) in [("bpm", o.bpm), ("offset_ms", o.offset_ms), ("temp", o.temp), ("top_p", o.top_p), ("rhythm_temp", o.rhythm_temp), ("rhythm_top_p", o.rhythm_top_p), ("rhythm_cfg", o.rhythm_cfg), ("rhythm_audio_cfg", o.rhythm_audio_cfg), ("walls", o.walls), ("nps", o.nps), ("pass_rating", o.pass_rating), ("acc_rating", o.acc_rating), ("tech_rating", o.tech_rating)] { if x is .Some(v) { j.num(name, v) } }
+    for (name, v) in [("cfg", o.cfg), ("min_p", o.min_p), ("xtc", o.xtc), ("playtest", o.playtest), ("critic", o.critic), ("off_grid", o.off_grid), ("copy", o.copy), ("repeat", o.repeat), ("dry", o.dry), ("hold", o.hold), ("turn", o.turn), ("star_climb", o.star_climb), ("arc_boost", o.arc_boost), ("arc_rate", o.arc_rate)] { j.num(name, v) }
+    for (name, v) in [("candidates", o.candidates), ("star_tries", o.star_tries), ("parallel", o.parallel), ("seed", o.seed)] { if v is .Some(n) { j.count(name, n) } }
+    j.count("rhythm_tries", o.rhythm_tries)
+    j.int("max_loop", o.max_loop)
+    for (name, v) in [("surprise_resets", o.surprise_resets), ("ranked_spread", o.ranked_spread), ("music_fit", o.music_fit), ("human_times", o.human_times), ("song_aim", o.song_aim), ("no_walls", o.no_walls), ("no_bombs", o.no_bombs), ("no_arcs", o.no_arcs), ("no_lights", o.lights == "none"), ("replay", o.replay)] { j.flag(name, v) }
+    if o.ranked is .Some(s) { j.text("ranked", s) }
+    if o.styles.len() > 0 { j.text("style", std.text.join(["${s.0}=${bsgen.js.number(s.1)}" for s in o.styles], ",")) }
+    if o.mapper is .Some(m) { j.text("mapper", m) }
+    for i in 0..4u64 { if o.amounts[i] is .Some(a) { j.text("${bsgen.tokens.AMOUNT_FIELDS[i][..bsgen.tokens.AMOUNT_FIELDS[i].len() - 1]}_amount", bsgen.tokens.AMOUNTS[a]) } }
+    j.text("lights", if o.lights == "none" { "model" } else { o.lights })
+    j.text("environment", o.environment)
+    j.text("format", if o.format3 { "v3" } else { "v2" })
+    j.text("device", "cpu")
+    if o.credit.len() > 0 { j.text("credit", o.credit) }
+    j.done()
+}
+
+priv fn maybe(xs: [Option<f64>]) -> str { bsgen.js.array([if x is .Some(v) { bsgen.js.number(v) } else { "null" } for x in xs]) }
+
+/// The same order with everything filled in that was left open.
+pub fn Order.again(o: Order, seed: u64, scene: str, stars: [f64], names: [str], njs: [f64], jump: [Option<f64>]) -> Order {
+    let x = o.clone()
+    x.seed = .Some(seed)
+    x.environment = scene.clone()
+    x.stars = [.Some(s) for s in stars]
+    x.names = names.to_vec()
+    x.njs = [.Some(s) for s in njs]
+    x.jump = jump.to_vec()
+    x
+}

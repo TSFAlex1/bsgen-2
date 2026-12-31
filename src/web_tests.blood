@@ -1,0 +1,103 @@
+/// Names, links, logins and covers, compared with what the Python version makes of the same ones.
+namespace bsgen.web_check
+
+fn cases(name: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, bsgen.nn.BadModel } {
+    let .Some(v) = bsgen.js.parse(std.sys.Fs.read_text("tests/golden/web.json")?) else { fail bsgen.nn.BadModel { why: "web.json" } }
+    let .Some(x) = v.get_view(name) else { fail bsgen.nn.BadModel { why: name.clone() } }
+    x.to_owned()
+}
+
+/// The text at a place in a list.
+fn t(c: std.json.Value, i: u64) -> str { bsgen.js.items(c)[i].as_str() ?? "" }
+
+test "titles and names are read as before" {
+    provide { std.sys.SystemFs } {
+        let clean = cases("clean")?
+        for c in bsgen.js.items(clean) {
+            dbg("${t(c, 0)}: ${bsgen.artwork.clean_title(t(c, 0))} | ${t(c, 1)}")
+            assert bsgen.artwork.clean_title(t(c, 0)) == t(c, 1)
+        }
+        let normal = cases("normal")?
+        for c in bsgen.js.items(normal) {
+            dbg("${t(c, 0)}: ${bsgen.words.plain(t(c, 0))} | ${t(c, 1)}")
+            assert bsgen.words.plain(t(c, 0)) == t(c, 1)
+        }
+        let similar = cases("similar")?
+        for c in bsgen.js.items(similar) { assert (bsgen.words.alike(t(c, 0), t(c, 1)) - (bsgen.js.items(c)[2].as_f64() ?? -1.0)).abs() < 1e-12 }
+    }
+}
+
+test "only YouTube's links are taken" {
+    provide { std.sys.SystemFs } {
+        let urls = cases("urls")?
+        for c in bsgen.js.items(urls) {
+            dbg(t(c, 0))
+            assert (bsgen.youtube.video_url(t(c, 0)) ?? "-") == (bsgen.js.items(c)[1].as_str() ?? "-")
+        }
+        let tags = cases("tags")?
+        for c in bsgen.js.items(tags) {
+            let (title, artist) = bsgen.youtube.song_tags(bsgen.js.items(c)[0])
+            dbg("$title | $artist")
+            assert title == t(bsgen.js.items(c)[1], 0)
+            assert artist == t(bsgen.js.items(c)[1], 1)
+        }
+        let why = cases("why")?
+        for c in bsgen.js.items(why) { assert bsgen.youtube.why_not(t(c, 0), bsgen.js.items(c)[1].as_str()) == t(c, 2) }
+        let c = cases("cookies")?
+        assert bsgen.youtube.youtube_cookies(t(c, 0))? == t(c, 1)
+    }
+}
+
+test "a browser's login is found by the names of its cookies" {
+    provide { std.sys.SystemFs } {
+        assert bsgen.youtube.login_in("tests/golden/login_firefox.sqlite", true) is .Ready
+        assert bsgen.youtube.login_in("tests/golden/login_out.sqlite", true) is .Out
+        assert bsgen.youtube.login_in("tests/golden/login_v20.sqlite", false) is .Locked
+        assert bsgen.youtube.login_in("tests/golden/login_v10.sqlite", false) is .Ready
+        assert bsgen.youtube.login_in("tests/golden/none.sqlite", false) is .Locked
+    }
+}
+
+/// How far two covers are apart on average, and how many pixels are clearly different, not counting the four round corners of the plate under
+/// the mark: those are smooth here.
+fn differ(jpeg: [u8], name: str) -> (f64, u64) needs { std.sys.Fs } fails { std.sys.IoError, bsgen.npz.BadArray, image.Error } {
+    let p = image.decode(jpeg, image.Caps.default())?
+    let want = bsgen.npz.load("tests/golden/cover_$name.npz")?.get("a")?.data
+    let (sum, off) = (0.0f64, 0u64)
+    for y in 0..128u64 {
+        for x in 0..128u64 {
+            let most = 0.0f64
+            for k in 0..3u64 {
+                let d = (p.pixels[(y * 4 * 512 + x * 4) * 4 + k].to_f64() - want[(y * 128 + x) * 3 + k]).abs()
+                sum += d
+                most = std.num.max(most, d)
+            }
+            let corner = (x < 7 || (x > 52 && x < 57)) && (y > 103 && y < 108 || y > 120)
+            if most > 12.0 && !corner { off += 1 }
+        }
+    }
+    (sum / 49152.0, off)
+}
+
+test "covers look the same" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("BSGEN2_ROOT", ".")])?) } {
+        for (file, name) in [("pic.png", "badge"), ("turned.jpg", "turned"), ("", "plain")] {
+            let made = if file.len() > 0 { bsgen.artwork.badge(std.sys.Fs.read("tests/golden/$file")?)? } else { bsgen.artwork.plain()? }
+            let (mean, off) = differ(made, name)?
+            assert mean < 0.1
+            assert off == 0
+        }
+    }
+}
+
+test "a song's file says what it is" {
+    provide { std.sys.SystemProcess } {
+        let a = bsgen.artwork.song_info("tests/golden/song44.wav")
+        assert a.title == "song44"
+        assert (a.seconds ?? 0.0) > 5.0
+        let b = bsgen.artwork.song_info("/nowhere/01 - Some One - A Song (Official Video)_320k.mp3")
+        dbg("${b.artist} | ${b.title}")
+        assert b.artist == "Some One"
+        assert b.title == "A Song (Official Video)" || b.title == "A Song"
+    }
+}

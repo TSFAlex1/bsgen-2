@@ -1,0 +1,615 @@
+/// ScoreSaber's and BeatLeader's ranking criteria: what a program can measure, and small repairs that make a map follow them.
+///
+/// Every rule has a reference into the site's own document. Only the measurable part of the criteria is here. Whether notes fit the
+/// music, emphasis, variety and lighting quality are judged by people, so a clean list never means a map will be ranked.
+///
+/// Sources, read in December 2026:
+///   ScoreSaber   github.com/ScoreSaber/wiki, content/docs/ranking/criteria
+///   BeatLeader   beatleader.wiki/en/ranking/rules/criteria as far as search excerpts show it, and for what they don't show
+///                github.com/BeatLeader/Ranking-Criteria/wiki, last edited in December 2022
+namespace bsgen.ranked
+
+const DOT: i64 = 8
+/// Notes this close in seconds are one moment.
+const SAME: f64 = 0.01
+
+/// What one site asks of a map.
+pub struct Site {
+    pub key: str
+    pub name: str
+    pub url: str
+    pub start: f64 = 1.5
+    pub end: f64 = 2.0
+    pub short_wall: f64
+    pub bomb_gap: f64
+    pub notes_span: f64 = 0.0
+    pub max_seconds: f64 = 600.0
+    pub max_stars: f64 = 13.75
+    pub vote_stars: f64 = 12.0
+}
+
+pub fn site(key: str) -> Option<Site> {
+    match key {
+        "scoresaber" => .Some(Site { key: "scoresaber", name: "ScoreSaber", url: "https://wiki.scoresaber.com/ranking/criteria/mapping-criteria.html", short_wall: 0.015, bomb_gap: 0.02 })
+        "beatleader" => .Some(Site { key: "beatleader", name: "BeatLeader", url: "https://beatleader.wiki/en/ranking/rules/criteria", short_wall: 0.0138, bomb_gap: 0.03, notes_span: 45.0 })
+        _ => .None
+    }
+}
+
+pub fn sites() -> Vec<Site> {
+    let out: Vec<Site> = []
+    for x in ["scoresaber", "beatleader"] { if site(x) is .Some(s) { out.push(s) } }
+    out
+}
+
+/// What people still have to judge themselves.
+pub fn by_hand(key: str) -> Vec<str> {
+    if key == "scoresaber" {
+        [
+            "Every note sits on a clear sound, with no made-up rhythms (R.3.B, R.3.D)", "BPM and offset match the song (R.3.A)"
+            "Song, artist and mapper names follow the official metadata (R.4)", "Nothing explicit in the cover or text (R.6.D)"
+            "Patterns fit the music's strength, change with it and stay consistent (G.1.E, addendum)"
+        ]
+    } else {
+        [
+            "Every note is within 12 ms of a sound chosen for good reason (R2)", "BPM and grid match the song (R1.A)"
+            "The song itself isn't AI-generated (BeatLeader doesn't rank those)", "Song, artist and mapper names follow the official metadata (R11)"
+            "Resets fit something in the music (R5.C)", "Nothing obscene in the cover, text or objects (R11)"
+        ]
+    }
+}
+
+pub const AI_NOTE: str = "Neither rulebook has a rule about maps made by a model that I could find. Ask the ranking staff before you submit one, and say how it was made."
+
+const STEP: [(f64, f64); 8] = [(0.0, 1.0), (0.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+
+/// How a swing breaks a rule about several notes at once.
+@derive(Copy, Eq)
+pub enum Odd {
+    Angle
+    Parallel
+    Uneven
+}
+
+priv fn times(notes: [bsgen.Note]) -> Vec<f64> { [n.time for n in notes] }
+
+/// The places whose times are at least `lo` and below `hi`.
+priv fn within(t: [f64], lo: f64, hi: f64) -> (u64, u64) { (bsgen.num.search_left(t, lo), bsgen.num.search_left(t, hi)) }
+
+/// Whether some of these arrows are more than 45 degrees apart.
+priv fn spread_out(arrows: [u64]) -> bool {
+    for a in arrows { for b in arrows { if bsgen.rules.turned(a, b) > 46 { return true } } }
+    false
+}
+
+/// Stacks, windows and sliders that break a multi-note rule, by the place of a note in them.
+pub fn multi_hits(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2]) -> Vec<(u64, Odd)> {
+    let out: Vec<(u64, Odd)> = []
+    for h in 0..2 {
+        for s in sw[h] {
+            if s.len() < 2 { continue }
+            let arrows: Vec<u64> = [notes[i].dir.to_u64() for i in s if notes[i].dir != DOT]
+            if spread_out(arrows) { out.push((s[0], .Angle)) }
+            for a in 0..s.len() {
+                for b in a + 1..s.len() {
+                    let x = notes[s[a]]
+                    let y = notes[s[b]]
+                    let d = if x.dir != DOT { x.dir } else { y.dir }
+                    if d == DOT || (x.time - y.time).abs() > SAME { continue }
+                    let vx = (y.line - x.line).to_f64()
+                    let vy = (y.layer - x.layer).to_f64()
+                    let (ax, ay) = STEP[d.to_u64()]
+                    let far = std.f64.hypot(vx, vy)
+                    if far == 0.0 || ((vx * ax + vy * ay) / std.f64.hypot(ax, ay)).abs() / far < 0.2 { out.push((s[a], .Parallel)) }
+                }
+            }
+            let steps = bsgen.num.diff(bsgen.num.unique_f([bsgen.num.round_to(notes[i].time, 4) for i in s]))
+            if steps.len() > 1 {
+                let least: f64 = std.f64.INFINITY
+                let most: f64 = 0.0
+                for x in steps {
+                    least = std.num.min(least, x)
+                    most = std.num.max(most, x)
+                }
+                if most > 1.25 * least + 0.002 { out.push((s[0], .Uneven)) }
+            }
+        }
+    }
+    out
+}
+
+/// Pairs of notes that make the hands hit each other.
+pub fn claps(notes: [bsgen.Note]) -> Vec<(u64, u64)> {
+    let t = times(notes)
+    let out: Vec<(u64, u64)> = []
+    for a in 0..notes.len() {
+        let x = notes[a]
+        if x.color != 0 || x.dir == DOT { continue }
+        let (lo, hi) = within(t, x.time - SAME, x.time + SAME)
+        for b in lo..hi {
+            let y = notes[b]
+            if y.color == 1 && bsgen.checks.clap(x.line, x.layer, x.dir, y.line, y.layer, y.dir) {
+                out.push((a, b))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// A note of the other colour in the way of a swing at the same moment.
+pub fn in_paths(notes: [bsgen.Note]) -> Vec<(u64, u64)> {
+    let t = times(notes)
+    let out: Vec<(u64, u64)> = []
+    for a in 0..notes.len() {
+        let x = notes[a]
+        if x.dir == DOT { continue }
+        let (lo, hi) = within(t, x.time - SAME, x.time + SAME)
+        for b in lo..hi {
+            let y = notes[b]
+            if y.color != x.color && bsgen.checks.in_path(x.line, x.layer, x.dir, y.line, y.layer, y.dir) {
+                out.push((a, b))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// A note right behind the other hand's, close enough that the first swing can hit both.
+pub fn stacked(notes: [bsgen.Note], njs: f64) -> Vec<(u64, u64)> {
+    let lim = 1.425 / std.num.max(njs, 1.0)
+    let out: Vec<(u64, u64)> = []
+    for i in 0..notes.len() {
+        let j = i
+        while j > 0 && notes[i].time - notes[j - 1].time <= lim {
+            j -= 1
+            if notes[i].time - notes[j].time > 1e-3 && notes[i].color != notes[j].color && notes[i].line == notes[j].line && notes[i].layer == notes[j].layer {
+                out.push((i, j))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Bombs on a note or in the way of its swing, as (bomb, note).
+pub fn bomb_hits(notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<(u64, u64)> {
+    let t = times(notes)
+    let out: Vec<(u64, u64)> = []
+    for k in 0..bombs.len() {
+        let b = bombs[k]
+        let (lo, hi) = within(t, b.time - 0.075, b.time + 0.125)
+        for i in lo..hi {
+            let n = notes[i]
+            let d = std.f64.hypot((n.line - b.line).to_f64(), (n.layer - b.layer).to_f64())
+            if d == 0.0 || (n.dir != DOT && d <= 1.5 && (bsgen.checks.points_at(n.line, n.layer, n.dir, b.line, b.layer, 15.0) || !bsgen.checks.points_at(n.line, n.layer, n.dir, b.line, b.layer, 165.0 - 1e-3))) {
+                out.push((k, i))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Bombs that come too soon after another one in the same place.
+pub fn close_bombs(bombs: [bsgen.Bomb], gap: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let last: Map<(i64, i64), f64> = Map.new()
+    for k in bsgen.num.argsort([b.time for b in bombs]) {
+        let c = (bombs[k].line, bombs[k].layer)
+        if last.get_cloned(c) is .Some(t) && bombs[k].time - t < gap - 1e-4 { out.push(k) } else { last.insert(c, bombs[k].time) }
+    }
+    out
+}
+
+/// Whether the wall takes up this cell.
+pub fn covers(w: bsgen.Wall, line: i64, layer: i64) -> bool { w.line <= line && line < w.line + w.width && w.layer <= layer && layer < w.layer + w.height }
+
+/// Whether the wall stands in a lane.
+priv fn in_lane(w: bsgen.Wall, line: i64) -> bool { w.line <= line && line < w.line + w.width }
+
+/// Objects inside walls, as (wall, object). `at` are the time, line and layer of the objects, in order of time.
+pub fn in_walls(at: [(f64, i64, i64)], walls: [bsgen.Wall]) -> Vec<(u64, u64)> {
+    let t: Vec<f64> = [a.0 for a in at]
+    let out: Vec<(u64, u64)> = []
+    for k in 0..walls.len() { let (lo, hi) = within(t, walls[k].time - 1e-3, walls[k].end + 1e-3)
+ for i in lo..hi { if covers(walls[k], at[i].1, at[i].2) { out.push((k, i)) } } }
+    out
+}
+
+pub fn note_spots(notes: [bsgen.Note]) -> Vec<(f64, i64, i64)> { [(n.time, n.line, n.layer) for n in notes] }
+pub fn bomb_spots(bombs: [bsgen.Bomb]) -> Vec<(f64, i64, i64)> { [(b.time, b.line, b.layer) for b in bombs] }
+
+/// Whether nobody can duck under or stand below the wall.
+priv fn full(w: bsgen.Wall) -> bool { w.layer <= 1 && w.layer + w.height >= 3 }
+
+/// Walls that leave neither middle lane free, so the player has to step out or get hit.
+pub fn squeezes(walls: [bsgen.Wall]) -> Vec<u64> {
+    let m: Vec<u64> = [i for i in 0..walls.len() if full(walls[i]) && walls[i].line <= 2 && walls[i].line + walls[i].width >= 2 && walls[i].end > walls[i].time]
+    let out: Vec<i64> = []
+    for i in m {
+        let a = walls[i]
+        for j in m {
+            let b = walls[j]
+            if b.time < a.end - 1e-3 && a.time <= b.time + 1e-3 && b.end > a.time + 1e-3 && (in_lane(a, 1) || in_lane(b, 1)) && (in_lane(a, 2) || in_lane(b, 2)) {
+                out.push(j.to_i64())
+                break
+            }
+        }
+    }
+    [i.to_u64() for i in bsgen.num.unique(out)]
+}
+
+/// Times the head has to change sides, with the seconds it is given.
+pub fn dodges(walls: [bsgen.Wall]) -> Vec<(f64, f64)> {
+    let use_: Vec<bsgen.Wall> = [w for w in walls if full(w) && w.end > w.time]
+    use_.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    let side: i64 = 0
+    let free_at: f64 = -9.0
+    let out: Vec<(f64, f64)> = []
+    for w in use_ {
+        let left = in_lane(w, 1)
+        if left == in_lane(w, 2) { continue }
+        let go: i64 = if left { 1 } else { -1 }
+        if side != 0 && go != side { out.push((w.time, w.time - free_at)) }
+        free_at = std.num.max(w.end, if go == side { free_at } else { -9.0 })
+        side = go
+    }
+    out
+}
+
+/// Times of more than two dodges within a second.
+pub fn busy_dodges(walls: [bsgen.Wall]) -> Vec<f64> {
+    let t: Vec<f64> = [d.0 for d in dodges(walls)]
+    [x for x in t if t.count({ y => y > x - 1.0 && y <= x }) > 2]
+}
+
+/// Stretches of one hand above 350 effective BPM that ScoreSaber's burst rule doesn't allow.
+pub fn speed_runs(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2]) -> Vec<(f64, str)> {
+    let out: Vec<(f64, str)> = []
+    for h in 0..2 {
+        let t: Vec<f64> = [notes[s[0]].time for s in sw[h]]
+        let e: Vec<f64> = [30.0 / std.num.max(d, 1e-4) for d in bsgen.num.diff(t)]
+        let k: u64 = 0
+        while k < e.len() {
+            if e[k] <= 351.0 {
+                k += 1
+                continue
+            }
+            let j = k
+            let top = e[k]
+            while j + 1 < e.len() && e[j + 1] > 351.0 {
+                j += 1
+                top = std.num.max(top, e[j])
+            }
+            let beats = (j - k + 1).to_f64() / 2.0
+            let allowed: f64 = if top <= 381.0 { 8.0 } else if top <= 401.0 { 6.0 } else if top <= 426.0 { 2.0 } else { 0.0 }
+            if beats > allowed { out.push((t[k], "${bsgen.num.fixed(top, 0)} BPM for ${bsgen.num.g(beats)} beats")) }
+            k = j + 1
+        }
+    }
+    out
+}
+
+/// The first note of a colour in a place, within `near` beats.
+priv fn note_at(notes: [bsgen.Note], beat: f64, line: i64, layer: i64, color: i64, near: f64) -> Option<u64> {
+    for i in 0..notes.len() { if (notes[i].beat - beat).abs() < near && notes[i].line == line && notes[i].layer == layer && notes[i].color == color { return .Some(i) } }
+    .None
+}
+
+pub fn bad_arcs(arcs: [bsgen.Arc], notes: [bsgen.Note]) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for k in 0..arcs.len() {
+        let a = arcs[k]
+        if note_at(notes, a.beat, a.line, a.layer, a.color, 0.01) is .None && note_at(notes, a.tail_beat, a.tail_line, a.tail_layer, a.color, 0.01) is .None {
+            out.push((k, "joined to no note"))
+        } else if notes.any({ n => n.color == a.color && n.beat > a.beat + 0.13 && n.beat < a.tail_beat - 0.13 }) {
+            out.push((k, "the same hand cuts another note during the arc"))
+        } else if std.num.min(a.mult, a.tail_mult) < 0.1 - 1e-6 || std.num.max(a.mult, a.tail_mult) > 1.5 + 1e-6 {
+            out.push((k, "its curve strength is outside 0.1 to 1.5"))
+        }
+    }
+    out
+}
+
+pub fn bad_chains(chains: [bsgen.Chain], notes: [bsgen.Note]) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for k in 0..chains.len() {
+        let c = chains[k]
+        let first = bsgen.num.count(notes, { n => n.beat < c.beat - 1e-6 })
+        let next: f64 = std.f64.INFINITY
+        for n in notes { if n.color == c.color && n.beat > c.beat + 0.01 { next = std.num.min(next, n.beat) } }
+        if first < 16 {
+            out.push((k, "among the first 16 notes"))
+        } else if c.slices < 2 {
+            out.push((k, "has no link"))
+        } else if c.tail_line < 0 || c.tail_line > 3 || c.tail_layer < 0 || c.tail_layer > 2 {
+            out.push((k, "leaves the grid"))
+        } else if next - c.tail_beat < c.tail_beat - c.beat - 1e-4 {
+            out.push((k, "the next note comes sooner than the chain is long"))
+        }
+    }
+    out
+}
+
+// repairs while the map is made
+
+/// The objects of a difficulty.
+pub struct Parts {
+    pub notes: Vec<bsgen.Note> = []
+    pub bombs: Vec<bsgen.Bomb> = []
+    pub walls: Vec<bsgen.Wall> = []
+    pub arcs: Vec<bsgen.Arc> = []
+    pub chains: Vec<bsgen.Chain> = []
+}
+
+/// Gives notes, bombs and walls their times, and puts notes and bombs in order.
+pub fn Parts.set_times(mut p: Parts, t: bsgen.TempoMap) {
+    for n in mut p.notes { n.time = t.to_seconds(n.beat) }
+    for b in mut p.bombs { b.time = t.to_seconds(b.beat) }
+    for w in mut p.walls {
+        w.time = t.to_seconds(w.beat)
+        w.end = t.to_seconds(w.beat + w.duration)
+    }
+    p.notes.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    p.bombs.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+}
+
+/// Broken note rules in a short stretch, weighted, and how far its swings stray from back and forth.
+priv fn note_faults(notes: [bsgen.Note], bombs: [bsgen.Bomb], njs: f64) -> (u64, f64) {
+    let sw = bsgen.checks.swings(notes)
+    let bad = 10 * (claps(notes).len() + in_paths(notes).len() + stacked(notes, njs).len() + multi_hits(notes, sw).count({ m => m.1 != .Uneven }) + bomb_hits(notes, bombs).len())
+    let seen: Vec<i64> = [n.line + 4 * n.layer + 100 * bsgen.num.round_i(n.time / SAME) for n in notes]
+    bad += 50 * (seen.len() - bsgen.num.unique(seen).len())
+    let strain: f64 = 0.0
+    for h in 0..2 {
+        for k in 1..std.num.max(sw[h].len(), 1) {
+            let a = notes[sw[h][k - 1][0]]
+            let b = notes[sw[h][k][0]]
+            if a.dir != DOT && b.dir != DOT { strain += (180 - bsgen.rules.turned(a.dir.to_u64(), b.dir.to_u64())).to_f64() / 45.0 }
+            strain += 0.15 * std.f64.hypot((a.line - b.line).to_f64(), (a.layer - b.layer).to_f64())
+        }
+        strain += 0.8 * bsgen.num.count(notes, { n => n.color == h.to_i64() && (n.line - 1 - h.to_i64()).abs() > 1 }).to_f64()
+    }
+    (bad, strain + 0.8 * bsgen.num.count(notes, { n => n.layer == 1 && (n.line == 1 || n.line == 2) }).to_f64())
+}
+
+/// The eight cuts, 45 degrees apart.
+const RING: [i64; 8] = [0, 5, 3, 7, 1, 6, 2, 4]
+
+/// Moves or turns single notes where a rule is broken, picking the smallest change to the flow. Returns how many it changed.
+pub fn repair_notes(mut notes: Vec<bsgen.Note>, bombs: [bsgen.Bomb], njs: f64, walls: [bsgen.Wall]) -> u64 {
+    let changed: u64 = 0
+    let t = times(notes)
+    for _ in 0..2 {
+        let sw = bsgen.checks.swings(notes)
+        let flagged: Vec<i64> = []
+        for (a, b) in claps(notes) { flagged.append_copy([a.to_i64(), b.to_i64()]) }
+        for (a, b) in in_paths(notes) { flagged.append_copy([a.to_i64(), b.to_i64()]) }
+        for (a, _) in stacked(notes, njs) { flagged.push(a.to_i64()) }
+        for (a, k) in multi_hits(notes, sw) { if k != .Uneven { flagged.push(a.to_i64()) } }
+        if flagged.len() == 0 { break }
+        for x in bsgen.num.unique(flagged) {
+            let i = x.to_u64()
+            let was = notes[i]
+            let (lo, hi) = within(t, was.time - 0.9, was.time + 0.9)
+            let part = notes.view_of()[lo..hi].to_vec()
+            let me = i - lo
+            let close: Vec<bsgen.Bomb> = [b for b in bombs if (b.time - was.time).abs() < 1.0]
+            let (bad, strain) = note_faults(part, close, njs)
+            if bad == 0 { continue }
+            let best: Option<bsgen.Note> = .None
+            let mates = part.count({ n => n.color == was.color && (n.time - was.time).abs() < 0.08 }) > 1
+            let around: Vec<bsgen.Wall> = [w for w in walls if w.time <= was.time + 0.05 && w.end >= was.time - 0.05]
+            let turns: Vec<i64> = [was.dir]
+            if was.dir != DOT {
+                let k = RING.find_index({ d => d == was.dir }) ?? 0
+                turns.append_copy([RING[(k + 1) % 8], RING[(k + 7) % 8]])
+            }
+            for d in turns {
+                for cell in 0i64..12 {
+                    let try_ = was
+                    try_.line = cell % 4
+                    try_.layer = cell / 4
+                    try_.dir = d
+                    let far = std.f64.hypot((try_.line - was.line).to_f64(), (try_.layer - was.layer).to_f64())
+                    if cell == 5 || cell == 6 || far > (if mates { 0.0 } else { 2.3 }) || around.any({ w => covers(w, try_.line, try_.layer) }) { continue }
+                    part[me] = try_
+                    let (b, s) = note_faults(part, close, njs)
+                    s += 0.4 * far + (if d != was.dir { 0.5 } else { 0.0 })
+                    if b < bad || (b == bad && !(best is .None) && s < strain) {
+                        bad = b
+                        strain = s
+                        best = .Some(try_)
+                    }
+                }
+            }
+            if best is .Some(n) {
+                notes[i] = n
+                changed += 1
+            }
+        }
+    }
+    changed
+}
+
+/// Standard shapes inside the grid, long enough, with a free middle lane and time to dodge.
+priv fn repair_walls(move walls: Vec<bsgen.Wall>, notes: [bsgen.Note], bombs: [bsgen.Bomb], s: Site) -> Vec<bsgen.Wall> {
+    if s.key == "scoresaber" {
+        for w in mut walls {
+            if w.line >= 4 || w.line + w.width <= 0 { continue }
+            let a = bsgen.num.clip_i(w.line, 0, 4)
+            w.width = bsgen.num.clip_i(w.line + w.width, 0, 4) - a
+            w.line = a
+            let low = w.layer < 2
+            w.layer = if low { 0 } else { 2 }
+            w.height = if low { 5 } else { 3 }
+        }
+    }
+    walls.retain({ w => w.width > 0 && w.duration > 0.0 && w.end - w.time >= s.short_wall })
+    for spots in [note_spots(notes), bomb_spots(bombs)] { walls = bsgen.without(walls, [k for (k, _) in in_walls(spots, walls)]) }
+    while true {
+        let q = squeezes(walls)
+        if q.len() == 0 { break }
+        walls = bsgen.without(walls, q)
+    }
+    let quick: f64 = if s.key == "beatleader" { 0.25 } else { 0.2 }
+    for _ in 0..walls.len() {
+        let bad = busy_dodges(walls)
+        for (t, given) in dodges(walls) { if given < quick { bad.push(t) } }
+        if bad.len() == 0 { break }
+        walls.retain({ w => !(bad.any({ t => t == w.time }) && full(w)) })
+    }
+    walls
+}
+
+/// Makes a freshly generated difficulty follow what can be measured. Returns a list of what was done.
+pub fn repair(s: Site, mut p: Parts, t: bsgen.TempoMap, njs: f64, seconds: f64) -> Vec<str> {
+    let done: Vec<str> = []
+    p.set_times(t)
+    let first = s.start + 0.01
+    let last = seconds - s.end - 0.01
+    let had = p.notes.len() + p.bombs.len() + p.walls.len()
+    p.notes.retain({ n => n.time >= first && n.time <= last })
+    p.bombs.retain({ b => b.time >= first && b.time <= last })
+    p.walls.retain({ w => w.time >= first && w.end <= last })
+    let cut = had - p.notes.len() - p.bombs.len() - p.walls.len()
+    if cut > 0 { done.push("$cut objects too near the start or end left out") }
+    if s.key == "scoresaber" && p.chains.len() > 0 {
+        done.push("${p.chains.len()} chains turned into plain notes")
+        p.chains.clear()
+    }
+    let walls = p.walls.len()
+    p.walls = repair_walls(std.mem.take(mut p.walls), p.notes, p.bombs, s)
+    if walls > p.walls.len() { done.push("${walls - p.walls.len()} walls removed") }
+    let drop = close_bombs(p.bombs, s.bomb_gap)
+    for (_, i) in in_walls(bomb_spots(p.bombs), p.walls) { drop.push(i) }
+    for (k, _) in bomb_hits(p.notes, p.bombs) { drop.push(k) }
+    let bombs = p.bombs.len()
+    p.bombs = bsgen.without(p.bombs, drop)
+    if bombs > p.bombs.len() { done.push("${bombs - p.bombs.len()} bombs removed") }
+    let before = p.notes.clone()
+    let moved = repair_notes(mut p.notes, p.bombs, njs, p.walls)
+    if moved > 0 { done.push("$moved notes moved or turned") }
+    follow(mut p, before)
+    done
+}
+
+/// Arcs and chains go with the note they start or end on; those that no longer fit are left out.
+priv fn follow(mut p: Parts, before: [bsgen.Note]) {
+    for a in mut p.arcs {
+        if note_at(before, a.beat, a.line, a.layer, a.color, 1e-6) is .Some(i) {
+            if a.dir == before[i].dir { a.dir = p.notes[i].dir }
+            a.line = p.notes[i].line
+            a.layer = p.notes[i].layer
+        }
+        if note_at(before, a.tail_beat, a.tail_line, a.tail_layer, a.color, 1e-6) is .Some(i) {
+            if a.tail_dir == before[i].dir { a.tail_dir = p.notes[i].dir }
+            a.tail_line = p.notes[i].line
+            a.tail_layer = p.notes[i].layer
+        }
+    }
+    let lost: Vec<u64> = []
+    for k in 0..p.chains.len() {
+        let c = p.chains[k]
+        let stays = false
+        if note_at(before, c.beat, c.line, c.layer, c.color, 1e-6) is .Some(i) { stays = before[i].line == p.notes[i].line && before[i].layer == p.notes[i].layer && before[i].dir == p.notes[i].dir }
+        if !stays { lost.push(k) }
+    }
+    p.chains = bsgen.without(p.chains, lost)
+    p.arcs = bsgen.without(p.arcs, [k for (k, _) in bad_arcs(p.arcs, p.notes)])
+    p.chains = bsgen.without(p.chains, [k for (k, _) in bad_chains(p.chains, p.notes)])
+}
+
+// names
+
+const TAGS: [str; 11] = ["remix", "cover", "ver", "version", "edit", "mix", "bootleg", "tv size", "feat", "ft", "ver."]
+
+/// Where a remix, cover, length or featured-artist tag at the end of a title starts, and the tag.
+priv fn tag_of(title: str) -> Option<(u64, str)> {
+    let t = std.text.trim_end(title)
+    if t.len() == 0 { return .None }
+    let last = t.byte(t.len() - 1)
+    if last == ')' || last == ']' {
+        let i = t.len() - 1
+        while i > 0 {
+            i -= 1
+            let c = t.byte(i)
+            if c == ')' || c == ']' { break }
+            if c == '(' || c == '[' {
+                let inside = t[i + 1..t.len() - 1].lower()
+                if TAGS.any({ w => inside.contains(w) }) { return .Some((i, t[i..].clone())) }
+                break
+            }
+        }
+    }
+    let low = t.lower()
+    if low.len() != t.len() { return .None }
+    for i in 1..t.len() {
+        for w in ["feat.", "ft."] {
+            if t.byte(i - 1) == ' ' && std.text.matches_at(low, i, w) && i + w.len() + 1 < t.len() && t.byte(i + w.len()) == ' ' { return .Some((i - 1, t[i..].clone())) }
+        }
+    }
+    .None
+}
+
+/// Song name and sub name: remix, cover, length and featured-artist tags belong in the sub name on both sites.
+pub fn names(title: str) -> (str, str) {
+    let name = title.clone()
+    let tags: Vec<str> = []
+    while tag_of(name) is .Some((at, tag)) {
+        if at == 0 { break }
+        tags.push(std.text.trim(tag))
+        name = std.text.trim_end(name[0..at].clone())
+    }
+    tags.reverse()
+    (name, std.text.join(tags, " "))
+}
+
+test "tags go to the sub name" {
+    assert names("Song (Someone Remix)") == ("Song", "(Someone Remix)")
+    assert names("Song feat. Somebody (TV Size)") == ("Song", "feat. Somebody (TV Size)")
+    assert names("(Remix)") == ("(Remix)", "")
+    assert names("Plain (Live)") == ("Plain (Live)", "")
+    assert names("Lift it") == ("Lift it", "")
+}
+
+// difficulties together
+
+const SPS_STARS: [f64; 12] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.5]
+/// Swings a second of the middle ranked map at those stars.
+const SPS: [f64; 12] = [0.9, 1.4, 2.1, 3.0, 3.7, 4.3, 4.9, 5.5, 6.1, 6.7, 7.2, 7.8]
+
+pub fn usual_sps(stars: f64) -> f64 { bsgen.num.interp(stars, SPS_STARS, SPS) }
+
+/// Swings per second the way ScoreSaber counts: both hands together over the played part.
+pub fn sps(notes: [bsgen.Note], sw: [Vec<Vec<u64>>; 2]) -> f64 {
+    if notes.len() == 0 { return 0.0 }
+    (sw[0].len() + sw[1].len()).to_f64() / std.num.max(notes[notes.len() - 1].time - notes[0].time, 1.0)
+}
+
+/// Adds the easier difficulties ScoreSaber asks for at this length, judging swings a second by what the stars usually have.
+pub fn add_lower(given: [f64], seconds: f64) -> Vec<f64> {
+    let stars = bsgen.num.unique_f(given)
+    stars.reverse()
+    if stars.len() == 0 || seconds >= 360.0 || (seconds >= 240.0 && usual_sps(stars[0]) < 5.2) { return stars }
+    let want: Option<f64> = if seconds >= 240.0 { .None } else { .Some((if seconds < 120.0 { 3.2 } else { 4.2 }) * 0.9) }
+    let out: Vec<f64> = [stars[0]]
+    let k: u64 = 1
+    while out.len() < 5 {
+        let now = usual_sps(out[out.len() - 1])
+        if k < stars.len() && usual_sps(stars[k]) >= 0.65 * now {
+            out.push(stars[k])
+            k += 1
+        } else if k < stars.len() || (want is .None && out.len() < 2) || (want is .Some(x) && now >= x) {
+            let goal = std.num.max(if k < stars.len() { usual_sps(stars[k]) } else { std.num.min(want ?? now, 0.78 * now) }, 0.1)
+            let n = std.num.max(1.0, ((goal / now).ln() / (0.7f64).ln() - 1e-6).ceil())
+            let sps = if n > 1.0 || k >= stars.len() { now * std.f64.pow(goal / now, 1.0 / n) } else { (now * goal).sqrt() }
+            out.push((bsgen.num.interp(sps, SPS, SPS_STARS) * 4.0).round_ties_even() / 4.0)
+        } else {
+            break
+        }
+    }
+    out
+}

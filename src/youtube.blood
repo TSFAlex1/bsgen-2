@@ -1,0 +1,335 @@
+/// Songs from YouTube links. yt-dlp, a program of its own, does the downloading.
+namespace bsgen.youtube
+
+const MAX_MINUTES: f64 = 90.0
+const HOSTS: [str; 3] = ["youtube.com", "youtu.be", "youtube-nocookie.com"]
+const SIGN_IN: str = "(?i)sign in|not a bot|--cookies|login"
+/// youtube.com has at least one of these in a signed-in browser.
+const SIGNED_IN: [str; 2] = ["SAPISID", "__Secure-3PAPISID"]
+pub const BROWSERS: [(str, str); 9] = [("firefox", "Firefox"), ("chrome", "Chrome"), ("edge", "Edge"), ("brave", "Brave"), ("opera", "Opera"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium"), ("whale", "Whale"), ("safari", "Safari")]
+
+/// Why a link gave no song, for the person who pasted it.
+pub struct NoVideo { pub why: str }
+
+pub fn browser_name(b: str) -> str {
+    for (key, name) in BROWSERS { if key == b { return name.clone() } }
+    b.clone()
+}
+
+/// Only YouTube's lines of a cookies.txt, so that logins to other sites in the same file are never kept.
+pub fn youtube_cookies(text: str) -> str fails { NoVideo } {
+    let keep = "# Netscape HTTP Cookie File\n\n"
+    let (some, signed) = (false, false)
+    for given in text.split("\n") {
+        let line = std.text.replace(given, "\r", "")
+        let parts = line.split("\t")
+        if parts.len() != 7 { continue }
+        let host = std.text.replace(parts[0], "#HttpOnly_", "").lower()
+        if host != "youtube.com" && !host.ends_with(".youtube.com") { continue }
+        keep.push(line)
+        keep.push("\n")
+        some = true
+        if SIGNED_IN.any({ n => n == parts[5] }) { signed = true }
+    }
+    if !some { fail NoVideo { why: "That file has no YouTube cookies. Export it on youtube.com, in the Netscape cookies.txt format." } }
+    if !signed { fail NoVideo { why: "Those YouTube cookies aren't from a signed-in browser. Sign in on youtube.com first, then export again." } }
+    keep
+}
+
+/// Whether a browser is signed in to YouTube, and whether other programs can read that.
+pub enum State { Ready, Locked, Out }
+
+pub fn State.text(s: State) -> str {
+    match s {
+        .Ready => "ready"
+        .Locked => "locked"
+        .Out => "out"
+    }
+}
+
+/// A browser's login. `profile` is the folder it is in, where a browser has several.
+pub struct Login {
+    pub browser: str
+    pub profile: Option<str>
+    pub state: State
+    pub used: i64
+}
+
+/// Only looks at the names of the cookies in a browser's file, never at what is in them.
+pub fn login_in(path: str, firefox: bool) -> State needs { std.sys.Fs } {
+    // Windows doesn't let anyone read it while the browser is open
+    let data = std.sys.Fs.read(path) catch { _ => return .Locked }
+    // a file that is being written to also says so in two bytes; what is in it is enough here
+    if data.len() > 20 {
+        data[18] = 1
+        data[19] = 1
+    }
+    let sql = if firefox { "SELECT name, '' FROM moz_cookies WHERE host LIKE '%youtube.com'" } else { "SELECT name, substr(encrypted_value, 1, 3) FROM cookies WHERE host_key LIKE '%youtube.com'" }
+    let found: u64 = 0
+    let locked: u64 = 0
+    try {
+        let db = bsqlite.Database.open_memory(data, .Reader)?
+        defer { bsqlite.Database.close(move db) }
+        let rows = db.query(sql)?
+        for i in 0..rows.len() {
+            let name = if rows.cell(i, 0) is .Some(v) { word(v) } else { "" }
+            if !SIGNED_IN.any({ n => n == name }) { continue }
+            found += 1
+            // Chrome's newest lock, which only Chrome can open
+            if rows.cell(i, 1) is .Some(v) && word(v) == "v20" { locked += 1 }
+        }
+    } catch { _ => return .Out }
+    if found == 0 { .Out } else if locked == found { .Locked } else { .Ready }
+}
+
+priv fn word(v: bsqlite.OwnedVal) -> str {
+    match v {
+        .Text(b) => std.text.from_utf8_lossy(b)
+        .Blob(b) => std.text.from_utf8_lossy(b)
+        _ => ""
+    }
+}
+
+priv fn folders(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { _ => return [] }
+    [e.name.clone() for e in all if e.kind is .Dir || e.kind is .Symlink]
+}
+
+/// Where the browsers keep their profiles, on Linux, macOS and Windows.
+priv fn places() -> Vec<(str, str)> needs { std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    if std.sys.Env.var_non_empty("HOME") is .Some(h) {
+        for p in [".mozilla/firefox", ".config/mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox", "Library/Application Support/Firefox/Profiles"] { out.push(("firefox", "$h/$p")) }
+        let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$h/.config"
+        for (b, p) in [("chrome", "google-chrome"), ("edge", "microsoft-edge"), ("brave", "BraveSoftware/Brave-Browser"), ("opera", "opera"), ("vivaldi", "vivaldi"), ("chromium", "chromium"), ("whale", "naver-whale")] { out.push((b.clone(), "$config/$p")) }
+        for (b, p) in [("chrome", "Google/Chrome"), ("edge", "Microsoft Edge"), ("brave", "BraveSoftware/Brave-Browser"), ("opera", "com.operasoftware.Opera"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium"), ("whale", "Naver/Whale")] { out.push((b.clone(), "$h/Library/Application Support/$p")) }
+    }
+    if std.sys.Env.var_non_empty("APPDATA") is .Some(a) {
+        out.push(("firefox", "$a/Mozilla/Firefox/Profiles"))
+        out.push(("opera", "$a/Opera Software/Opera Stable"))
+    }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(a) {
+        for (b, p) in [("chrome", "Google/Chrome"), ("edge", "Microsoft/Edge"), ("brave", "BraveSoftware/Brave-Browser"), ("vivaldi", "Vivaldi"), ("chromium", "Chromium"), ("whale", "Naver/Naver Whale")] { out.push((b.clone(), "$a/$p/User Data")) }
+    }
+    out
+}
+
+/// The browsers on this computer, those with a YouTube login first and the last used one before the others.
+pub fn logins() -> Vec<Login> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<Login> = []
+    for (b, root) in places() {
+        // each file, and the profile it belongs to
+        let files: Vec<(str, str)> = []
+        if b == "firefox" {
+            for d in folders(root) { files.push(("$root/$d/cookies.sqlite", "$root/$d")) }
+        } else {
+            files.push(("$root/Cookies", root.clone()))
+            files.push(("$root/Network/Cookies", root.clone()))
+            for d in folders(root) {
+                files.push(("$root/$d/Cookies", "$root/$d"))
+                files.push(("$root/$d/Network/Cookies", "$root/$d"))
+            }
+        }
+        for (path, folder) in files {
+            let s = std.sys.Fs.stat(path) catch { _ => continue }
+            let new = Login { browser: b.clone(), profile: if b == "opera" { .None } else { .Some(folder.clone()) }, state: login_in(path, b == "firefox"), used: s.modified.ns }
+            let at: Option<u64> = .None
+            for i in 0..out.len() { if out[i].browser == b { at = .Some(i) } }
+            if at is .Some(i) {
+                if before(new, out[i]) { out[i] = new }
+            } else {
+                out.push(new)
+            }
+        }
+    }
+    out.sort_by({ a, b => if before(a, b) { .Less } else if before(b, a) { .Greater } else { .Equal } })
+    out
+}
+
+priv fn rank(s: State) -> u64 {
+    match s {
+        .Ready => 0
+        .Locked => 1
+        .Out => 2
+    }
+}
+
+/// Whether one login is a better guess than another.
+priv fn before(a: Login, b: Login) -> bool { rank(a.state) < rank(b.state) || rank(a.state) == rank(b.state) && a.used > b.used }
+
+/// Why there is no login to use, and what to do about it.
+pub fn no_login(found: [Login]) -> str {
+    let names = [browser_name(x.browser) for x in found if x.state is .Locked]
+    if names.len() > 0 { return "${std.text.join(names, " and ")} can't be read by other programs on this computer. Sign in to YouTube in Firefox, close it once, and try again. A cookies.txt file works too." }
+    "No browser on this computer is signed in to YouTube. Sign in with Firefox, close it once so that it saves the login, and try again. A cookies.txt file works too."
+}
+
+/// What yt-dlp said, as something a person can act on.
+pub fn why_not(got: str, browser: Option<str>) -> str {
+    let b = if browser is .Some(x) { browser_name(x) } else { "the browser" }
+    if bsgen.words.has("(?i)DPAPI|copy chrome cookie|decrypt", got) { return "Windows doesn't let other programs read $b's logins. Sign in to YouTube in Firefox and choose Firefox, or use a cookies.txt file." }
+    if bsgen.words.has("(?i)could not find .*(?:cookies|profile)|unsupported platform|unknown browser", got) { return "No $b logins were found on this computer. Choose the browser you're signed in to YouTube with." }
+    if bsgen.words.has(SIGN_IN, got) { return "YouTube still wants a sign-in. Check that youtube.com is signed in and plays this video in that browser. If you used a cookies.txt file, export a new one, since they expire." }
+    let said = std.text.replace(got, "ERROR: ", "").trim()
+    "YouTube said: ${bsgen.words.first(said, 200)}"
+}
+
+/// The link in a text, if it is one of YouTube's.
+pub fn video_url(given: str) -> Option<str> {
+    let text = given.trim()
+    if !bsgen.words.has("(?i)^https?://", text) && bsgen.words.has("(?i)^(?:[\\w-]+\\.)?(?:youtube\\.com|youtu\\.be)/", text) { text = "https://$text" }
+    let .Some(g) = bsgen.words.groups("(?i)^https?://(?:[^/?#@]*@)?([^/?#:@]+)(?::[0-9]+)?(?:[/?#]|$)", text) else { return .None }
+    let .Some(h1) = g[1] else { return .None }
+    let host = h1.lower()
+    for h in HOSTS { if host == h || host.ends_with(".$h") { return .Some(text) } }
+    .None
+}
+
+/// The middle of a video's picture, for a song that came from it.
+pub fn thumbnail(path: str) -> Option<Vec<u8>> needs { bsgen.Web } {
+    let .Some(g) = bsgen.words.groups("youtube_([\\w-]{11})\\.\\w+$", path) else { return .None }
+    let .Some(id) = g[1] else { return .None }
+    for size in ["maxresdefault", "hqdefault"] {
+        let data = bsgen.Web.fetch("https://i.ytimg.com/vi/$id/$size.jpg", .None, 15) catch { _ => continue }
+        let made: Option<Vec<u8>> = try { .Some(middle(data)?) } catch { _ => .None }
+        if made is .Some(_) { return made }
+    }
+    .None
+}
+
+priv fn middle(data: [u8]) -> Vec<u8> fails { image.Error } {
+    let p = image.decode(data, image.Caps.default())?
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    // smaller pictures have bars above and below
+    if h > w * 0.7 { h = (w * 9.0 / 16.0).round_ties_even() }
+    let s = std.num.min(w, h).to_u32()
+    image.png_encode(image.crop(p, image.Rect { x: (p.w - s) / 2, y: (p.h - s) / 2, w: s, h: s })?)?
+}
+
+/// The song and who made it, from what YouTube says about a video.
+pub fn song_tags(info: std.json.Value) -> (str, str) {
+    let title = bsgen.js.text_or(info, "track", "").trim()
+    let song = title.len() > 0
+    if !song { title = bsgen.js.text_or(info, "title", "").trim() }
+    let artist = first_of(if bsgen.js.text_or(info, "artist", "").len() > 0 { bsgen.js.text_or(info, "artist", "") } else { bsgen.js.text_or(info, "creator", "") })
+    if artist.len() == 0 && !song {
+        let channel = bsgen.words.swap("\\s*-\\s*Topic$|VEVO$", if bsgen.js.text_or(info, "uploader", "").len() > 0 { bsgen.js.text_or(info, "uploader", "") } else { bsgen.js.text_or(info, "channel", "") }, "").trim()
+        title = bsgen.words.unnumbered("^\\s*[0-9]{1,3}\\s*[-.)]", title)
+        artist = channel
+        if std.text.contains(title, " - ") {
+            let cut = title.split_once(" - ") catch { _ => return (title, artist) }
+            if cut.after.trim().len() > 0 {
+                artist = cut.before.trim()
+                title = cut.after.trim()
+            }
+        }
+    }
+    title = bsgen.words.swap("(?i)[(\\[][^()\\[\\]]*(?:remaster|version|video|audio|lyric|mv|hd|4k|visuali[sz]er)[^()\\[\\]]*[)\\]]", title, "")
+    (bsgen.words.bare_ends(bsgen.words.tidy(title)), artist)
+}
+
+priv fn first_of(s: str) -> str {
+    let parts = s.split(",")
+    if parts.len() > 0 { parts[0].trim() } else { "" }
+}
+
+priv fn program() -> std.sys.Command needs { std.sys.Env } { std.sys.command(std.sys.Env.var_non_empty("BSGEN_YT_DLP") ?? "yt-dlp") }
+
+/// What a try came to: the song's file, or what went wrong.
+enum Got { File(str), Why(str) }
+
+/// yt-dlp may use Node.js too, from the version on that knows how.
+priv fn runtimes() -> bool needs { std.sys.Process, std.sys.Env } fails { NoVideo } {
+    let c = program()
+    std.sys.arg(mut c, "--version")
+    let r = std.sys.run_bytes(c, 10_000) catch { _ => fail NoVideo { why: "YouTube links need yt-dlp. Install it (https://github.com/yt-dlp/yt-dlp) and restart the app." } }
+    !(std.text.from_utf8_lossy(r.stdout).trim().cmp("2025.11.12") is .Less)
+}
+
+priv fn ask(url: str, folder: str, extra: [str]) -> Got needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { NoVideo } {
+    let common: Vec<str> = ["--ignore-config", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "20", "--format", "bestaudio/best"]
+    if runtimes()? { for a in ["--js-runtimes", "deno", "--js-runtimes", "node"] { common.push(a.clone()) } }
+    for a in extra { common.push(a.clone()) }
+    let c = program()
+    for a in common { std.sys.arg(mut c, a) }
+    for a in ["--dump-single-json", "--", url.clone()] { std.sys.arg(mut c, a) }
+    let r = std.sys.run_bytes(c, 64_000_000) catch { _ => return .Why("yt-dlp didn't start") }
+    let .Some(all) = bsgen.js.parse_bytes(r.stdout) else { return .Why(plain(r.stderr)) }
+    let info: view std.json.Value = all
+    let entries = bsgen.js.list(all, "entries")
+    if entries.len() > 0 { info = entries[0] }
+    let live = bsgen.js.text_or(info, "live_status", "")
+    if bsgen.js.flag(info, "is_live") || live == "is_live" || live == "is_upcoming" { fail NoVideo { why: "That's a live stream; only finished videos can be used." } }
+    let minutes = bsgen.js.num_or(info, "duration", 0.0) / 60.0
+    if minutes > MAX_MINUTES { fail NoVideo { why: "That video is ${bsgen.num.round_i(minutes)} minutes long; links can be up to ${MAX_MINUTES.to_i64()} minutes. For a longer song, upload the audio file instead." } }
+    let id = bsgen.js.text_or(info, "id", "")
+    let d = program()
+    for a in common { std.sys.arg(mut d, a) }
+    for a in ["--restrict-filenames", "--output", "$folder/%(extractor)s_%(id)s.%(ext)s", "--extract-audio", "--audio-format", "vorbis", "--audio-quality", "6", "--", url.clone()] { std.sys.arg(mut d, a) }
+    let s = std.sys.run_bytes(d, 64_000_000) catch { _ => return .Why("yt-dlp didn't start") }
+    if !(s.status is .Code { code: 0 }) { return .Why(plain(s.stderr)) }
+    for e in std.sys.Fs.list(folder) catch { _ => return .Why("no audio file came out") } {
+        if !std.text.contains(e.name, id) || !e.name.ends_with(".ogg") { continue }
+        let (title, artist) = song_tags(info)
+        retag("$folder/${e.name}", "$folder/tagged_${e.name}", title, artist)
+        return .File("$folder/${e.name}")
+    }
+    .Why("no audio file came out")
+}
+
+/// What a program said, without its colours.
+priv fn plain(said: [u8]) -> str { bsgen.words.swap("\\x1b\\[[0-9;]*m", std.text.from_utf8_lossy(said), "").trim() }
+
+/// Writes the song's name into its file. The song is used without it when that doesn't work.
+priv fn retag(path: str, tmp: str, title: str, artist: str) needs { std.sys.Process, std.sys.Fs } {
+    if title.len() == 0 { return }
+    let args: Vec<str> = ["-v", "error", "-y", "-i", path.clone(), "-vn", "-c:a", "copy", "-map_metadata", "-1", "-metadata:s:a:0", "title=$title"]
+    if artist.len() > 0 {
+        args.push("-metadata:s:a:0")
+        args.push("artist=$artist")
+    }
+    args.push(tmp.clone())
+    try {
+        let _ = bsgen.audio.ffmpeg(args)?
+        std.sys.Fs.rename(tmp, path)?
+    } catch { _ => std.sys.Fs.remove(tmp) ?? () }
+}
+
+/// Saves a video's sound in a folder and says where. The login (a browser's, or a cookies.txt) is only used when YouTube won't give the sound out without one.
+pub fn download(text: str, folder: str, browser: Option<str>, cookies: Option<str>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, bsgen.Watch } fails { NoVideo, std.sys.IoError } {
+    let .Some(url) = video_url(text) else { fail NoVideo { why: "That doesn't look like a YouTube link." } }
+    std.sys.Fs.make_dir_all(folder)?
+    let why = ""
+    match ask(url, folder, [])? {
+        .File(p) => return p.clone()
+        .Why(w) => why = w.clone()
+    }
+    if !bsgen.words.has(SIGN_IN, why) { fail NoVideo { why: "Couldn't get that video's audio, so add the audio file instead. ${why_not(why, .None)}" } }
+    // which login to try: what to say about it, and what to tell yt-dlp
+    let routes: Vec<(Option<str>, Vec<str>)> = []
+    let from = browser ?? std.sys.Env.var_non_empty("BSGEN_COOKIES_FROM_BROWSER") ?? ""
+    if cookies is .Some(file) {
+        routes.push((.None, ["--cookies", file.clone()]))
+    } else if from.len() > 0 {
+        let found = logins()
+        for x in found {
+            if !(x.state is .Ready) || from != "auto" && from != x.browser { continue }
+            let at = if x.profile is .Some(p) { "${x.browser}:$p" } else { x.browser.clone() }
+            routes.push((.Some(x.browser.clone()), ["--cookies-from-browser", at]))
+        }
+        if routes.len() == 0 && from == "auto" { fail NoVideo { why: "YouTube wants a sign-in before it gives out this video. ${no_login(found)}" } }
+        if routes.len() == 0 { routes.push((.Some(from.clone()), ["--cookies-from-browser", from.clone()])) }
+    }
+    if routes.len() == 0 { fail NoVideo { why: "YouTube wants a sign-in before it gives out this video. Set up the YouTube login and try again, or add the audio file instead." } }
+    bsgen.Watch.say("YouTube wants a sign-in, so trying again with your login")
+    let last: Option<str> = .None
+    for (used, extra) in routes {
+        bsgen.Watch.say(if used is .Some(b) { "using the login from ${browser_name(b)}" } else { "using the cookies.txt file" })
+        last = used.clone()
+        match ask(url, folder, extra)? {
+            .File(p) => return p.clone()
+            .Why(w) => why = w.clone()
+        }
+    }
+    fail NoVideo { why: "The YouTube login didn't work. ${why_not(why, last)}" }
+}

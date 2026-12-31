@@ -1,0 +1,103 @@
+namespace bsgen.song
+
+priv fn near(name: str, got: [f64], want: [f64], within: f64) -> u64 {
+    if got.len() != want.len() {
+        dbg("$name: ${got.len()} values, not ${want.len()}")
+        return 1
+    }
+    for i in 0..got.len() {
+        if (got[i] - want[i]).abs() > within {
+            dbg("$name: at $i ${got[i]}, not ${want[i]}")
+            return 1
+        }
+    }
+    0
+}
+
+priv fn numbers(v: std.json.Value, key: str) -> Vec<f64> { if v.get_view(key) is .Some(x) { bsgen.js.nums(x) } else { [] } }
+
+priv fn wide(xs: [f32]) -> Vec<f64> { [x.to_f64() for x in xs] }
+
+/// The made-up song the fixtures are about.
+pub fn made_up() -> Song needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.json.Bad, std.Malformed } {
+    let p = bsgen.golden.open("song")?
+    let about = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/song.json")?)?
+    Song { mel: Mel { data: bsgen.golden.list(p, "mel"), bands: 40, fps: bsgen.js.num_or(about, "fps", 0.0) }, beats: numbers(about, "beats"), offset: bsgen.js.num_or(about, "offset", 0.0) }
+}
+
+test "a song reads the same as in the original" {
+    provide { std.sys.SystemFs } {
+        let s = made_up()?
+        let p = bsgen.golden.open("song")?
+        let about = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/song.json")?)?
+        let bad: u64 = 0
+        let over = overview(s)
+        assert over.bar == bsgen.js.int_or(about, "bar", 0)
+        bad += near("overview", wide(over.data), wide(bsgen.golden.list(p, "overview")), 1e-4)
+        bad += near("beat_mel", wide(beat_mel(s.mel, s.beats, -3.2, 200, 12)), wide(bsgen.golden.list(p, "beat_mel")), 1e-4)
+        bad += near("tempo", wide(tempo_roll(s, 5500)), wide(bsgen.golden.list(p, "tempo")), 1e-5)
+        bad += near("hits", wide(hit_roll(.Some([5, 100, 101, 800]), -96)), wide(bsgen.golden.list(p, "hits")), 0.0)
+        bad += near("rel", [x.to_f64() for x in overview_rel(over.bar, 33)], wide(bsgen.golden.list(p, "rel")), 0.0)
+        bad += near("start", [song_start(s.mel)], [bsgen.js.num_or(about, "start", 0.0)], 1e-6)
+        bad += near("end", [song_end(s.mel)], [bsgen.js.num_or(about, "end", 0.0)], 1e-6)
+        let spans: Vec<(i64, i64)> = [(-8 + 8 * i, 8 * i) for i in 0i64..26]
+        let (act, long) = activity(s, spans)
+        bad += near("act", act, numbers(about, "act"), 2e-3)
+        bad += near("long", long, numbers(about, "dur"), 1e-9)
+        let want = numbers(about, "match")
+        let asked: [(i64, i64); 4] = [(0, 33), (4, 49), (0, 97), (0, 5)]
+        for i in 0..4 {
+            let (lo, b) = asked[i]
+            let got = memory_match(s, .Some(lo), b) ?? Match { beat: -1, sim: 0.0 }
+            bad += near("match $i", [got.beat.to_f64(), got.sim], [want[2 * i], want[2 * i + 1]], 1e-3)
+        }
+        bad += near("sec_to_beat", [sec_to_beat(x, s.beats) for x in [-1.0f64, 0.13, 3.3, 57.0, 130.0]], numbers(about, "sec_to_beat"), 1e-9)
+        bad += near("beat_to_sec", [beat_to_sec(x, s.beats) for x in [-2.0f64, 0.0, 3.3, 130.2, 240.0]], numbers(about, "beat_to_sec"), 1e-9)
+        assert bad == 0
+    }
+}
+
+/// The map of walk `i` of the rules' fixtures.
+pub fn walked(i: u64) -> Vec<bsgen.tokens.Event> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/rules.json")?)?
+    let ev: Vec<bsgen.tokens.Event> = []
+    let songs = bsgen.js.items(all)
+    for w in bsgen.js.list(songs[i], "windows") {
+        let line: Vec<u32> = [t.to_u32() for t in numbers(w, "tokens") if t >= 0.0]
+        ev.append_move(bsgen.tokens.decode(line, bsgen.js.int_or(w, "t0", 0)))
+    }
+    ev
+}
+
+priv fn flat(p: bsgen.pattern.Plan) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for r in p.rows {
+        out.push(r.level)
+        out.push(r.both)
+        out.push(r.wide)
+    }
+    out
+}
+
+test "the patterns of a map are read as in the original" {
+    provide { std.sys.SystemFs } {
+        let s = made_up()?
+        let p = bsgen.golden.open("song")?
+        let ev = walked(5)?
+        let bad: u64 = 0
+        bad += near("memory", wide(memory_roll(ev, 0)), wide(bsgen.golden.list(p, "roll")), 0.0)
+        let plan = bsgen.pattern.levels(ev)
+        bad += near("levels", flat(plan), wide(bsgen.golden.list(p, "levels")), 1e-3)
+        bad += near("levels2", flat(bsgen.pattern.levels(walked(7)?)), wide(bsgen.golden.list(p, "levels2")), 1e-3)
+        bad += near("plan roll", wide(bsgen.pattern.roll(.Some(plan), -192, 384, 8)), wide(bsgen.golden.list(p, "plan_roll")), 0.0)
+        let ticks: Vec<i64> = [e.tick for e in ev if e.kind == bsgen.tokens.NOTE]
+        for t in 0i64..375 { ticks.push(t * 24) }
+        ticks.sort()
+        ticks.dedup()
+        let rows = bsgen.pattern.plan_rows(ticks, s, 7.5, [1.0, 2.0]) ?? []
+        let all: Vec<f64> = []
+        for r in rows { all.append_copy(r) }
+        bad += near("plan rows", all, wide(bsgen.golden.list(p, "plan_rows")), 2e-3)
+        assert bad == 0
+    }
+}

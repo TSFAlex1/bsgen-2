@@ -1,0 +1,215 @@
+/// How long things take on this computer, and so about how long is left. How long one of each thing took is remembered in pace.json, so the
+/// guess for the next run is better than for the first.
+namespace bsgen.pace
+
+/// Seconds for one of each, before this computer has done any.
+const USUAL: [(str, f64); 7] = [("maps", 0.6), ("replays", 0.6), ("check_rhythm", 128.0), ("check_map", 160.0), ("check_player", 48.0), ("fakes", 64.0), ("critic", 120.0)]
+/// Songs a trainer checks its result on, and as many more, in time, to pick the best mixture with the original.
+pub const CHECKED: f64 = 100.0
+
+fn book() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/pace.json" }
+
+fn seen(key: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(b) = bsgen.paths.read(book()) else { return [] }
+    [x.to_owned() for x in bsgen.js.list(b, key)]
+}
+
+/// Adds what was just seen to the last few of its kind.
+pub fn remember(key: str, value: str) needs { std.sys.Fs, std.sys.Env } {
+    let o = bsgen.js.Obj.new()
+    let now: Vec<str> = []
+    if bsgen.paths.read(book()) is .Some(b) {
+        for k in bsgen.js.keys(b) {
+            if k == key { now = [x.encode() for x in bsgen.js.list(b, k)] } else if b.get_view(k) is .Some(v) { o.raw(k, v.encode()) }
+        }
+    }
+    now.push(value.clone())
+    if now.len() > 12 { now = now.view_of()[now.len() - 12..].to_vec() }
+    o.raw(key, bsgen.js.array(now))
+    std.sys.Fs.make_dir_all(bsgen.paths.home()) ?? ()
+    bsgen.paths.write(book(), o.done()) ?? ()
+}
+
+/// Seconds for one of these.
+pub fn one(key: str) -> f64 needs { std.sys.Fs, std.sys.Env } {
+    let xs: Vec<f64> = [x.as_f64() ?? 0.0 for x in seen("${key}_cpu")]
+    if xs.len() > 0 { return bsgen.num.median(xs) }
+    for (k, v) in USUAL { if k == key { return v } }
+    1.0
+}
+
+/// Seconds left of the step that is running. `phase` is "check" once the result is being tested, when a step can't be ended early any more.
+pub fn tell(left: f64, phase: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if std.sys.Env.var_non_empty("BSGEN2_TELL") is .Some(p) {
+        let o = bsgen.js.Obj.new()
+        o.num("left", bsgen.num.round_to(std.num.max(left, 0.0), 1))
+        o.num("at", bsgen.paths.now())
+        o.text("phase", phase)
+        bsgen.paths.write(p, o.done()) ?? ()
+    }
+}
+
+/// So many of something, one after the other.
+pub struct Count { key: str, total: f64, start: f64, after: f64, phase: str, from: f64, guess: f64 }
+
+pub fn Count.new(key: str, total: u64, start: u64, after: f64, phase: str) -> Count needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let guess = one(key)
+    tell((total - std.num.min(start, total)).to_f64() * guess + after, phase)
+    Count { key: key.clone(), total: total.to_f64(), start: start.to_f64(), after, phase: phase.clone(), from: bsgen.paths.now(), guess }
+}
+
+pub fn Count.at(mut c: Count, done: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bsgen.Watch } {
+    let n = done.to_f64() - c.start
+    if n <= 0.0 { return }
+    // the first few say little, so they only move the guess
+    let each = (bsgen.paths.now() - c.from + 3.0 * c.guess) / (n + 3.0)
+    let left = (c.total - done.to_f64()) * each + c.after
+    tell(left, c.phase)
+    c.from += bsgen.live.wait(.Some(left))
+}
+
+pub fn Count.done(c: Count, n: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let k = n.to_f64() - c.start
+    if k >= 5.0 && !(std.sys.Env.var_non_empty("BSGEN2_TELL") is .None) { remember("${c.key}_cpu", bsgen.js.number(bsgen.num.round_to((bsgen.paths.now() - c.from) / k, 3))) }
+}
+
+/// Seconds for the test at the end of training one of the models.
+pub fn checking(kind: str, songs: f64) -> f64 needs { std.sys.Fs, std.sys.Env } { songs * one("check_$kind") }
+
+/// What the last few maps took: seconds before the first note, then for each second of song the placing (by Map.work) and the rest.
+pub fn usual_map(played: bool) -> Option<[f64; 3]> needs { std.sys.Fs, std.sys.Env } {
+    let rows: Vec<Vec<f64>> = [bsgen.js.nums(x) for x in seen(if played { "map_played_cpu" } else { "map_cpu" })]
+    rows.retain({ r => r.len() == 3 })
+    if rows.len() == 0 { return .None }
+    .Some([bsgen.num.median([r[0] for r in rows]), bsgen.num.median([r[1] for r in rows]), bsgen.num.median([r[2] for r in rows])])
+}
+
+/// Seconds left as the running step last said, and what it is doing. Nothing if it hasn't said anything since then.
+pub fn told(since: f64) -> Option<(f64, str)> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(v) = bsgen.paths.read("${bsgen.paths.runs()}/progress.json") else { return .None }
+    let at = bsgen.js.num_or(v, "at", 0.0)
+    if at < since { return .None }
+    .Some((std.num.max(bsgen.js.num_or(v, "left", 0.0) - (bsgen.paths.now() - at), 0.0), bsgen.js.text_or(v, "phase", "work")))
+}
+
+fn of(given: [(str, i64)], key: str) -> f64 {
+    for g in given { if g.0 == key { return g.1.to_f64() } }
+    0.0
+}
+
+/// Seconds a training step takes with these options. `to_get` is how many maps or replays aren't here yet, as far as that is known.
+pub fn estimate(step: str, given: [(str, i64)], to_get: Option<u64>, missing: bool) -> f64 needs { std.sys.Fs, std.sys.Env } {
+    let (maps, replays, minutes) = (of(given, "maps"), of(given, "replays"), of(given, "minutes"))
+    let (songs, epochs) = (of(given, "songs"), of(given, "epochs"))
+    match step {
+        "data" => (if to_get is .Some(x) { x.to_f64() } else { maps }) * one("maps") + 5.0
+        "replays" => (if to_get is .Some(x) { x.to_f64() } else { replays }) * one("replays") + 5.0
+        "phrases" => minutes * 60.0 + checking("map", CHECKED)
+        "rhythm" | "map" | "player" => minutes * 60.0 + checking(step, CHECKED)
+        "check" => if missing { 5.0 } else { checking("rhythm", songs) + checking("map", songs) + checking("player", songs) }
+        "fakes" => songs * one("fakes")
+        "critic" => epochs * one("critic")
+        _ => 0.0
+    }
+}
+
+/// The time one map takes: up to the first note, placing the notes, and everything after.
+pub struct Map {
+    played: bool
+    usual: Option<[f64; 3]>
+    work: f64
+    /// The song's length.
+    pub seconds: Option<f64> = .None
+    first: Option<f64> = .None
+    last: Option<f64> = .None
+    placing: f64 = 0.0
+    again: bool = false
+    bars: Vec<(str, f64)> = []
+    plays: Vec<(str, f64)> = []
+    playing: Option<f64> = .None
+    est: Option<(f64, f64)> = .None
+}
+
+pub fn Map.new(levels: u64, tries: u64, drafts: u64, played: bool) -> Map needs { std.sys.Fs, std.sys.Env } {
+    Map { played, usual: usual_map(played), work: levels.to_f64() * std.num.max(tries, 1).to_f64().pow(0.7) * std.num.max(drafts, 1).to_f64().pow(0.5) }
+}
+
+fn share(xs: [(str, f64)]) -> f64 {
+    let s = 0.0f64
+    for x in xs { s += x.1 }
+    s
+}
+
+fn set(mut xs: Vec<(str, f64)>, name: str, f: f64) {
+    for x in mut xs {
+        if x.0 == name {
+            x.1 = f
+            return
+        }
+    }
+    xs.push((name.clone(), f))
+}
+
+pub fn Map.bar(mut m: Map, name: str, f: f64, now: f64) {
+    if m.first is .None {
+        m.first = .Some(now)
+        m.placing = now
+    }
+    let before = 0.0f64
+    for x in m.bars { if x.0 == name { before = x.1 } }
+    if f < before - 0.05 {
+        // some difficulties are made again, nearer the stars asked for
+        m.bars = []
+        m.placing = now
+        m.again = true
+    }
+    set(mut m.bars, name, f)
+}
+
+pub fn Map.play(mut m: Map, name: str, f: f64, now: f64) {
+    if m.playing is .None { m.playing = .Some(now) }
+    set(mut m.plays, name, f)
+}
+
+pub fn Map.ending(mut m: Map, now: f64) { if m.last is .None { m.last = .Some(now) } }
+
+fn Map.raw(m: Map, began: f64, levels: u64, now: f64) -> Option<f64> {
+    let u: Option<[f64; 3]> = if m.usual is .Some(x) && m.seconds is .Some(s) { .Some([x[0], x[1] * m.work * s, x[2] * s]) } else { .None }
+    if m.last is .Some(last) {
+        let f = share(m.plays) / std.num.max(levels, m.plays.len()).to_f64()
+        if f > 0.05 && f < 1.0 { return .Some((now - (m.playing ?? now)) / f * (1.0 - f)) }
+        return .Some(std.num.max((if u is .Some(x) { x[2] } else { 0.1 * (last - began) }) - (now - last), 3.0))
+    }
+    let .Some(first) = m.first else {
+        if u is .Some(x) { return .Some(std.num.max(x[0] - (now - began), 3.0) + x[1] + x[2]) }
+        return .None
+    }
+    let t = now - m.placing
+    let f = share(m.bars) / (if m.again { m.bars.len() } else { std.num.max(levels, m.bars.len()) }).to_f64()
+    let measured: Option<f64> = if f > 0.05 && t > 4.0 { .Some(t / f * (1.0 - f)) } else { .None }
+    if u is .Some(x) {
+        let guess = std.num.max(x[1] - (now - first), 0.0)
+        let trust = if measured is .None { 0.0 } else { std.num.min(f / 0.3, 1.0) }
+        return .Some(trust * (measured ?? 0.0) + (1.0 - trust) * guess + x[2])
+    }
+    if measured is .Some(x) { .Some(x + 0.1 * (now - began + x)) } else { .None }
+}
+
+/// Moves smoothly, so the number on the page doesn't jump about.
+pub fn Map.left(mut m: Map, began: f64, levels: u64, now: f64) -> Option<f64> {
+    let .Some(x) = m.raw(began, levels, now) else { return .None }
+    let y = x + 0.0
+    if m.est is .Some(e) {
+        let dt = now - e.1
+        let keep = 2.0f64.pow(-dt / 6.0)
+        y = keep * std.num.max(e.0 - dt, 0.0) + (1.0 - keep) * x
+    }
+    m.est = .Some((y, now))
+    .Some(y)
+}
+
+pub fn Map.finished(m: Map, began: f64, now: f64) needs { std.sys.Fs, std.sys.Env } {
+    if m.first is .Some(first) && m.last is .Some(last) && m.seconds is .Some(s) {
+        remember(if m.played { "map_played_cpu" } else { "map_cpu" }, bsgen.js.numbers([bsgen.num.round_to(first - began, 2), bsgen.num.round_to((last - first) / m.work / s, 5), bsgen.num.round_to((now - last) / s, 5)]))
+    }
+}

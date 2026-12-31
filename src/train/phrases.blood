@@ -1,0 +1,281 @@
+/// Teaches the map model to prefer what a person mapped over what it would have written itself, whole phrases at a time.
+///
+/// Learning to guess a mapper's next note never shows a model its own habits. Here it continues people's maps from thousands of places, and
+/// each time its 32 beats are put next to the person's: same song, same hits, same notes before. Training raises the person's phrase against its
+/// own, and the clumsier of its drafts is the one it is moved away from. (This is direct preference optimisation with the model as its own
+/// opponent.) Ordinary training runs along so that nothing already learned is lost.
+///
+/// Each round starts from the best model so far, writes new drafts with it, trains, and compares the result with the best so far on songs kept
+/// back from training. Only a round that comes out ahead is kept, so more time can't make the model worse.
+namespace bsgen.train
+
+pub struct PhrasePlan {
+    pub data: str
+    pub out: str
+    pub init: Option<str> = .None
+    /// For all rounds together.
+    pub minutes: f64 = 240.0
+    pub rounds: u64 = 3
+    pub batch: u64 = 4
+    pub accum: u64 = 2
+    pub rate: f64 = 0.000005
+    pub beta: f64 = 0.1
+    /// How much ordinary training runs along.
+    pub anchor: f64 = 1.0
+    /// At most this many steps a round, 0 for as many as fit.
+    pub steps: u64 = 0
+    pub eval_every: f64 = 15.0
+    /// Songs each round is judged on.
+    pub songs: u64 = 40
+}
+
+/// A difficulty and what the model wrote in some of its places.
+struct Drafted { d: bsgen.maps.Diff, all: Vec<bsgen.fakes.Phrase> }
+
+/// The person's phrase and the model's own, after the same notes.
+pub struct Two { pub human: Window, pub own: Window }
+
+fn two_of(data: str, x: Drafted, k: u64, a: bsgen.sample.Author, train: bool, seed: u64) -> Option<Two> needs { std.sys.Fs } {
+    let .Some(file) = song_of(data, x.d) else { return .None }
+    let rng = std.rand.seeded(seed)
+    let ev = bsgen.meaning.in_order(human_events(file.levels[0], x.d.offset))
+    let ph: view bsgen.fakes.Phrase = x.all[k]
+    let new0 = (ph.b + CONTEXT) * TICKS
+    // the clumsiest of its drafts
+    let own: view Vec<bsgen.tokens.Event> = ph.drafts[bsgen.num.argmax([b + 0.000001 * rng.unit() for b in ph.bad])]
+    let model: Vec<bsgen.tokens.Event> = [e for e in ev if e.tick < new0]
+    model.append_move([e for e in own if e.tick < new0 + WINDOW * TICKS])
+    if train && rng.unit() < 0.3 {
+        ev = mirror(ev)
+        model = mirror(model)
+    }
+    let c = cond_of(x.d, a, train, mut rng)
+    let audio = inputs(a.model.shape, ev, along(file, x.d.offset), ph.b, train, mut rng)
+    .Some(Two { human: phrase_window(ev, ph.b * TICKS, c, audio), own: phrase_window(model, ph.b * TICKS, c, audio) })
+}
+
+fn phrase_window(ev: [bsgen.tokens.Event], t0: i64, c: bsgen.tokens.Cond, audio: bsgen.map_model.Audio) -> Window {
+    let tk = bsgen.tokens.encode(ev, t0, c)
+    if tk.len() > MAX_TOKENS { tk.truncate(MAX_TOKENS) }
+    Window { audio: audio.clone(), mask: loss_mask(tk, t0), tokens: tk }
+}
+
+fn all_two(data: str, xs: [Drafted], at: Vec<(u64, u64)>, a: bsgen.sample.Author, train: bool, mut rng: std.rand.Rng) -> Vec<Two> needs { std.sys.Fs, std.tasks.Tasks } {
+    let want: Vec<(u64, u64, u64)> = [(p.0, p.1, rng.next()) for p in at]
+    let out: Vec<Two> = []
+    for x in move std.tasks.par_map(want, { p => two_of(data, xs[p.0], p.1, a, train, p.2) }) { match move x { .Some(y) => out.push(y), .None => () } }
+    out
+}
+
+/// How likely the model finds a phrase, as a log.
+fn belief(m: bsgen.map_model.MapModel, mut g: bsgen.nn.Graph, w: Window) -> f64 needs { std.tasks.Tasks } { -learn_window(m, mut g, w, 0.0, .None).0 }
+
+/// The loss of one pair. What follows for the model lies in the two graphs, `by` times.
+pub fn learn_two(m: bsgen.map_model.MapModel, mut gh: bsgen.nn.Graph, mut go: bsgen.nn.Graph, x: Two, before: (f64, f64), beta: f64, anchor: f64, by: f64) -> f64 needs { std.tasks.Tasks } {
+    let (yh, sh, lh) = heard(m, mut gh, x.human)
+    let (yo, so, lo) = heard(m, mut go, x.own)
+    let ahead = (-lh - before.0) - (-lo - before.1)
+    let n = std.num.max(total(x.human.mask.view_of()[1..]), 1.0)
+    let pull = beta * sigmoid(-beta * ahead)
+    for v in mut sh { v = (v.to_f64() * by * (pull + anchor / n)).to_f32() }
+    for v in mut so { v = (v.to_f64() * by * -pull).to_f32() }
+    gh.backward(m.p, yh, sh)
+    go.backward(m.p, yo, so)
+    doubt(beta * ahead, 1.0) + anchor * lh / n
+}
+
+/// The scores of a phrase, what would raise its surprise, and the surprise.
+fn heard(m: bsgen.map_model.MapModel, mut g: bsgen.nn.Graph, w: Window) -> (bsgen.nn.Id, Vec<f32>, f64) needs { std.tasks.Tasks } {
+    g.clear()
+    let far = m.encode(mut g, w.audio)
+    let y = m.decode(mut g, far, w.tokens.view_of()[..w.tokens.len() - 1].to_vec(), 1)
+    let (sum, seed) = surprise(g.value(y), g.cols(y), w.tokens.view_of()[1..], w.mask.view_of()[1..], 1.0)
+    (y, seed, sum)
+}
+
+/// The gradients of two graphs together.
+fn both(move a: Vec<Vec<f32>>, b: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
+    while a.len() < b.len() { a.push([]) }
+    for i in 0..b.len() {
+        if a[i].len() == 0 { a[i] = b[i].clone() } else if b[i].len() > 0 { bsgen.nn.add(mut a[i], b[i]) }
+    }
+    a
+}
+
+/// The part of the unseen pairs where the model moved towards the person's phrase, and its surprise at people's notes per token.
+fn test_two(m: bsgen.map_model.MapModel, held: [Two], before: [(f64, f64)]) -> (f64, f64) needs { std.tasks.Tasks } {
+    let g = bsgen.nn.Graph.new(false)
+    let (moved, sum, n) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..held.len() {
+        let h = belief(m, mut g, held[i].human)
+        let o = belief(m, mut g, held[i].own)
+        if h - before[i].0 > o - before[i].1 { moved += 1.0 }
+        sum -= h
+        n += total(held[i].human.mask.view_of()[1..])
+    }
+    (moved / std.num.max(held.len(), 1).to_f64(), sum / std.num.max(n, 1.0))
+}
+
+fn draft_one(data: str, w: bsgen.fakes.Writer, d: bsgen.maps.Diff, windows: u64, seed: u64, table: Option<bsgen.playtest.Table>) -> Option<Drafted> needs { std.sys.Fs, std.tasks.Tasks, bsgen.Watch } {
+    let .Some(file) = song_of(data, d) else { return .None }
+    let all = bsgen.fakes.phrases(w, file, d, windows, 2, seed, table.clone()) catch { _ => return .None }
+    if all.len() == 0 { .None } else { .Some(Drafted { d: d.clone(), all }) }
+}
+
+/// Lets the model go on in people's maps until the time is over.
+fn draft(data: str, rows: Vec<bsgen.maps.Diff>, w: bsgen.fakes.Writer, minutes: f64, seed: u64, windows: u64, log: Log, whole: bsgen.live.Clock, after: f64) -> Vec<Drafted> needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } {
+    let table = bsgen.maps.moves()
+    let out: Vec<Drafted> = []
+    let from = bsgen.paths.now()
+    let done: u64 = 0
+    let said: u64 = 0
+    let step = std.num.max(std.tasks.Tasks.width(), 1)
+    while done < rows.len() {
+        let some = rows.view_of()[done..std.num.min(done + step, rows.len())].to_vec()
+        for x in move std.tasks.par_map(some, { d => draft_one(data, w, d, windows, seed, table) }) { match move x { .Some(y) => out.push(y), .None => () } }
+        done += some.len()
+        from += bsgen.live.wait(.Some(whole.left() * 60.0 + after))
+        let part = (bsgen.paths.now() - from) / 60.0 / std.num.max(minutes, 0.001)
+        if done / 10 > said {
+            said = done / 10
+            let got: u64 = 0
+            for x in out { got += x.all.len() }
+            log.put([("event", s("draft")), ("phrases", "$got"), ("songs", "$done"), ("part", n(std.num.min(part, 1.0)))])
+            bsgen.pace.tell(whole.left() * 60.0 + after, "work")
+        }
+        if bsgen.live.over() || part >= 1.0 { break }
+    }
+    out
+}
+
+fn places_in(xs: [Drafted]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..xs.len() { for k in 0..xs[i].all.len() { out.push((i, k)) } }
+    out
+}
+
+/// One round of training; the new model goes to `to`.
+fn one_round(o: PhrasePlan, rate: f64, start: str, xs: [Drafted], held: [Drafted], minutes: f64, to: str, log: Log, turn: u64, mut whole: bsgen.live.Clock, after: f64) needs { std.sys.Host, std.tasks.Tasks, bsgen.Watch } fails { CantTrain, std.sys.IoError } {
+    let a = open_author(start)?
+    let old = bsgen.sample.load(start) catch { _ => fail unread("map model at $start") }
+    let rng = std.rand.seeded(turn)
+    let tests = all_two(o.data, held, places_in(held), a, false, mut rng)
+    let quiet = bsgen.nn.Graph.new(false)
+    let was: Vec<(f64, f64)> = []
+    for x in tests { was.push((belief(old.model, mut quiet, x.human), belief(old.model, mut quiet, x.own))) }
+    let avg = Average.new(a.model.p, 0.99)
+    let opt = Adam { base: rate }
+    let clock = bsgen.live.Clock.new(minutes, 0.0, .Some((o.rounds - turn + 1).to_f64()))
+    let seen = bsgen.paths.now()
+    let gh = bsgen.nn.Graph.new(true)
+    let go = bsgen.nn.Graph.new(true)
+    let every = places_in(xs)
+    let order: Vec<u64> = []
+    let run: Vec<f64> = []
+    let step: u64 = 0
+    loop {
+        for _ in 0..o.accum {
+            if order.len() < o.batch { order = mixed_up(every.len(), mut rng) }
+            let at: Vec<(u64, u64)> = []
+            for _ in 0..o.batch { at.push(every[order.pop() ?? break]) }
+            let items = all_two(o.data, xs, at, a, true, mut rng)
+            let sum = 0.0f64
+            for x in items {
+                let before = (belief(old.model, mut quiet, x.human), belief(old.model, mut quiet, x.own))
+                sum += learn_two(a.model, mut gh, mut go, x, before, o.beta, o.anchor, 1.0 / (std.num.max(items.len(), 1) * o.accum).to_f64())
+            }
+            run.push(sum / std.num.max(items.len(), 1).to_f64())
+        }
+        let lost = bsgen.live.wait(.Some(whole.left() * 60.0 + after))
+        whole.skip(lost)
+        clock.skip(lost)
+        let part = clock.part(.None)
+        if o.steps > 0 { part = std.num.min(std.num.max(part, (step + 1).to_f64() / o.steps.to_f64()), 1.0) }
+        opt.step(mut a.model.p, both(gh.take_grads(), go.take_grads()), part)
+        avg.update(a.model.p)
+        step += 1
+        if step % 10 == 0 {
+            log.put([("event", s("train")), ("round", "$turn"), ("step", "$step"), ("loss", n(recent(run, 40))), ("lr", bsgen.js.number(rate * schedule((part * 10000.0).floor(), 10000.0))), ("part", n(part))])
+            bsgen.pace.tell(whole.left() * 60.0 + after, "work")
+        }
+        if part >= 1.0 || bsgen.paths.now() - seen > o.eval_every * 60.0 {
+            avg.swap(mut a.model.p)
+            let (moved, nll) = test_two(a.model, tests, was)
+            log.put([("event", s("eval")), ("round", "$turn"), ("step", "$step"), ("moved", n(moved)), ("held", n(nll))])
+            if part >= 1.0 {
+                save(to, a.model.p, with_facts(a.model.about, [("step", "$step")]))?
+                return
+            }
+            avg.swap(mut a.model.p)
+            seen = bsgen.paths.now()
+        }
+    }
+}
+
+fn songs_in(rows: [bsgen.maps.Diff]) -> u64 {
+    let ids: Set<str> = Set.new()
+    for d in rows { ids.insert(d.id.clone()) }
+    ids.len()
+}
+
+fn move_model(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } { for tail in [".json", ".safetensors"] { std.sys.Fs.rename(from.replace(".safetensors", tail), to.replace(".safetensors", tail))? } }
+
+/// Gives how many rounds were kept; then `best.safetensors` is the new map model.
+pub fn train_phrases(o: PhrasePlan) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped, bsgen.check.Trouble } {
+    let best = if o.init is .Some(p) { p } else { bsgen.hub.start("map")? }
+    let rows = bsgen.maps.split(o.data, "train")
+    let val = bsgen.maps.split(o.data, "val")
+    if songs_in(rows) < 50 || songs_in(val) < 8 { fail CantTrain { why: "This needs more maps. Download at least a few hundred first." } }
+    let log = Log.new(o.out)?
+    log.put([("event", s("start")), ("device", s("cpu")), ("train", "${rows.len()}"), ("start", s(best)), ("rounds", "${o.rounds}")])
+    let clock = bsgen.live.Clock.new(o.minutes, 0.0, .None)
+    let after = bsgen.pace.checking("map", bsgen.pace.CHECKED)
+    let begun = bsgen.paths.now().to_u64()
+    let rate = o.rate
+    let kept: u64 = 0
+    let misses: u64 = 0
+    for turn in 1..o.rounds + 1 {
+        let left = clock.left()
+        let each = left / (o.rounds - turn + 1).to_f64()
+        if left < 3.0 || bsgen.live.over() { break }
+        // other songs when it is run again
+        let rng = std.rand.seeded(begun * 100 + turn)
+        let w = bsgen.fakes.writer(best)?
+        let held = draft(o.data, bsgen.fakes.choose(val, 40, 5), w, each * 0.05, turn, 2, log, clock, after)
+        let some = draft(o.data, [rows[i].clone() for i in mixed_up(rows.len(), mut rng)], w, each * 0.4, turn, 4, log, clock, after)
+        // nothing was learned in this round yet
+        if bsgen.live.over() { break }
+        let (many, few) = (places_in(some).len(), places_in(held).len())
+        log.put([("event", s("round")), ("round", "$turn"), ("phrases", "$many"), ("held", "$few")])
+        if many < o.batch || few == 0 { fail CantTrain { why: "Too few phrases were written in this time. Give it more minutes." } }
+        let new = "${o.out}/new.safetensors"
+        one_round(o, rate, best, some, held, each * 0.4, new, log, turn, mut clock, after)?
+        let steps = bsgen.check.Steps {}
+        let f = bsgen.check.far("map", o.data, bsgen.check.songs_for(o.data, o.songs, .None, bsgen.check.CHOOSING), [bsgen.check.Version { name: "earlier", path: best.clone() }, bsgen.check.Version { name: "new", path: new.clone() }], mut steps)?
+        let cost: Vec<Vec<f64>> = [[f.far[i][k] + bsgen.check.RULE_COST * f.broken[i][k] for k in 0..f.far[i].len()] for i in 0..2u64]
+        let got = bsgen.check.verdict(f.what, cost[0], cost[1], bsgen.check.looks())
+        let ahead = if got.change is .Some(c) { c.mean < 0.0 && got.word != "worse" } else { false }
+        log.put([("event", s("compare")), ("round", "$turn"), ("best", if cost[0].len() > 0 { n(bsgen.num.mean(cost[0])) } else { "null" }), ("new", if cost[1].len() > 0 { n(bsgen.num.mean(cost[1])) } else { "null" }), ("verdict", s(got.word)), ("kept", if ahead { "true" } else { "false" })])
+        if ahead {
+            best = "${o.out}/best.safetensors"
+            move_model(new, best)?
+            kept += 1
+            misses = 0
+            continue
+        }
+        for tail in [".json", ".safetensors"] { std.sys.Fs.remove(new.replace(".safetensors", tail)) ?? () }
+        misses += 1
+        rate /= 2.0
+        if misses == 2 {
+            bsgen.Watch.say("Two rounds in a row brought nothing more, so this stops here.")
+            break
+        }
+    }
+    log.put([("event", s("done")), ("kept", "$kept")])
+    if kept == 0 {
+        bsgen.Watch.say("No round wrote better phrases than the model it started from, so nothing changes.")
+        return 0
+    }
+    bsgen.paths.write("${o.out}/result.json", "{\"rounds\":$kept,\"maps\":${rows.len()}}")?
+    kept
+}

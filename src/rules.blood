@@ -1,0 +1,1168 @@
+/// The rules a map is written under. Before every token they say which ones make sense: hands that swing back and forth, blocks a
+/// saber can reach, no block in a wall, no bomb nobody can dodge. They also say what to steer away from, such as endless loops.
+namespace bsgen.rules
+
+const TICKS: i64 = bsgen.tokens.TICKS
+const CELLS: u64 = 12
+const DIRS: u64 = 9
+const ALL_CELLS: u64 = 4095
+const ALL_DIRS: u64 = 511
+const FLOOR: u64 = 15
+
+/// Sets of cut directions, a bit for each: what each hand cuts forehand and backhand, how a map may open, down and up.
+const FOREHAND: [u64; 2] = [0b111001010, 0b111000110]
+const BACKHAND: [u64; 2] = [0b100110101, 0b100111001]
+const OPENING: u64 = 0b111000010
+const DOWN: u64 = 0b011000010
+const UP: u64 = 0b000110001
+/// The two lanes of each hand.
+const HAND_COLS: [u64; 2] = [0b0011, 0b1100]
+const DIR_ANGLE: [i64; 8] = [180, 0, 270, 90, 225, 135, 315, 45]
+
+const SLIDE_TURN: i64 = 45
+const MAX_STACK: i64 = 4
+const NO_NOTE: i64 = 108
+
+const ARC_CAP: f64 = 0.2
+const ARC_SPAN: i64 = 16
+const ARC_PAIR_PEN: f64 = 2.5
+const ARC_CHAIN_PEN: f64 = 1.0
+
+const LOOP_PERIODS: u64 = 32
+const LOOP_MATCH: f64 = 0.85
+const LOOP_PENALTY: f64 = 4.0
+const VARIETY_BEATS: i64 = 16
+const VARIETY_NOTES: u64 = 32
+const VARIETY_FLOOR: u64 = 12
+const VARIETY_PENALTY: f64 = 0.75
+const DRY_BASE: f64 = 1.75
+const DRY_ALLOWED: u64 = 6
+const DRY_WINDOW: u64 = 512
+const DRY_GROW: u64 = 8
+
+const DOUBLE_SHARE: f64 = 0.35
+const DOUBLE_FROM: i64 = 64
+const DOUBLE_PUSH: f64 = 2.0
+const DOUBLE_MAX: f64 = 4.0
+const DOUBLE_FLOOR_PUSH: f64 = 2.0
+const DOUBLE_FLOOR_MAX: f64 = 3.0
+const AIR_RATE: f64 = 0.02
+const AIR_FROM: i64 = 40
+const AIR_PUSH: f64 = 1.0
+const AIR_MAX: f64 = 3.0
+const AIR_ANY_PUSH: f64 = 10.0
+const AIR_ANY_MAX: f64 = 8.0
+const CROSS_PRIOR: f64 = 40.0
+const PAIR_PRIOR: f64 = 20.0
+const CROSS_PUSH: f64 = 1.5
+const CROSS_MAX: f64 = 4.0
+const FLOOR_EVERY: i64 = 768
+const HOLD_FROM: f64 = 16.0
+const HOLD_GROW: f64 = 16.0
+const HOLD_MAX: f64 = 3.0
+
+priv fn turn(a: i64, b: i64) -> i64 { std.i64.abs(bsgen.num.floor_mod(a - b + 180, 360) - 180) }
+priv fn has(set: u64, i: u64) -> bool { set >> i & 1 == 1 }
+priv fn lane(cell: u64) -> u64 { cell % 4 }
+
+/// The direction from one cell to another, in the degrees of `DIR_ANGLE`.
+priv fn move_angle(a: u64, b: u64) -> f64 {
+    let x = lane(b).to_i64() - lane(a).to_i64()
+    let y = (a / 4).to_i64() - (b / 4).to_i64()
+    bsgen.num.fmod(std.f64.atan2(x.to_f64(), y.to_f64()) * 180.0 / std.f64.PI, 360.0)
+}
+
+/// Whether the saber that cuts `cell` in direction `d` has just come through its neighbour `other`.
+priv fn comes_through(cell: u64, other: u64, d: u64) -> bool {
+    if d == 8 { return false }
+    let x = std.i64.abs(lane(cell).to_i64() - lane(other).to_i64())
+    let y = std.i64.abs((cell / 4).to_i64() - (other / 4).to_i64())
+    std.num.max(x, y) == 1 && bsgen.checks.turn(move_angle(cell, other), (DIR_ANGLE[d] + 180).to_f64()) < 1.0
+}
+
+/// Two blocks in an outer lane, cut apart outwards: the sabers touch as they start.
+priv fn split_touch(cell: u64, d: u64, other: u64, od: u64) -> bool {
+    if lane(cell) != lane(other) || (lane(cell) != 0 && lane(cell) != 3) || (cell / 4 + 1 != other / 4 && other / 4 + 1 != cell / 4) { return false }
+    let low = if cell < other { d } else { od }
+    let high = if cell < other { od } else { d }
+    if lane(cell) == 0 { low == 6 && high == 4 } else { low == 7 && high == 5 }
+}
+
+priv fn build_clash() -> [bool; 11664] {
+    let out: [bool; 11664] = [false; 11664]
+    for i in 0..11664 {
+        let c = i / 972
+        let d = i / 108 % 9
+        let o = i / 9 % 12
+        let od = i % 9
+        let x = lane(c).to_i64()
+        let y = (c / 4).to_i64()
+        let ox = lane(o).to_i64()
+        let oy = (o / 4).to_i64()
+        out[i] = comes_through(c, o, d) || comes_through(o, c, od) || bsgen.checks.clap(x, y, d.to_i64(), ox, oy, od.to_i64())
+            || bsgen.checks.in_path(x, y, d.to_i64(), ox, oy, od.to_i64()) || split_touch(c, d, o, od)
+    }
+    out
+}
+
+/// Whether a block (cell and direction) of one hand clashes with a block of the other.
+const CLASH: [bool; 11664] = build_clash()
+
+priv fn build_slide() -> [bool; 1152] {
+    let out: [bool; 1152] = [false; 1152]
+    for i in 0..1152 { out[i] = bsgen.checks.turn(move_angle(i / 96, i / 8 % 12), DIR_ANGLE[i % 8].to_f64()) <= SLIDE_TURN.to_f64() }
+    out
+}
+
+/// Whether a saber going in a direction gets from one cell to another.
+const SLIDE_OK: [bool; 1152] = build_slide()
+
+/// The cell an arrow points to, -1 for none.
+priv fn build_step() -> [i64; 108] {
+    let out: [i64; 108] = [-1; 108]
+    for i in 0..108 {
+        let d = (i % 9).to_i64()
+        if d == 8 { continue }
+        let (dx, dy) = bsgen.tokens.dir_step(d)
+        let x = lane(i / 9).to_i64() + dx
+        let y = (i / 36).to_i64() + dy
+        if x >= 0 && x < 4 && y >= 0 && y < 3 { out[i] = y * 4 + x }
+    }
+    out
+}
+
+const STEP_CELL: [i64; 108] = build_step()
+
+/// The cells a wall fills, the cells it keeps notes out of, and the two middle lanes it closes at head height.
+@derive(Copy)
+pub struct WallCells {
+    pub cells: u64
+    pub lanes: u64
+    pub head: u64
+}
+
+pub fn wall_cells(shape: i64) -> WallCells {
+    let (x, y, w, h) = bsgen.tokens.shape_of(shape)
+    let at_head = y <= 1 && y + h >= 2
+    let out = WallCells { cells: 0, lanes: 0, head: 0 }
+    let shut: u64 = 0
+    for lx in 0i64..4 {
+        if lx < x || lx >= x + w { continue }
+        shut |= 1u64 << lx.to_u64()
+        for ly in 0i64..3 {
+            // older games only know walls from the floor up and walls to duck under
+            if (ly >= y && ly < y + h) || ly == 2 || (y == 0 && h >= 3) { out.cells |= 1u64 << (ly * 4 + lx).to_u64() }
+        }
+        if at_head && lx == 1 {
+            shut |= 0b0011
+            out.head |= 1
+        }
+        if at_head && lx == 2 {
+            shut |= 0b1100
+            out.head |= 2
+        }
+    }
+    out.lanes = shut | shut << 4 | shut << 8
+    out
+}
+
+priv fn build_walls() -> [WallCells; 480] {
+    let out: [WallCells; 480] = [WallCells { cells: 0, lanes: 0, head: 0 }; 480]
+    for i in 0..480 { out[i] = wall_cells(i.to_i64()) }
+    out
+}
+
+const WALLS: [WallCells; 480] = build_walls()
+
+/// How much more likely an arc is for how the two notes lie: by the turn between them and the layers it climbs.
+priv fn arc_shape(from: u64, to: u64) -> f64 {
+    let a = from % 9
+    let b = to % 9
+    let by_turn: f64 = if a == 8 || b == 8 { 0.0 } else {
+        match turn(DIR_ANGLE[b], DIR_ANGLE[a]) {
+            90 => 1.5
+            135 => -0.09
+            180 => -0.27
+            _ => 0.0
+        }
+    }
+    let rows = std.i64.abs((from / 36).to_i64() - (to / 36).to_i64())
+    let by_rows: f64 = if rows == 0 { 0.14 } else if rows == 1 { 0.23 } else { -0.46 }
+    bsgen.num.round_to(by_turn + by_rows, 3)
+}
+
+/// What a map is written under. Gaps and spans are in ticks; 0 turns a rule off.
+pub struct Setup {
+    /// The tick the window ends at.
+    pub end: i64
+    pub swings: bool = true
+    /// The kinds of objects allowed, as the `OBJ_` bits of `bsgen.tokens`.
+    pub objects: i64 = 7
+    /// Beats a pattern may go round before it is pushed away.
+    pub max_loop: i64 = 16
+    /// How long notes stay out of the lanes behind a wall.
+    pub behind: i64 = 24
+    pub dry: f64 = 0.0
+    pub turn: f64 = 0.0
+    /// The ticks a repeat of the song is copied from, which do not count as repeating oneself.
+    pub copy: Option<(i64, i64)> = .None
+    pub hold: f64 = 0.0
+    /// The ticks notes go on, when the rhythm is already chosen.
+    pub times: Option<Vec<i64>> = .None
+    pub double_gap: i64 = 0
+    pub cell_gap: i64 = 0
+    pub swing_gap: i64 = 12
+    pub uncross: bool = false
+    pub near_gap: i64 = 0
+    pub wall_gap: i64 = 0
+    pub vision_gap: i64 = 0
+    pub slide_gap: i64 = 0
+    pub floor_rate: i64 = 0
+    pub floor_min: i64 = 0
+    pub floor_far: i64 = 0
+    pub fast_cap: i64 = 0
+    pub fast_gap: i64 = 0
+    pub fast_span: i64 = 0
+    pub air_cue: i64 = 0
+    pub hand_cap: i64 = 0
+    pub hand_gap: i64 = 0
+    pub hand_span: i64 = 0
+    pub air_any: i64 = 0
+    pub double_floor: i64 = 0
+    pub cross_gap: i64 = 0
+    pub cross_rate: i64 = 0
+    pub pair_off: i64 = 0
+    pub pair_crossed: i64 = 0
+    pub stair_gap: i64 = 0
+}
+
+/// A token to make less likely, and by how much.
+@derive(Copy)
+pub struct Push {
+    pub token: u64
+    pub amount: f64
+}
+
+/// A block and how long after the last one it came.
+@derive(Copy, Eq)
+struct Sym {
+    hand: i64
+    cell: i64
+    dir: i64
+    gap: i64
+}
+
+/// A block that would carry on a pattern, at the tick it would be on.
+@derive(Copy)
+struct Expect {
+    tick: i64
+    sym: Sym
+    amount: f64
+}
+
+priv fn code_of(s: Sym) -> i64 { ((s.hand * 12 + s.cell) * 9 + s.dir) * 1_000_000 + s.gap }
+priv fn token_of(s: Sym) -> u64 { bsgen.tokens.note(s.hand.to_u64(), s.cell.to_u64(), s.dir.to_u64()) }
+
+/// Notices a map going in circles.
+struct Loops {
+    limit: i64
+    dry: f64
+    copy: Option<(i64, i64)>
+    sym: Vec<Sym>
+    ticks: Vec<i64>
+    codes: Vec<i64>
+    expect: Vec<Expect>
+    overused: Vec<Push>
+    repeats: Vec<Expect>
+    stale: bool
+}
+
+priv fn add_sym(mut l: Loops, tick: i64, hand: i64, cell: i64, dir: i64, look: bool) {
+    let n = l.ticks.len()
+    let s = Sym { hand, cell, dir, gap: if n > 0 { tick - l.ticks[n - 1] } else { 0 } }
+    l.sym.push(s)
+    l.ticks.push(tick)
+    l.codes.push(code_of(s))
+    if l.sym.len() > std.num.max(4 * LOOP_PERIODS, DRY_WINDOW) + 64 {
+        l.sym.drop_front(64)
+        l.ticks.drop_front(64)
+        l.codes.drop_front(64)
+    }
+    l.stale = l.dry > 0.0
+    l.expect.clear()
+    l.overused.clear()
+    if look { find_loops(mut l) }
+}
+
+priv fn find_loops(mut l: Loops) {
+    l.expect.clear()
+    l.overused.clear()
+    let n = l.ticks.len()
+    if l.limit <= 0 || n == 0 { return }
+    let tick = l.ticks[n - 1]
+    let since = bsgen.num.search_right_i(l.ticks, tick - VARIETY_BEATS * TICKS)
+    let recent: Vec<u64> = []
+    for i in since..n {
+        let k = token_of(l.sym[i])
+        if !recent.contains(k) { recent.push(k) }
+    }
+    if n - since >= VARIETY_NOTES && recent.len() < VARIETY_FLOOR {
+        let amount = VARIETY_PENALTY * (VARIETY_FLOOR - recent.len()).to_f64()
+        for k in recent { l.overused.push(Push { token: k, amount }) }
+    }
+    let first = bsgen.num.search_left_i(l.ticks, tick - l.limit)
+    if n - first < 4 { return }
+    for p in 1..LOOP_PERIODS + 1 {
+        if n - first < 2 * p || first < p { continue }
+        let same: u64 = 0
+        for i in first..n { if l.codes[i] == l.codes[i - p] { same += 1 } }
+        if same.to_f64() / (n - first).to_f64() < LOOP_MATCH { continue }
+        let start = first
+        while start > p && l.sym[start - 1] == l.sym[start - 1 - p] { start -= 1 }
+        let over = (tick - l.ticks[start - p] - l.limit).to_f64() / TICKS.to_f64()
+        let s = l.sym[n - p]
+        l.expect.push(Expect { tick: tick + s.gap, sym: s, amount: LOOP_PENALTY + std.num.max(over, 0.0) })
+    }
+}
+
+/// Every block that would make the last notes a longer copy of something earlier.
+priv fn find_repeats(l: Loops) -> Vec<Expect> {
+    let m = l.codes.len()
+    let n = std.num.min(m, DRY_WINDOW)
+    if n <= DRY_ALLOWED { return [] }
+    let s = l.codes.view_of()[m - n..]
+    let alive: Vec<u64> = [i for i in 0..n - 1]
+    let length: Vec<u64> = Vec.filled(n - 1, 0)
+    for k in 0..DRY_ALLOWED + DRY_GROW {
+        if k > n - 1 { break }
+        let now = s[n - 1 - k]
+        alive.retain({ a => a >= k && s[a - k] == now })
+        if alive.len() == 0 { break }
+        for a in alive { length[a] += 1 }
+    }
+    let best: Vec<Expect> = []
+    let last = l.ticks[m - 1]
+    for j in 0..n - 1 {
+        if length[j] < DRY_ALLOWED { continue }
+        if l.copy is .Some((from, to)) {
+            let t = l.ticks[m - n + j]
+            if from <= t && t < to { continue }
+        }
+        let sym = l.sym[m - n + j + 1]
+        let amount = std.num.max(0.0, l.dry * std.f64.pow(DRY_BASE, (length[j] - DRY_ALLOWED).to_f64()))
+        match best.find_index({ e => e.sym == sym }) {
+            .Some(i) => { best[i].amount = std.num.max(best[i].amount, amount) }
+            .None => best.push(Expect { tick: last + sym.gap, sym, amount })
+        }
+    }
+    best
+}
+
+/// A wall in the way: the ticks it stands, and what it shuts.
+@derive(Copy)
+struct Standing {
+    from: i64
+    to: i64
+    shut: WallCells
+}
+
+/// A tick and what was there.
+@derive(Copy)
+struct Mark {
+    tick: i64
+    what: i64
+}
+
+/// A map being written: everything the rules have to remember of it.
+pub struct Rules {
+    pub setup: Setup
+    /// The tick being written, and the tick the window starts at.
+    pub tick: Option<i64>
+    pub t0: i64
+    /// The hand that has to cut something now, after its swing was written.
+    pub need_note: Option<u64>
+    pub need_dur: bool
+    loops: Loops
+    double: Option<i64>
+    floor_now: bool
+    fast_ticks: Vec<i64>
+    hand_ticks: Vec<i64>
+    cut_face: [Option<bool>; 2]
+    cut_tick: [Option<i64>; 2]
+    cell_tick: [Option<i64>; 12]
+    bomb_tick: [Option<i64>; 12]
+    stair: [Option<Mark>; 2]
+    front: [Option<Mark>; 2]
+    cols: [Option<Mark>; 2]
+    moments_n: i64
+    doubles_n: i64
+    swings_n: i64
+    air_free_n: i64
+    notes_n: i64
+    cross_n: i64
+    pairs_n: i64
+    pairs_off: i64
+    pairs_crossed: i64
+    head: [Option<i64>; 2]
+    rest: [Option<i64>; 2]
+    owe: [bool; 2]
+    face: [Option<bool>; 2]
+    swing_tick: [Option<i64>; 2]
+    air: [bool; 2]
+    /// The cells taken at this tick: by the left hand, the right hand, and bombs.
+    cells: [u64; 3]
+    chain_cells: u64
+    after_time: bool
+    opened: [bool; 2]
+    first_dir: [Option<u64>; 2]
+    stack: [i64; 2]
+    prev_moment: [Option<i64>; 2]
+    notes_now: [Vec<u64>; 2]
+    prev_note: [i64; 2]
+    arc_done: [bool; 2]
+    arc_now: [bool; 2]
+    arc_prev: [bool; 2]
+    arc_head: [Option<i64>; 2]
+    chain_done: [bool; 2]
+    note_ticks: Vec<i64>
+    arc_ticks: Vec<i64>
+    objects_now: bool
+    walls: Vec<Standing>
+    pending_wall: i64
+    need_time: bool
+    swing_dir: [Option<Mark>; 2]
+    last_swing: [Option<Mark>; 2]
+    hit: Option<i64>
+    run_gap: Option<i64>
+    run_from: Option<i64>
+}
+
+/// The rules after the events of the map so far.
+pub fn Rules.new(move setup: Setup, ev: [bsgen.tokens.Event]) -> Rules {
+    let loops = Loops { limit: setup.max_loop * TICKS, dry: setup.dry, copy: setup.copy, sym: [], ticks: [], codes: [], expect: [], overused: [], repeats: [], stale: false }
+    let r = Rules {
+        setup, tick: .None, t0: 0, need_note: .None, need_dur: false, loops, double: .None, floor_now: false, fast_ticks: [], hand_ticks: []
+        cut_face: [.None, .None], cut_tick: [.None, .None], cell_tick: [.None; 12], bomb_tick: [.None; 12], stair: [.None, .None], front: [.None, .None], cols: [.None, .None]
+        moments_n: 0, doubles_n: 0, swings_n: 0, air_free_n: 0, notes_n: 0, cross_n: 0, pairs_n: 0, pairs_off: 0, pairs_crossed: 0
+        head: [.None, .None], rest: [.None, .None], owe: [false, false], face: [.None, .None], swing_tick: [.None, .None], air: [true, true], cells: [0, 0, 0], chain_cells: 0
+        after_time: false, opened: [false, false], first_dir: [.None, .None], stack: [0, 0], prev_moment: [.None, .None], notes_now: [[], []], prev_note: [NO_NOTE, NO_NOTE]
+        arc_done: [false, false], arc_now: [false, false], arc_prev: [false, false], arc_head: [.None, .None], chain_done: [false, false], note_ticks: [], arc_ticks: [], objects_now: false
+        walls: [], pending_wall: 0, need_time: false, swing_dir: [.None, .None], last_swing: [.None, .None], hit: .None, run_gap: .None, run_from: .None
+    }
+    for e in ev { replay(mut r, e) }
+    find_loops(mut r.loops)
+    r.after_time = false
+    r
+}
+
+/// Takes in an event that is already in the map.
+priv fn replay(mut r: Rules, e: bsgen.tokens.Event) {
+    if !(r.tick is .Some(t) && t == e.tick) { new_moment(mut r, e.tick) }
+    let h = e.hand.to_u64()
+    match e.kind {
+        0 => { swung(mut r, h, e.forehand, e.air) }
+        1 => { cut(mut r, h, e.cell, e.dir, false) }
+        2 => {
+            r.arc_ticks.push(e.tick)
+            r.arc_now[h] = true
+            r.arc_head[h] = r.prev_moment[h]
+        }
+        3 => {
+            r.bomb_tick[e.cell.to_u64()] = .Some(e.tick)
+            bombed(mut r, e.cell)
+        }
+        4 => { add_wall(mut r, e.shape, e.dur) }
+        _ => { chained(mut r, h) }
+    }
+}
+
+priv fn is_at(t: Option<i64>, now: Option<i64>) -> bool {
+    match t {
+        .Some(a) => now is .Some(b) && a == b
+        .None => now is .None
+    }
+}
+
+priv fn in_times(r: Rules, t: i64) -> bool {
+    match r.setup.times {
+        .Some(times) => {
+            let j = bsgen.num.search_left_i(times, t)
+            j < times.len() && times[j] == t
+        }
+        .None => false
+    }
+}
+
+/// The next tick notes go on after `t`.
+priv fn next_time(r: Rules, t: i64) -> Option<i64> {
+    match r.setup.times {
+        .Some(times) => {
+            let j = bsgen.num.search_left_i(times, t + 1)
+            if j < times.len() { .Some(times[j]) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+/// A hand swings: `air` when it cuts nothing, to turn round.
+priv fn swung(mut r: Rules, h: u64, forehand: bool, air: bool) {
+    let same = !air && r.face[h] is .Some(f) && f == forehand
+    if !air && r.tick is .Some(t) {
+        if r.setup.hand_cap != 0 && r.prev_moment[h] is .Some(p) && p != t && t - p < r.setup.hand_gap { r.hand_ticks.push(t) }
+        if r.setup.fast_cap != 0 && r.cut_face[h] is .Some(f) && f == forehand && r.cut_tick[h] is .Some(c) && t - c < r.setup.fast_gap { r.fast_ticks.push(t) }
+        r.cut_face[h] = .Some(forehand)
+    }
+    r.face[h] = .Some(forehand)
+    r.air[h] = air
+    r.swing_tick[h] = r.tick
+    if is_at(r.swing_tick[1 - h], r.tick) { r.double = r.tick }
+    r.first_dir[h] = .None
+    r.last_swing[h] = if air || same { .None } else { r.swing_dir[h] }
+    r.swing_dir[h] = .None
+    r.swings_n += 1
+    let on_beat = r.setup.times is .None || (r.tick is .Some(t) && in_times(r, t))
+    if air && !r.owe[h] && (r.setup.air_any > 0 || on_beat) { r.air_free_n += 1 }
+    r.rest[h] = match r.rest[h] {
+        .Some(x) => if air { .Some(2 - x) } else { .None }
+        .None => .None
+    }
+    r.owe[h] = false
+}
+
+/// A hand cuts a block.
+priv fn cut(mut r: Rules, h: u64, cell: i64, dir: i64, look: bool) {
+    let t = r.tick ?? 0
+    let c = cell.to_u64()
+    let d = dir.to_u64()
+    add_sym(mut r.loops, t, h.to_i64(), cell, dir, look)
+    if r.setup.cross_rate != 0 {
+        r.notes_n += 1
+        if !has(HAND_COLS[h], lane(c)) && near(r, h) { r.cross_n += 1 }
+    }
+    r.notes_now[h].push(c * 9 + d)
+    ahead(mut r, h, cell)
+    if r.first_dir[h] is .None { r.first_dir[h] = .Some(d) }
+    if d != 8 { r.swing_dir[h] = .Some(Mark { tick: t, what: dir }) }
+    r.cells[h] |= 1u64 << c
+    r.cell_tick[c] = .Some(t)
+    r.cut_tick[h] = .Some(t)
+    if c == 5 || c == 6 { r.front[h] = .Some(Mark { tick: t, what: cell }) }
+    let cols: u64 = if r.cols[h] is .Some(m) && m.tick == t { m.what.to_u64() } else { 0 }
+    r.cols[h] = .Some(Mark { tick: t, what: (cols | 1u64 << lane(c)).to_i64() })
+    r.stair[h] = match r.swing_dir[h] {
+        .Some(m) => .Some(Mark { tick: t, what: STEP_CELL[c * 9 + m.what.to_u64()] })
+        .None => .None
+    }
+    r.rest[h] = if has(DOWN, d) || (d == 8 && r.face[h] is .Some(true)) { .Some(0) } else if has(UP, d) || (d == 8 && r.face[h] is .Some(false)) { .Some(2) } else { .None }
+    r.opened[h] = true
+    r.stack[h] += 1
+    r.note_ticks.push(t)
+    if is_at(r.hit, r.tick) { return }
+    if r.hit is .Some(hit) && !(r.run_gap is .Some(g) && g == t - hit) {
+        r.run_gap = .Some(t - hit)
+        r.run_from = .Some(hit)
+    }
+    r.hit = .Some(t)
+}
+
+priv fn along(cell: i64, a: f64) -> f64 { (cell % 4).to_f64() * a.sin() - (cell / 4).to_f64() * a.cos() }
+
+/// The block of a stack that is furthest along the cut is where the saber ends up.
+priv fn ahead(mut r: Rules, h: u64, cell: i64) {
+    let (.Some(head), .Some(m)) = (r.head[h], r.swing_dir[h]) else {
+        r.head[h] = .Some(cell)
+        return
+    }
+    if r.stack[h] == 0 {
+        r.head[h] = .Some(cell)
+        return
+    }
+    let a = DIR_ANGLE[m.what.to_u64()].to_f64() * std.f64.PI / 180.0
+    if along(cell, a) > along(head, a) { r.head[h] = .Some(cell) }
+}
+
+/// A bomb where a hand rests makes that hand owe a turn.
+priv fn bombed(mut r: Rules, cell: i64) {
+    for h in 0..2 {
+        if r.rest[h] is .Some(row) && cell / 4 == row && has(HAND_COLS[h], (cell % 4).to_u64()) && !(is_at(r.swing_tick[h], r.tick) && !r.air[h]) { r.owe[h] = true }
+    }
+}
+
+priv fn add_wall(mut r: Rules, shape: i64, dur: i64) {
+    let t = r.tick ?? 0
+    r.walls.push(Standing { from: t, to: t + dur, shut: WALLS[shape.to_u64()] })
+}
+
+priv fn chained(mut r: Rules, h: u64) {
+    r.chain_done[h] = true
+    r.arc_done[h] = true
+    let t = tail(r, h)
+    if t >= 0 { r.chain_cells |= 1u64 << t.to_u64() }
+}
+
+/// The cell the tail of a chain on this hand's block would take, -1 for none.
+priv fn tail(r: Rules, h: u64) -> i64 { if r.notes_now[h].len() > 0 { STEP_CELL[r.notes_now[h][0]] } else { -1 } }
+
+/// Whether a hand is late to turn round after a bomb told it to.
+priv fn late(r: Rules, h: u64) -> bool { r.owe[h] && r.prev_moment[h] is .Some(p) && r.tick is .Some(t) && t - p > TICKS }
+
+priv fn new_moment(mut r: Rules, tick: i64) {
+    if r.tick is .Some(_) {
+        if r.setup.pair_off != 0 && r.notes_now[0].len() > 0 && r.notes_now[1].len() > 0 {
+            let lanes: [u64; 2] = [0, 0]
+            for h in 0..2 { for x in r.notes_now[h] { lanes[h] |= 1u64 << lane(x / 9) } }
+            let top = highest(lanes[0])
+            let low = lowest(lanes[1])
+            r.pairs_n += 1
+            if top > 1 || low < 2 { r.pairs_off += 1 }
+            if top > low || lanes[0] & lanes[1] & 0b1001 != 0 { r.pairs_crossed += 1 }
+        }
+        if r.stack[0] != 0 || r.stack[1] != 0 {
+            r.moments_n += 1
+            if r.stack[0] != 0 && r.stack[1] != 0 { r.doubles_n += 1 }
+        }
+        for h in 0..2 {
+            if r.stack[h] != 0 { r.prev_moment[h] = r.tick }
+            if r.notes_now[h].len() > 0 {
+                r.prev_note[h] = top_note(r.notes_now[h])
+                r.arc_prev[h] = r.arc_now[h]
+            }
+        }
+    }
+    r.notes_now[0].clear()
+    r.notes_now[1].clear()
+    r.tick = .Some(tick)
+    r.cells = [0, 0, 0]
+    r.chain_cells = 0
+    r.objects_now = false
+    r.stack = [0, 0]
+    r.first_dir = [.None, .None]
+    r.arc_done = [false, false]
+    r.arc_now = [false, false]
+    r.chain_done = [false, false]
+    let keep = std.num.max(r.setup.behind, r.setup.wall_gap)
+    r.walls.retain({ w => w.to + keep > tick })
+}
+
+priv fn top_note(notes: Vec<u64>) -> i64 {
+    let out: u64 = 0
+    for n in notes { out = std.num.max(out, n) }
+    out.to_i64()
+}
+
+/// The lowest and the highest of the four lanes in a set.
+priv fn lowest(lanes: u64) -> u64 { if has(lanes, 0) { 0 } else if has(lanes, 1) { 1 } else if has(lanes, 2) { 2 } else { 3 } }
+priv fn highest(lanes: u64) -> u64 { if has(lanes, 3) { 3 } else if has(lanes, 2) { 2 } else if has(lanes, 1) { 1 } else { 0 } }
+
+/// The cells taken by anything, for one tick.
+priv fn lanes_of(cells: u64) -> u64 { (cells | cells >> 4 | cells >> 8) & 15 }
+
+/// The cells a bomb, or with `notes` a note, could go in now.
+priv fn free(r: Rules, behind: i64, notes: bool) -> u64 {
+    let t = r.tick ?? 0
+    let taken = r.cells[0] | r.cells[1] | r.cells[2] | r.chain_cells
+    for w in r.walls {
+        if w.from <= t && t < w.to {
+            taken |= if notes { w.shut.lanes } else { w.shut.cells }
+        } else if w.to <= t && t < w.to + behind {
+            taken |= w.shut.lanes
+        }
+    }
+    if r.setup.cell_gap != 0 {
+        for c in 0..CELLS {
+            if r.cell_tick[c] is .Some(x) && 0 < t - x && t - x < r.setup.cell_gap { taken |= 1u64 << c }
+            if notes && r.bomb_tick[c] is .Some(x) && 0 < t - x && t - x < r.setup.cell_gap { taken |= 1u64 << c }
+        }
+    }
+    ALL_CELLS & ~taken
+}
+
+/// What was marked less than `gap` ticks ago, but not now.
+priv fn just_before(m: Option<Mark>, t: i64, gap: i64) -> Option<i64> {
+    if m is .Some(x) && gap != 0 && 0 < t - x.tick && t - x.tick < gap { .Some(x.what) } else { .None }
+}
+
+/// Leaves out the cells where this hand would get in the way of the other, or be hidden behind a block.
+priv fn sides(r: Rules, h: u64, cells: u64, first: bool) -> u64 {
+    let t = r.tick ?? 0
+    let other = lanes_of(r.cells[1 - h])
+    let near = just_before(r.cols[1 - h], t, r.setup.near_gap)
+    let front = just_before(r.front[1 - h], t, r.setup.vision_gap)
+    let mine: Option<i64> = if first { just_before(r.front[h], t, r.setup.vision_gap) } else { .None }
+    let stair = just_before(r.stair[1 - h], t, r.setup.stair_gap) ?? -1
+    if other == 0 && near is .None && front is .None && mine is .None && stair < 0 { return cells }
+    let own = lanes_of(r.cells[h])
+    let kept: u64 = 0
+    for c in 0..CELLS {
+        if !has(cells, c) || c.to_i64() == stair { continue }
+        let col = lane(c)
+        if front is .Some(cell) && (col <= 1) == (cell == 5) { continue }
+        if mine is .Some(cell) && (col <= 1) == (cell == 5) { continue }
+        if near is .Some(m) && (if h == 0 { col >= lowest(m.to_u64()) } else { col <= highest(m.to_u64()) }) { continue }
+        if other != 0 {
+            let lo = lowest(other)
+            let hi = highest(other)
+            let left = lowest(own | 1u64 << col)
+            let right = highest(own | 1u64 << col)
+            if (left < lo && lo < right) || (lo < left && left < hi) { continue }
+            if r.setup.uncross && !(if h == 0 { col <= lo } else { col >= hi }) { continue }
+        }
+        kept |= 1u64 << c
+    }
+    if kept == 0 && first { cells } else { kept }
+}
+
+/// A stack of three or more stays on one line.
+priv fn in_line(r: Rules, h: u64, cells: u64) -> u64 {
+    if r.notes_now[h].len() < 2 { return cells }
+    let a = r.notes_now[h][0] / 9
+    let b = r.notes_now[h][1] / 9
+    let x0 = lane(a).to_i64()
+    let y0 = (a / 4).to_i64()
+    let dx = lane(b).to_i64() - x0
+    let dy = (b / 4).to_i64() - y0
+    let out: u64 = 0
+    for c in 0..CELLS { if has(cells, c) && (lane(c).to_i64() - x0) * dy == ((c / 4).to_i64() - y0) * dx { out |= 1u64 << c } }
+    out
+}
+
+/// The directions a further block of the same swing can have.
+priv fn fit(r: Rules, h: u64, dirs: u64) -> u64 {
+    if r.stack[h] >= MAX_STACK { return 0 }
+    let .Some(d0) = r.first_dir[h] else { return dirs }
+    if d0 == 8 { return dirs }
+    let out: u64 = 0
+    for d in 0..DIRS { if has(dirs, d) && (d == 8 || turn(DIR_ANGLE[d], DIR_ANGLE[d0]) <= 45) { out |= 1u64 << d } }
+    out
+}
+
+/// Whether a block goes with what the other hand cuts at the same time.
+priv fn goes_with(r: Rules, h: u64, c: u64, d: u64) -> bool {
+    for o in r.notes_now[1 - h] { if CLASH[(c * 9 + d) * 108 + o] { return false } }
+    true
+}
+
+priv fn any_goes(r: Rules, h: u64, cells: u64, dirs: u64) -> bool {
+    for c in 0..CELLS { if has(cells, c) { for d in 0..DIRS { if has(dirs, d) && goes_with(r, h, c, d) { return true } } } }
+    false
+}
+
+/// Allows the blocks in `cells` and `dirs` that do not clash. The first block of a swing has to go somewhere, so it may fall back on `wide`.
+priv fn put(r: Rules, mut ok: [bool], h: u64, cells: u64, dirs: u64, first: bool, wide: u64) {
+    let from = cells
+    let any = any_goes(r, h, cells, dirs)
+    if first && !any && any_goes(r, h, wide, dirs) {
+        from = wide
+        any = true
+    }
+    for c in 0..CELLS {
+        if !has(from, c) { continue }
+        for d in 0..DIRS { if has(dirs, d) && ((first && !any) || goes_with(r, h, c, d)) { ok[bsgen.tokens.note(h, c, d)] = true } }
+    }
+}
+
+/// Whether this tick is between the ones notes go on, where only objects and turns belong.
+pub fn Rules.between(r: Rules) -> bool { !(r.setup.times is .None) && !r.need_time && r.tick is .Some(t) && !in_times(r, t) }
+
+priv fn since_count(ticks: Vec<i64>, since: i64) -> i64 { (ticks.len() - bsgen.num.search_left_i(ticks, since)).to_i64() }
+
+/// Whether a hand has cut fast often enough for now.
+priv fn hand_stop(r: Rules, h: u64) -> bool {
+    let (.Some(t), .Some(p)) = (r.tick, r.prev_moment[h]) else { return false }
+    if r.setup.hand_cap == 0 || t - p >= r.setup.hand_gap { return false }
+    if r.prev_moment[1 - h] is .Some(o) && t - o < r.setup.hand_gap { return false }
+    since_count(r.hand_ticks, t - r.setup.hand_span) >= r.setup.hand_cap
+}
+
+/// Whether the next note would come less than `gap` after this hand's last cut.
+priv fn next_within(r: Rules, h: u64, gap: i64) -> bool {
+    let (.Some(t), .Some(c)) = (r.tick, r.cut_tick[h]) else { return false }
+    if r.setup.times is .None { return t + 1 - c < gap }
+    next_time(r, t) is .Some(n) && n - c < gap
+}
+
+/// Whether a turn in the air would come with no time to see why.
+priv fn cue_stop(r: Rules, h: u64) -> bool { r.setup.air_cue != 0 && !r.owe[h] && next_within(r, h, r.setup.air_cue) }
+
+priv fn fast_stop(r: Rules, h: u64) -> bool {
+    let .Some(t) = r.tick else { return false }
+    r.setup.fast_cap != 0 && since_count(r.fast_ticks, t - r.setup.fast_span) >= r.setup.fast_cap && next_within(r, h, r.setup.fast_gap)
+}
+
+/// When both hands rest low before a long gap, a row of bombs on the floor can turn them round: the tick for it.
+priv fn floor_time(r: Rules) -> Option<i64> {
+    let .Some(a) = r.tick else { return .None }
+    let s = r.setup
+    if s.floor_rate == 0 || r.need_time || s.objects & bsgen.tokens.OBJ_BOMBS == 0 || !in_times(r, a) { return .None }
+    if !(r.rest[0] is .Some(0)) || !(r.rest[1] is .Some(0)) { return .None }
+    let .Some(b) = next_time(r, a) else { return .None }
+    let gap = b - a
+    if b >= s.end || gap <= TICKS || gap < s.floor_min || (a.wrapping_mul(2654435761) >> 12) & 255 >= s.floor_rate { return .None }
+    for c in 0..4 { if r.bomb_tick[c] is .Some(t) && a - t < FLOOR_EVERY { return .None } }
+    let t = std.num.max(a + gap * 2 / 3, b - s.floor_far)
+    let at = t - bsgen.num.floor_mod(t, 4)
+    if a < at && at < b { .Some(at) } else { .None }
+}
+
+priv fn time_token(r: Rules, tick: i64) -> u64 { (bsgen.tokens.TIME0.to_i64() + tick - r.t0).to_u64() }
+
+/// The token that moves on to the next note.
+pub fn Rules.way_on(r: Rules) -> u64 {
+    if floor_time(r) is .Some(t) { return time_token(r, t) }
+    let from = match r.tick {
+        .Some(t) => std.num.max(t, r.t0 - 1)
+        .None => r.t0 - 1
+    }
+    if next_time(r, from) is .Some(t) && t < r.setup.end { time_token(r, t) } else { bsgen.tokens.EOS }
+}
+
+/// The tokens that may come next.
+pub fn Rules.mask(r: Rules) -> Vec<bool> {
+    let ok = mask_with(r, false)
+    if !(r.setup.times is .None) && !ok.any({ x => x }) { mask_with(r, true) } else { ok }
+}
+
+/// Allows the ticks from `from` up to `to`, counted from the start of the window.
+priv fn allow_times(mut ok: Vec<bool>, from: i64, to: i64) {
+    let last = bsgen.tokens.SIZE.to_i64()
+    let first = bsgen.tokens.TIME0.to_i64()
+    for i in bsgen.num.clip_i(first + from, 0, last)..bsgen.num.clip_i(first + to, 0, last) { ok[i.to_u64()] = true }
+}
+
+priv fn mask_with(r: Rules, waive: bool) -> Vec<bool> {
+    let s = r.setup
+    let ok = Vec.filled(bsgen.tokens.SIZE, false)
+    if r.need_dur {
+        for i in bsgen.tokens.DUR0..bsgen.tokens.EVENTS_END { ok[i] = true }
+        return ok
+    }
+    if r.need_note is .Some(h) {
+        let dirs = if r.face[h] is .Some(true) { FOREHAND[h] } else { BACKHAND[h] }
+        if !r.opened[h] { dirs &= OPENING }
+        let room = free(r, s.behind, true)
+        put(r, mut ok, h, sides(r, h, room, true), fit(r, h, dirs), true, room)
+        return ok
+    }
+    if r.floor_now {
+        let left = free(r, 0, false) & FLOOR
+        if left != 0 {
+            for c in 0..4 { if has(left, c) { ok[bsgen.tokens.BOMB0 + c] = true } }
+            return ok
+        }
+    }
+    let timed = !(s.times is .None)
+    let between = r.between()
+    let owed = timed && !waive && !r.need_time && r.tick is .Some(t) && in_times(r, t) && r.stack[0] == 0 && r.stack[1] == 0
+    let filled = r.objects_now || is_at(r.tick, r.swing_tick[0]) || is_at(r.tick, r.swing_tick[1])
+    if !r.after_time && !owed && !(between && !filled && !waive) {
+        let lo = match r.tick {
+            .Some(t) => std.num.max(t + 1 - r.t0, 0)
+            .None => 0
+        }
+        let hi = s.end - r.t0
+        if !timed {
+            allow_times(mut ok, lo, hi)
+            ok[bsgen.tokens.EOS] = true
+        } else {
+            let way = r.way_on()
+            if s.objects & (bsgen.tokens.OBJ_BOMBS | bsgen.tokens.OBJ_WALLS) != 0 && !waive && !(fast_stop(r, 0) && fast_stop(r, 1)) {
+                allow_times(mut ok, lo, if way != bsgen.tokens.EOS { way.to_i64() - bsgen.tokens.TIME0.to_i64() } else { hi })
+            }
+            ok[way] = true
+        }
+    }
+    if r.need_time { return ok }
+    let .Some(tick) = r.tick else { return ok }
+    let open = free(r, 0, false)
+    let note_open = free(r, s.behind, true)
+    if !owed && s.objects & bsgen.tokens.OBJ_BOMBS != 0 && (!timed || between) { for c in 0..CELLS { if has(open, c) { ok[bsgen.tokens.BOMB0 + c] = true } } }
+    if !owed && s.objects & bsgen.tokens.OBJ_WALLS != 0 { allow_walls(r, mut ok, tick) }
+    if between && !r.objects_now {
+        for h in 0..2 {
+            if r.face[h] is .Some(f) && !is_at(r.swing_tick[h], r.tick) && !fast_stop(r, h) && !cue_stop(r, h) { ok[bsgen.tokens.swing(h, !f, true)] = true }
+        }
+    }
+    if r.objects_now || between { return ok }
+    if s.objects & bsgen.tokens.OBJ_ARCS != 0 {
+        let since = tick - ARC_SPAN * TICKS
+        let room = (since_count(r.arc_ticks, since) + 1).to_f64() <= ARC_CAP * since_count(r.note_ticks, since).to_f64()
+        for h in 0..2 { ok[bsgen.tokens.ARC0 + h] = room && r.stack[h] > 0 && !(r.prev_moment[h] is .None) && !r.arc_done[h] }
+    }
+    if s.objects & bsgen.tokens.OBJ_CHAINS != 0 {
+        for h in 0..2 {
+            let to = tail(r, h)
+            ok[bsgen.tokens.CHAIN0 + h] = r.stack[h] == 1 && !r.chain_done[h] && r.notes_now[h].len() > 0 && r.notes_now[h][0] % 9 != 8 && to >= 0 && has(note_open, to.to_u64())
+        }
+    }
+    if !s.swings {
+        for h in 0..2 {
+            if r.arc_done[h] { continue }
+            let dirs = fit(r, h, if r.opened[h] { ALL_DIRS } else { OPENING })
+            for c in 0..CELLS { if has(note_open, c) { for d in 0..DIRS { if has(dirs, d) { ok[bsgen.tokens.note(h, c, d)] = true } } } }
+        }
+        return ok
+    }
+    for h in 0..2 { allow_hand(r, mut ok, h, tick, note_open, waive) }
+    ok
+}
+
+/// Walls that would not stand in a bomb or a note, nor shut both middle lanes, nor make a player who just dodged dodge again.
+priv fn allow_walls(r: Rules, mut ok: Vec<bool>, tick: i64) {
+    let bombs = r.cells[2]
+    let notes = r.cells[0] | r.cells[1]
+    let closed: u64 = 0
+    for w in r.walls { if w.from <= tick && tick < w.to + r.setup.wall_gap { closed |= w.shut.head } }
+    for i in 0..bsgen.tokens.N_SHAPES {
+        let w = WALLS[i]
+        ok[bsgen.tokens.WALL0 + i] = w.cells & bombs == 0 && w.lanes & notes == 0 && w.head != 3 && (closed == 0 || w.head & ~closed & 3 == 0)
+    }
+}
+
+/// The swings and further blocks a hand may do now.
+priv fn allow_hand(r: Rules, mut ok: Vec<bool>, h: u64, tick: i64, room: u64, waive: bool) {
+    let s = r.setup
+    if r.arc_done[h] { return }
+    let no_double = r.double is .Some(d) && d != tick && tick - d < s.double_gap
+    let soon = r.stack[h] == 0 && r.prev_moment[h] is .Some(p) && (tick - p < s.swing_gap || (!waive && hand_stop(r, h)))
+    if !(no_double && is_at(r.swing_tick[1 - h], r.tick)) && !soon && !is_at(r.swing_tick[h], r.tick) {
+        match r.face[h] {
+            .None => { if room != 0 { ok[bsgen.tokens.swing(h, true, false)] = true } }
+            .Some(face) => {
+                if room != 0 {
+                    ok[bsgen.tokens.swing(h, !face, true)] = !fast_stop(r, h) && !cue_stop(r, h)
+                    ok[bsgen.tokens.swing(h, if late(r, h) { face } else { !face }, false)] = true
+                } else {
+                    ok[bsgen.tokens.swing(h, !face, true)] = true
+                }
+            }
+        }
+    }
+    let too_late = s.slide_gap != 0 && r.stack[h] == 0 && r.prev_moment[h] is .Some(p) && tick - p > s.slide_gap
+    if r.air[h] || too_late { return }
+    let .Some(face) = r.face[h] else { return }
+    let cells = in_line(r, h, sides(r, h, room, false))
+    let dirs = fit(r, h, if face { FOREHAND[h] } else { BACKHAND[h] })
+    // a block that follows without a new swing has to lie where the saber is going
+    if r.stack[h] == 0 && r.head[h] is .Some(head) && r.swing_dir[h] is .Some(m) {
+        let a = m.what.to_u64()
+        for c in 0..CELLS { if c.to_i64() == head || !SLIDE_OK[(head.to_u64() * 12 + c) * 8 + a] { cells &= ~(1u64 << c) } }
+        for d in 0..8 { if turn(DIR_ANGLE[d], DIR_ANGLE[a]) > SLIDE_TURN { dirs &= ~(1u64 << d) } }
+    }
+    put(r, mut ok, h, cells, dirs, false, 0)
+}
+
+/// Everything to steer away from right now.
+pub fn Rules.penalties(mut r: Rules) -> Vec<Push> {
+    let out: Vec<Push> = []
+    if r.loops.stale {
+        r.loops.repeats = find_repeats(r.loops)
+        r.loops.stale = false
+    }
+    loop_penalty(r, mut out)
+    turn_penalty(r, mut out)
+    hold_penalty(r, mut out)
+    double_penalty(r, mut out)
+    air_penalty(r, mut out)
+    arc_penalty(r, mut out)
+    cross_penalty(r, mut out)
+    out
+}
+
+priv fn loop_penalty(r: Rules, mut out: Vec<Push>) {
+    for o in r.loops.overused { out.push(o) }
+    let .Some(tick) = r.tick else { return }
+    for e in r.loops.repeats { if e.tick == tick { out.push(Push { token: token_of(e.sym), amount: e.amount }) } }
+    for e in r.loops.expect {
+        if e.tick == tick {
+            out.push(Push { token: token_of(e.sym), amount: e.amount })
+        } else if tick < e.tick && e.tick < r.setup.end && !r.after_time {
+            out.push(Push { token: time_token(r, e.tick), amount: e.amount })
+        }
+    }
+}
+
+/// Keeps a swing from going on the way the last one went.
+priv fn turn_penalty(r: Rules, mut out: Vec<Push>) {
+    let (.Some(h), .Some(tick)) = (r.need_note, r.tick) else { return }
+    let .Some(m) = r.last_swing[h] else { return }
+    if r.setup.turn == 0.0 { return }
+    let amount = r.setup.turn / std.num.max(1.0, (tick - m.tick).to_f64() / TICKS.to_f64())
+    let back = DIR_ANGLE[m.what.to_u64()] + 180
+    for c in 0..CELLS { for d in 0..8 { if turn(DIR_ANGLE[d], back) >= 90 { out.push(Push { token: bsgen.tokens.note(h, c, d), amount }) } } }
+}
+
+/// Keeps one steady gap from going on for ever.
+priv fn hold_penalty(r: Rules, mut out: Vec<Push>) {
+    if r.setup.hold == 0.0 || !(r.need_note is .None) || r.need_dur || r.after_time { return }
+    let (.Some(gap), .Some(hit), .Some(from)) = (r.run_gap, r.hit, r.run_from) else { return }
+    if gap > TICKS { return }
+    let over = (hit - from).to_f64() / TICKS.to_f64() - HOLD_FROM
+    let at = hit + gap
+    if over < 0.0 || at <= (r.tick ?? at) || at >= r.setup.end { return }
+    out.push(Push { token: time_token(r, at), amount: r.setup.hold * std.num.min(1.0 + over / HOLD_GROW, HOLD_MAX) })
+}
+
+/// Whether the other hand cuts at the same time or just did.
+priv fn near(r: Rules, h: u64) -> bool { r.stack[1 - h] != 0 || (r.prev_moment[1 - h] is .Some(p) && r.tick is .Some(t) && t - p <= r.setup.cross_gap) }
+
+/// How hard to push back when `n` of `k` is more than `rate` of ten thousand.
+priv fn push_back(n: i64, k: i64, prior: f64, rate: i64) -> f64 {
+    let x = rate.to_f64() / 10000.0
+    std.num.max(std.num.min(CROSS_PUSH * ((n.to_f64() + prior * x) / (k.to_f64() + prior) - x) / 0.05, CROSS_MAX), 0.0)
+}
+
+priv fn cross_penalty(r: Rules, mut out: Vec<Push>) {
+    if r.setup.cross_rate == 0 || r.tick is .None { return }
+    let amount = push_back(r.cross_n, r.notes_n, CROSS_PRIOR, r.setup.cross_rate)
+    if amount > 0.0 {
+        for h in 0..2 {
+            if !near(r, h) { continue }
+            for c in 0..CELLS { if !has(HAND_COLS[h], lane(c)) { for d in 0..DIRS { out.push(Push { token: bsgen.tokens.note(h, c, d), amount }) } } }
+        }
+    }
+    if r.setup.pair_off == 0 || r.notes_now[0].len() == 0 { return }
+    let off = push_back(r.pairs_off, r.pairs_n, PAIR_PRIOR, r.setup.pair_off)
+    let crossed = push_back(r.pairs_crossed, r.pairs_n, PAIR_PRIOR, r.setup.pair_crossed)
+    let top: u64 = 0
+    for x in r.notes_now[0] { top = std.num.max(top, lane(x / 9)) }
+    for c in 0..CELLS {
+        let l = lane(c)
+        let a = if l < top { off + crossed } else if l <= 1 { off } else { 0.0 }
+        if l == top && (top == 0 || top == 3) { a += crossed }
+        if a > 0.0 { for d in 0..DIRS { out.push(Push { token: bsgen.tokens.note(1, c, d), amount: a }) } }
+    }
+    if top >= 2 && off > 0.0 && !is_at(r.swing_tick[1], r.tick) {
+        out.push(Push { token: bsgen.tokens.swing(1, false, false), amount: off })
+        out.push(Push { token: bsgen.tokens.swing(1, true, false), amount: off })
+    }
+}
+
+/// Keeps the share of doubles in bounds.
+priv fn double_penalty(r: Rules, mut out: Vec<Push>) {
+    if r.moments_n < DOUBLE_FROM || !(r.need_note is .None) || r.tick is .None { return }
+    let share = r.doubles_n.to_f64() / r.moments_n.to_f64()
+    let over = share - DOUBLE_SHARE
+    let under = r.setup.double_floor.to_f64() / 10000.0 - share
+    let amount: f64 = 0.0
+    if over > 0.0 {
+        amount = std.num.min(DOUBLE_PUSH * over / 0.1, DOUBLE_MAX)
+    } else if under > 0.0 {
+        amount = -std.num.min(DOUBLE_FLOOR_PUSH * under / 0.05, DOUBLE_FLOOR_MAX)
+    } else {
+        return
+    }
+    for h in 0..2 {
+        if r.stack[1 - h] == 0 || r.stack[h] != 0 { continue }
+        out.push(Push { token: bsgen.tokens.swing(h, false, false), amount })
+        out.push(Push { token: bsgen.tokens.swing(h, true, false), amount })
+    }
+}
+
+priv fn arc_penalty(r: Rules, mut out: Vec<Push>) {
+    for h in 0..2 {
+        if r.arc_now[h] { continue }
+        let together = r.arc_head[1 - h] is .Some(o) && r.prev_moment[h] is .Some(p) && std.i64.abs(p - o) <= TICKS / 4
+        let a: f64 = if r.arc_now[1 - h] || together { ARC_PAIR_PEN } else { 0.0 }
+        if r.arc_prev[h] { a += ARC_CHAIN_PEN }
+        if r.notes_now[h].len() > 0 && r.prev_note[h] != NO_NOTE { a -= arc_shape(r.prev_note[h].to_u64(), top_note(r.notes_now[h]).to_u64()) }
+        if a != 0.0 { out.push(Push { token: bsgen.tokens.ARC0 + h, amount: a }) }
+    }
+}
+
+/// Keeps turns in the air rare where nothing asks for them.
+priv fn air_penalty(r: Rules, mut out: Vec<Push>) {
+    let any = r.setup.air_any
+    if (r.swings_n < AIR_FROM && any == 0) || !(r.need_note is .None) || r.need_time || r.objects_now { return }
+    let .Some(tick) = r.tick else { return }
+    if any == 0 && !(r.setup.times is .None) && !in_times(r, tick) { return }
+    let rate = if any > 0 { any.to_f64() / 10000.0 } else { AIR_RATE }
+    let over = r.air_free_n.to_f64() / std.num.max(r.swings_n, AIR_FROM).to_f64() - rate
+    if over <= 0.0 { return }
+    let amount = if any > 0 { std.num.min(AIR_ANY_PUSH * over / 0.01, AIR_ANY_MAX) } else { std.num.min(AIR_PUSH * over / 0.01, AIR_MAX) }
+    for h in 0..2 {
+        if r.owe[h] { continue }
+        out.push(Push { token: bsgen.tokens.swing(h, false, true), amount })
+        out.push(Push { token: bsgen.tokens.swing(h, true, true), amount })
+    }
+}
+
+/// A hand that owes a turn swings the way it already faces: that token takes over the chance of the other. Pairs of (to, from).
+pub fn Rules.reset_merge(r: Rules) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if r.tick is .None || !(r.need_note is .None) || r.need_time || r.objects_now { return out }
+    for h in 0..2 {
+        if r.face[h] is .Some(f) && !is_at(r.swing_tick[h], r.tick) && late(r, h) { out.push((bsgen.tokens.swing(h, f, false), bsgen.tokens.swing(h, !f, false))) }
+    }
+    out
+}
+
+/// Starts a window at tick `t0`; the first token has to be a time after `tick`.
+pub fn Rules.begin(mut r: Rules, t0: i64, tick: i64) {
+    r.t0 = t0
+    new_moment(mut r, tick)
+    r.need_time = true
+}
+
+/// Writes a token.
+pub fn Rules.push(mut r: Rules, k: u64) {
+    if k >= bsgen.tokens.TIME0 && k < bsgen.tokens.SWING0 {
+        let t = r.t0 + (k - bsgen.tokens.TIME0).to_i64()
+        r.floor_now = floor_time(r) is .Some(f) && f == t
+        new_moment(mut r, t)
+        r.after_time = true
+        r.need_time = false
+        return
+    }
+    r.after_time = false
+    if k >= bsgen.tokens.SWING0 && k < bsgen.tokens.NOTE0 {
+        let j = k - bsgen.tokens.SWING0
+        swung(mut r, j / 4, j / 2 % 2 == 1, j % 2 == 1)
+        r.need_note = if j % 2 == 1 { .None } else { .Some(j / 4) }
+    } else if k >= bsgen.tokens.NOTE0 && k < bsgen.tokens.ARC0 {
+        let j = (k - bsgen.tokens.NOTE0).to_i64()
+        cut(mut r, (j / 108).to_u64(), j / 9 % 12, j % 9, true)
+        r.need_note = .None
+    } else if k >= bsgen.tokens.ARC0 && k < bsgen.tokens.BOMB0 {
+        let h = k - bsgen.tokens.ARC0
+        r.arc_done[h] = true
+        r.arc_now[h] = true
+        r.arc_head[h] = r.prev_moment[h]
+        r.arc_ticks.push(r.tick ?? 0)
+    } else if k >= bsgen.tokens.CHAIN0 && k < bsgen.tokens.CHAIN0 + 2 {
+        chained(mut r, k - bsgen.tokens.CHAIN0)
+    } else if k >= bsgen.tokens.BOMB0 && k < bsgen.tokens.WALL0 {
+        let c = k - bsgen.tokens.BOMB0
+        r.cells[2] |= 1u64 << c
+        r.bomb_tick[c] = r.tick
+        bombed(mut r, c.to_i64())
+        r.objects_now = true
+    } else if k >= bsgen.tokens.WALL0 && k < bsgen.tokens.DUR0 {
+        r.pending_wall = (k - bsgen.tokens.WALL0).to_i64()
+        r.need_dur = true
+        r.objects_now = true
+    } else if k >= bsgen.tokens.DUR0 && k < bsgen.tokens.EVENTS_END {
+        add_wall(mut r, r.pending_wall, bsgen.tokens.duration(k - bsgen.tokens.DUR0))
+        r.need_dur = false
+    }
+}
+
+/// Whether a token goes to a tick notes do not go on, which only pays off if an object follows.
+pub fn Rules.off_times(r: Rules, k: u64) -> bool {
+    if r.setup.times is .None || k < bsgen.tokens.TIME0 || k >= bsgen.tokens.SWING0 { return false }
+    let t = r.t0 + (k - bsgen.tokens.TIME0).to_i64()
+    !in_times(r, t) && !(floor_time(r) is .Some(f) && f == t)
+}
+
+/// The last block of each hand before this moment, as cell and direction, 108 for none.
+pub fn Rules.prev_note(r: Rules, h: u64) -> i64 { r.prev_note[h] }
+
+/// Whether blocks of the two hands, each cell * 9 + direction, get in each other's way.
+pub fn clash(a: u64, b: u64) -> bool { CLASH[a * 108 + b] }
+
+/// Degrees between two arrows.
+pub fn turned(a: u64, b: u64) -> i64 { turn(DIR_ANGLE[a], DIR_ANGLE[b]) }
+
+/// Whether an arrow is cut forehand by a hand.
+pub fn is_forehand(hand: u64, dir: u64) -> bool { has(FOREHAND[hand], dir) }
+pub fn is_down(dir: i64) -> bool { dir >= 0 && has(DOWN, dir.to_u64()) }
+pub fn is_up(dir: i64) -> bool { dir >= 0 && has(UP, dir.to_u64()) }

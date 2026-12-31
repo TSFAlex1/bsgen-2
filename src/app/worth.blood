@@ -1,0 +1,157 @@
+/// The statistics of a replay, and the pp the score would have earned a person where the map is ranked.
+///
+/// The ratings are the sites' own, as they are today: they change them from time to time, and copies elsewhere fall behind. Nothing is
+/// estimated: a site that hasn't ranked the difficulty, or can't be reached, gives no pp. Maps made here are never looked up.
+namespace bsgen.worth
+
+const FRESH: f64 = 21600.0
+const KEEP: f64 = 5184000.0
+const SITES: [str; 2] = ["bl", "ss"]
+
+pub struct Unread { pub why: str }
+
+struct Lost {}
+
+/// Accuracies the curves are drawn at.
+fn accs() -> Vec<f64> {
+    let out: Vec<f64> = [bsgen.num.round_to(0.6 + 0.002 * i.to_f64(), 4) for i in 0..150u64]
+    for i in 0..201u64 { out.push(bsgen.num.round_to(0.9 + 0.0005 * i.to_f64(), 4)) }
+    out
+}
+
+/// The answer, or none if the site doesn't know it.
+fn ask(url: str) -> Option<std.json.Value> needs { bsgen.Web } fails { Lost } {
+    let b = bsgen.Web.fetch(url, .None, 12) catch { bsgen.NoWeb { code, .. } => { if code == 404 { return .None }; fail Lost {} } }
+    let .Some(v) = bsgen.js.parse_bytes(b) else { fail Lost {} }
+    .Some(v)
+}
+
+/// What BeatLeader rates the difficulty, or null.
+fn beatleader(hash: str, difficulty: str) -> str needs { bsgen.Web } fails { Lost } {
+    let .Some(got) = ask("https://api.beatleader.com/leaderboards/hash/$hash")? else { return "null" }
+    for x in bsgen.js.list(got, "leaderboards") {
+        let .Some(d) = x.get_view("difficulty") else { continue }
+        if bsgen.js.text_or(d, "modeName", "") != "Standard" || bsgen.js.text_or(d, "difficultyName", "") != difficulty || bsgen.js.int_or(d, "status", 0) != 3 || bsgen.js.num_or(d, "accRating", 0.0) == 0.0 { continue }
+        let o = bsgen.js.Obj.new()
+        for (to, from) in [("stars", "stars"), ("most", "maxScore"), ("acc", "accRating"), ("pass", "passRating"), ("tech", "techRating"), ("predicted", "predictedAcc"), ("sliders", "sliderPercentage"), ("notes", "notes")] { o.num(to, bsgen.js.num_or(d, from, 0.0)) }
+        o.maybe_num("span", bsgen.js.num(d, "noteSpan"))
+        return o.done()
+    }
+    "null"
+}
+
+fn scoresaber(hash: str, difficulty: str) -> str needs { bsgen.Web } fails { Lost } {
+    let n = 0u64
+    for i in 0..5u64 { if bsgen.shelf.LEVELS[i] == difficulty { n = 2 * i + 1 } }
+    let (board, level) = ("https://scoresaber.com/api/leaderboard/by-hash/$hash", "difficulty=$n&gameMode=SoloStandard")
+    let .Some(d) = ask("$board/info?$level")? else { return "null" }
+    let stars = bsgen.js.num_or(d, "stars", 0.0)
+    if !bsgen.js.flag(d, "ranked") || stars == 0.0 { return "null" }
+    let most = bsgen.js.num_or(d, "maxScore", 0.0)
+    if most <= 0.0 { fail Lost {} }
+    // the stars are given to two places; the pp of the best scores tell the rest
+    let exact: Vec<f64> = []
+    let got: Option<std.json.Value> = try { ask("$board/scores?$level&page=1")? } catch { Lost {} => .None }
+    if got is .Some(v) {
+        for s in bsgen.js.list(v, "scores") {
+            let (pp, one) = (bsgen.js.num_or(s, "pp", 0.0), bsgen.scorestats.scoresaber(bsgen.js.num_or(s, "baseScore", 0.0) / most, 1.0))
+            if pp > 0.0 && one > 0.0 && bsgen.js.text_or(s, "modifiers", "").len() == 0 { exact.push(pp / one) }
+        }
+    }
+    let best = if exact.len() > 0 { bsgen.num.median(exact) } else { stars }
+    let o = bsgen.js.Obj.new()
+    o.num("stars", if (best - stars).abs() < 0.0051 { best } else { stars })
+    o.num("most", most)
+    o.done()
+}
+
+/// What a site says: ranked, unranked, unreachable if it can't be asked and never was, or off.
+struct Said { state: str, map: Option<std.json.Value> = .None, at: f64 = 0.0, old: bool = false }
+
+fn only(state: str) -> Said { Said { state: state.clone() } }
+
+fn book() -> str needs { std.sys.Env } { "${bsgen.paths.home()}/ratings.json" }
+
+fn known(v: std.json.Value, old: bool) -> Said {
+    let at = bsgen.js.num_or(v, "at", 0.0)
+    if v.get_view("map") is .Some(m) && m.is_object() { return Said { state: "ranked", map: .Some(m.to_owned()), at, old } }
+    Said { state: "unranked", at, old }
+}
+
+fn official(site: str, hash: str, difficulty: str) -> Said needs { bsgen.Web, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let key = "$site $hash $difficulty"
+    let now = bsgen.paths.now()
+    let all = bsgen.paths.read(book()) ?? std.json.Value.from_i64(0)
+    let old: Option<std.json.Value> = if all.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None }
+    if old is .Some(x) && now - bsgen.js.num_or(x, "at", 0.0) <= FRESH { return known(x, false) }
+    let got: Option<str> = try { .Some(if site == "bl" { beatleader(hash, difficulty)? } else { scoresaber(hash, difficulty)? }) } catch { Lost {} => .None }
+    let .Some(map) = got else { return if old is .Some(x) { known(x, true) } else { only("unreachable") } }
+    let line = "{\"at\":${bsgen.js.number(now)},\"map\":$map}"
+    let o = bsgen.js.Obj.new()
+    for k in bsgen.js.keys(all) { if k != key && all.get_view(k) is .Some(x) && now - bsgen.js.num_or(x, "at", 0.0) < KEEP { o.raw(k, x.encode()) } }
+    o.raw(key, line)
+    bsgen.paths.write(book(), o.done()) ?? ()
+    known(bsgen.js.parse(line) ?? std.json.Value.from_i64(0), false)
+}
+
+fn rated(m: std.json.Value) -> bsgen.scorestats.Rated {
+    bsgen.scorestats.Rated {
+        acc: bsgen.js.num_or(m, "acc", 0.0), pass: bsgen.js.num_or(m, "pass", 0.0), tech: bsgen.js.num_or(m, "tech", 0.0), stars: bsgen.js.num_or(m, "stars", 0.0), predicted: bsgen.js.num_or(m, "predicted", 0.0)
+        sliders: bsgen.js.num_or(m, "sliders", 0.0), notes: bsgen.js.num_or(m, "notes", 0.0), span: bsgen.js.num(m, "span")
+    }
+}
+
+/// The pp on one site, with the accuracy as that site counts it.
+fn worth(site: str, s: Said, stats: bsgen.scorestats.Stats) -> str {
+    let o = bsgen.js.Obj.new()
+    o.text("state", s.state)
+    let .Some(m) = s.map else { return o.done() }
+    let most = std.num.max(bsgen.js.num_or(m, "most", 1.0), 1.0)
+    let acc = std.num.min(stats.score.to_f64() / most, 1.0)
+    let fc = std.num.min(stats.fc_acc * stats.most.to_f64() / most, 1.0)
+    let stars = bsgen.js.num_or(m, "stars", 0.0)
+    let at = accs()
+    if site == "bl" {
+        let r = rated(m)
+        let p = bsgen.scorestats.beatleader(acc, r)
+        o.raw("now", "{\"total\":${bsgen.js.number(p.total)},\"pass\":${bsgen.js.number(p.pass)},\"acc\":${bsgen.js.number(p.acc)},\"tech\":${bsgen.js.number(p.tech)}}")
+        o.num("fc", bsgen.scorestats.beatleader(fc, r).total)
+        o.raw("curve", bsgen.js.numbers([bsgen.num.round_to(bsgen.scorestats.beatleader(a, r).total, 2) for a in at]))
+        o.raw("ratings", "{\"pass\":${bsgen.js.number(r.pass)},\"acc\":${bsgen.js.number(r.acc)},\"tech\":${bsgen.js.number(r.tech)}}")
+        o.maybe_num("predicted", if r.predicted > 0.0 { .Some(r.predicted) } else { .None })
+    } else {
+        o.raw("now", "{\"total\":${bsgen.js.number(bsgen.scorestats.scoresaber(acc, stars))}}")
+        o.num("fc", bsgen.scorestats.scoresaber(fc, stars))
+        o.raw("curve", bsgen.js.numbers([bsgen.num.round_to(bsgen.scorestats.scoresaber(a, stars), 2) for a in at]))
+    }
+    o.num("acc", acc)
+    o.num("stars", stars)
+    o.num("at", s.at)
+    o.flag("old", s.old)
+    o.done()
+}
+
+pub fn report(replay: str, zip: str, difficulty: str) -> str needs { bsgen.Web, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Unread } {
+    let r = try { bsgen.bsor.read(std.sys.Fs.read(replay)?)? } catch {
+        bsgen.bsor.BadReplay { why } => fail Unread { why }
+        std.sys.IoError { .. } => fail Unread { why: "the file can't be read" }
+    }
+    let stats = bsgen.scorestats.statistics(r)
+    let (hash, mapper) = try {
+        let l = bsgen.beatmap.load(zip)?
+        (bsgen.bsor.map_hash(l)?.lower(), l.info()?.mapper.clone())
+    } catch {
+        bsgen.beatmap.BadMap { why } => fail Unread { why }
+        std.sys.IoError { .. } => fail Unread { why: "the map can't be read" }
+    }
+    let made_here = bsgen.hub.is_file("${zip[..zip.len() - 4]}/details.json") || std.text.contains(mapper.lower(), "bsgen")
+    let ask_sites = bsgen.options.get().sites
+    let pp = bsgen.js.Obj.new()
+    pp.raw("accs", bsgen.js.numbers(accs()))
+    for site in SITES { pp.raw(site, worth(site, if made_here { only("unranked") } else if !ask_sites { only("off") } else { official(site, hash, difficulty) }, stats)) }
+    let o = bsgen.js.Obj.new()
+    o.raw("stats", stats.json)
+    o.flag("made_here", made_here)
+    o.raw("pp", pp.done())
+    o.done()
+}

@@ -1,0 +1,554 @@
+/// Replays of real people playing the maps here, from BeatLeader, for training the model that plays finished maps. Only the movements of head
+/// and hands are kept, 60 times a second, with how good the play was. No names or ids are stored.
+namespace bsgen.replays
+
+const PAGE: i64 = 12
+/// Share of the notes these movements must cut by this app's own rules.
+const CUT: f64 = 0.985
+/// Seconds between questions to BeatLeader, which allows about five a second.
+const APART_NS: i64 = 350_000_000
+/// Seconds without a frame; the player paused or the game hung.
+const LONGEST_GAP: f64 = 0.1
+const SHORTEST: f64 = 20.0
+const HZ: f64 = bsgen.player.HZ
+const DIM: u64 = bsgen.player_model.DIM
+
+pub struct Unreachable { pub why: str }
+
+/// What is known about a play. What isn't known only counts when it is asked for.
+pub struct Play {
+    pub file: str
+    pub seconds: f64
+    pub acc: f64
+    pub slips: f64
+    pub fc: bool
+    pub rank: i64
+}
+
+/// A difficulty that was played, and whether it is held back.
+pub struct Level { pub of: bsgen.maps.Diff, pub val: bool, place: u64 = 0 }
+
+pub fn Level.key(l: Level) -> str { "${l.of.id}_${l.of.name}" }
+
+fn folder(data: str) -> str { "$data/replays" }
+
+pub fn wanted(data: str) -> bsgen.filters.Filters needs { std.sys.Fs, std.sys.Env } { bsgen.filters.check(bsgen.filters.page(), "replay_filters", bsgen.paths.read("$data/replay_filters.json") ?? std.json.Value.from_i64(0)) }
+
+pub fn want(data: str, f: bsgen.filters.Filters) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data)?
+    bsgen.paths.write("$data/replay_filters.json", f.json())?
+}
+
+/// Whether a play fits the filters.
+pub fn passes(p: Play, f: bsgen.filters.Filters) -> bool {
+    let (lo, hi) = f.span("accuracy")
+    let rank = f.text("rank")
+    100.0 * p.acc >= lo && 100.0 * p.acc <= hi && p.slips <= f.num("slips") / 100.0 + 1e-9 && (!f.on("fc") || p.fc) && (rank == "any" || (p.rank > 0 && p.rank <= (bsgen.js.whole(rank) ?? 0).to_i64()))
+}
+
+pub fn of_map(d: bsgen.maps.Diff, f: bsgen.filters.Filters) -> bool {
+    let levels = f.tags("levels")
+    let (lo, hi) = f.span("stars")
+    (levels.len() == 0 || levels.view_of().any({ x => x == d.name })) && d.stars >= lo && d.stars <= hi && (!f.on("ranked") || d.ranked)
+}
+
+/// The places of the ones to take first: the best, or spread evenly from the best to the worst.
+pub fn order(accs: [f64], n: u64, best: bool) -> Vec<u64> {
+    let by = bsgen.num.argsort([-a for a in accs])
+    if best || by.len() <= n { return by }
+    let k = std.num.max(n, 2)
+    let first: Vec<u64> = []
+    for i in 0..k {
+        let at = bsgen.num.round_i((by.len() - 1).to_f64() * i.to_f64() / (k - 1).to_f64()).to_u64()
+        if !first.view_of().any({ x => x == at }) { first.push(at) }
+    }
+    let out = [by[i] for i in first]
+    for i in 0..by.len() { if !first.view_of().any({ x => x == i }) { out.push(by[i]) } }
+    out
+}
+
+/// The plays of a leaderboard that are whole and fit: no modifiers, no pause, no more mistakes than allowed. The file is where it can be had.
+pub fn worth(scores: [std.json.Value], notes: i64, f: bsgen.filters.Filters) -> Vec<Play> {
+    let ok: Vec<Play> = []
+    for s in scores {
+        let bad = 0i64
+        for k in ["badCuts", "missedNotes", "bombCuts", "wallsHit"] { bad += bsgen.js.int_or(s, k, 0) }
+        let rank = if s.get_view("player") is .Some(p) { bsgen.js.int_or(p, "rank", 0) } else { 0 }
+        let p = Play { file: bsgen.js.text_or(s, "replay", ""), seconds: 0.0, acc: bsgen.js.num_or(s, "accuracy", 0.0), slips: bad.to_f64() / std.num.max(notes, 1).to_f64(), fc: bsgen.js.flag(s, "fullCombo"), rank }
+        let changed = bsgen.js.text_or(s, "modifiers", "").len() > 0 || bsgen.js.int_or(s, "pauses", 0) > 0
+        if p.file.len() > 0 && !changed && p.acc <= 1.0 && passes(p, f) { ok.push(p) }
+    }
+    take(ok, order([p.acc for p in ok], f.num("per_level").to_u64(), f.text("pick") == "best"))
+}
+
+fn take(ps: Vec<Play>, at: Vec<u64>) -> Vec<Play> { [Play { file: ps[i].file.clone(), seconds: ps[i].seconds, acc: ps[i].acc, slips: ps[i].slips, fc: ps[i].fc, rank: ps[i].rank } for i in at] }
+
+/// Movements 60 times a second and the song time of the first, of the longest stretch without a gap.
+pub fn steady(frames: [bsgen.bsor.Frame]) -> Option<(Vec<f32>, f64)> {
+    let up = -1.0f64
+    let ok: Vec<u64> = []
+    for i in 0..frames.len() {
+        let f = frames[i]
+        let good = f.time >= 0.0 && f.time < 1e9
+        for p in f.pose {
+            let turn = 0.0f64
+            for k in 0..7u64 {
+                if !(p[k].abs() < 1e9) { good = false }
+                if k > 2 { turn += p[k].abs() }
+            }
+            if !(turn > 0.0) { good = false }
+        }
+        if !good { continue }
+        if f.time > up { ok.push(i) }
+        up = std.num.max(up, f.time)
+    }
+    if ok.len() < 2 { return .None }
+    let (a, b) = (0u64, 0u64)
+    let start = 0u64
+    for i in 1..ok.len() + 1 {
+        if i < ok.len() && frames[ok[i]].time - frames[ok[i - 1]].time <= LONGEST_GAP { continue }
+        if b == 0 || frames[ok[i - 1]].time - frames[ok[start]].time > frames[ok[b - 1]].time - frames[ok[a]].time {
+            a = start
+            b = i
+        }
+        start = i
+    }
+    let n0 = (frames[ok[a]].time * HZ).ceil().to_i64()
+    let n1 = (frames[ok[b - 1]].time * HZ).floor().to_i64()
+    if (n1 - n0).to_f64() < SHORTEST * HZ { return .None }
+    let out: Vec<f32> = []
+    out.reserve((n1 - n0 + 1).to_u64() * DIM)
+    let j = a
+    for n in n0..n1 + 1 {
+        let at = n.to_f64() / HZ
+        while j + 2 < b && frames[ok[j + 1]].time <= at { j += 1 }
+        let (x, y) = (frames[ok[j]], frames[ok[j + 1]])
+        let u = bsgen.num.clip((at - x.time) / (y.time - x.time), 0.0, 1.0)
+        for d in 0..3u64 {
+            let (p, q) = (x.pose[d], y.pose[d])
+            // both signs are the same turn
+            let same: f64 = if p[3] * q[3] + p[4] * q[4] + p[5] * q[5] + p[6] * q[6] < 0.0 { -1.0 } else { 1.0 }
+            let m: [f64; 7] = [0.0; 7]
+            for k in 0..7u64 { m[k] = (1.0 - u) * p[k] + u * q[k] * if k > 2 { same } else { 1.0 } }
+            if (m[3] * m[3] + m[4] * m[4] + m[5] * m[5] + m[6] * m[6]).sqrt() < 1e-6 { return .None }
+            let (r, s) = bsgen.space.Quat { v: [m[3], m[4], m[5], m[6]] }.columns()
+            for v in [m[0], m[1], m[2], r[0], r[1], r[2], s[0], s[1], s[2]] { out.push(v.to_f32()) }
+        }
+    }
+    .Some((out, n0.to_f64() / HZ))
+}
+
+/// Automatic height is saved as zero, so then it is read off the head.
+pub fn height_of(said: f64, m: [f32]) -> f64 {
+    if said > 1.2 && said < 2.2 { return said }
+    bsgen.num.clip(bsgen.num.median([m[i * DIM + 1].to_f64() for i in 0..m.len() / DIM]) + 0.075, 1.3, 2.1)
+}
+
+/// Whether the replay is of this very map: its notes come when the map's do.
+pub fn fits(notes: [bsgen.bsor.Hit], times: [f64]) -> bool {
+    let near = 0u64
+    let all = 0u64
+    if times.len() == 0 { return false }
+    for h in notes {
+        if !(h.spawn.abs() < 1e9) { continue }
+        all += 1
+        let j = std.num.min(bsgen.num.search_left(times, h.spawn), times.len() - 1)
+        let gap = (times[j] - h.spawn).abs()
+        if j > 0 { gap = std.num.min(gap, (times[j - 1] - h.spawn).abs()) }
+        if gap < 0.015 { near += 1 }
+    }
+    all >= 30 && near.to_f64() / all.to_f64() > 0.95
+}
+
+/// People stay within reach and don't jump; lost tracking does.
+pub fn sane(m: [f32]) -> bool {
+    let fast = 0u64
+    for f in 0..m.len() / DIM {
+        for d in 0..3u64 { for k in 0..3u64 { if m[f * DIM + d * 9 + k].abs() >= 4.0 { return false } } }
+        if f == 0 { continue }
+        for d in 1..3u64 { if bsgen.space.long(bsgen.space.sub(bsgen.space.at(m, f, d * 9), bsgen.space.at(m, f - 1, d * 9))) * HZ > 25.0 { fast += 1 } }
+    }
+    fast <= 2
+}
+
+/// Whether these movements cut the notes by this app's own rules. Players who moved their room or changed their sabers' grip don't seem to,
+/// although their score says so, and would teach the model to miss.
+pub fn hits(things: [bsgen.player.Thing], m: Vec<f32>, t0: f64, height: f64, njs: f64, slips: f64) -> bool {
+    if things.len() == 0 { return false }
+    let all = bsgen.botplay.from_song_start(m, t0)
+    all.truncate(std.num.min(all.len(), ((std.num.max(things[0].time, t0) + 61.0) * HZ).to_u64() * DIM))
+    let end = (all.len() / DIM).to_f64() / HZ
+    let f = bsgen.judge.field([o for o in things if o.time > t0 + 0.5 && o.time < end - 0.5], njs)
+    let got = f.events(all, height, f.hits(all))
+    let good = bsgen.num.count(got, { e => e.kind == 0 }).to_f64()
+    // mistakes come in bunches
+    got.len() >= 20 && good / got.len().to_f64() >= CUT - 2.0 * std.num.max(slips - 0.01, 0.0)
+}
+
+/// What there is to hit and to avoid in a downloaded map, as the model sees it. `hands` knows how people turn their hands.
+pub fn things_of(l: bsgen.songfile.Level, hands: Option<view bsgen.labeler.Labeler>) -> Vec<bsgen.player.Thing> needs { std.tasks.Tasks } {
+    let plan: Option<Vec<u8>> = .None
+    if hands is .Some(m) { plan = .Some(m.label(l.notes, l.bombs)) }
+    bsgen.player.things(bsgen.ranked.Parts { notes: l.notes.clone(), bombs: l.bombs.clone(), walls: l.walls.clone(), arcs: [], chains: l.chains.clone() }, l.time_of(), 0.0, plan)
+}
+
+// a stored play is a line of JSON, then the movements in half precision
+
+fn pack_play(p: Play, m: [f32], t0: f64, height: f64, njs: f64) -> Vec<u8> {
+    let o = bsgen.js.Obj.new()
+    o.count("frames", m.len() / DIM)
+    o.num("t0", t0)
+    o.num("height", height)
+    o.num("njs", njs)
+    o.num("acc", p.acc)
+    o.num("slips", p.slips)
+    o.flag("fc", p.fc)
+    o.int("rank", p.rank)
+    let out = std.bytes.of_str("${o.done()}\n")
+    out.reserve(m.len() * 2)
+    for x in m { out.push_u16_le(bsgen.nn.to_half(x)) }
+    out
+}
+
+/// A stored play: what is said about it and where its movements begin.
+fn head(d: [u8]) -> Option<(std.json.Value, u64)> {
+    let end = 0u64
+    while end < d.len() && d[end] != 10 { end += 1 }
+    let .Some(v) = bsgen.js.parse_bytes(d[..end]) else { return .None }
+    if d.len() < end + 1 + std.num.max(bsgen.js.int_or(v, "frames", 0), 0).to_u64() * DIM * 2 { return .None }
+    .Some((v, end + 1))
+}
+
+fn note(data: str, p: Play) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = bsgen.js.Obj.new()
+    o.text("f", p.file)
+    o.num("sec", bsgen.num.round_to(p.seconds, 1))
+    o.num("acc", p.acc)
+    o.num("slips", p.slips)
+    o.flag("fc", p.fc)
+    o.int("rank", p.rank)
+    bsgen.maps.add_line("${folder(data)}/plays.jsonl", o.done())?
+}
+
+/// All replays here with what is known about each, in order of their names.
+pub fn listing(data: str) -> Vec<Play> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("${folder(data)}/plays.jsonl") catch { _ => "" }
+    let known: Map<str, Play> = Map.new()
+    for line in text.split("\n") {
+        let .Some(v) = bsgen.js.parse(line) else { continue }
+        let file = bsgen.js.text_or(v, "f", "")
+        let _ = known.insert(file.clone(), Play { file, seconds: bsgen.js.num_or(v, "sec", 0.0), acc: bsgen.js.num_or(v, "acc", 0.0), slips: bsgen.js.num_or(v, "slips", 0.01), fc: bsgen.js.flag(v, "fc"), rank: bsgen.js.int_or(v, "rank", 0) })
+    }
+    let names: Vec<str> = []
+    for f in bsgen.paths.files(folder(data)) { if f.name.ends_with(".play") && !f.name.starts_with(".") { names.push(f.name[..f.name.len() - 5].clone()) } }
+    names.sort_by({ a, b => std.text.cmp(a, b) })
+    let out: Vec<Play> = []
+    for n in names { if known.remove(n) is .Some(p) { out.push(p) } }
+    out
+}
+
+/// "id_difficulty" out of "id_difficulty_number".
+fn level_of(file: str) -> str {
+    let b = std.bytes.of_str(file)
+    let i = b.len()
+    while i > 0 && b[i - 1] != '_' { i -= 1 }
+    file[..std.num.max(i, 1) - 1].clone()
+}
+
+/// The replays to learn from, by "id_difficulty": of these difficulties, fitting the filters, no more of one than asked for.
+pub fn usable(data: str, f: bsgen.filters.Filters, rows: [Level]) -> Vec<(str, Vec<Play>)> needs { std.sys.Fs } {
+    let ok: Set<str> = Set.new()
+    for r in rows { if of_map(r.of, f) { let _ = ok.insert(r.key()) } }
+    let out: Vec<(str, Vec<Play>)> = []
+    for p in move listing(data) {
+        let k = level_of(p.file)
+        if !ok.contains(k) || !passes(p, f) { continue }
+        if out.len() == 0 || out[out.len() - 1].0 != k { out.push((k, [])) }
+        let last = out.len() - 1
+        out[last].1.push(p)
+    }
+    let most = f.num("per_level").to_u64()
+    let few: Vec<(str, Vec<Play>)> = []
+    for x in out {
+        let at = order([p.acc for p in x.1], most, f.text("pick") == "best")
+        at.truncate(most)
+        few.push((x.0.clone(), take(x.1, at)))
+    }
+    few
+}
+
+pub fn count(got: [(str, Vec<Play>)]) -> u64 {
+    let n = 0u64
+    for x in got { n += x.1.len() }
+    n
+}
+
+/// The difficulties trained on and those held back, in a mixed but fixed order.
+pub fn rows_for(data: str) -> Vec<Level> needs { std.sys.Fs, std.sys.Env, bsgen.Watch } { rows_from(data, bsgen.maps.chosen(data)) }
+
+pub fn rows_from(data: str, use: Map<str, Vec<str>>) -> Vec<Level> needs { std.sys.Fs } {
+    let rows = [Level { of: d, val: false } for d in move bsgen.maps.diffs(bsgen.maps.index(data), "train", .Some(use.clone()))]
+    for d in move bsgen.maps.diffs(bsgen.maps.index(data), "val", .Some(use.clone())) { rows.push(Level { of: d, val: true }) }
+    let rng = std.rand.seeded(0)
+    rng.shuffle(mut rows)
+    // first one difficulty of every song, then a second of each, and so on
+    let seen: Map<str, u64> = Map.new()
+    let turn: Vec<f64> = []
+    for r in rows {
+        let n = seen.get(r.of.id) ?? 0
+        let _ = seen.insert(r.of.id.clone(), n + 1)
+        turn.push(n.to_f64())
+    }
+    let at = bsgen.num.argsort(turn)
+    let train = [i for i in at if !rows[i].val]
+    let val = [i for i in at if rows[i].val]
+    // every tenth is one held back, so that a small set has some too
+    let mixed: Vec<u64> = []
+    let v = 0u64
+    for i in 0..train.len() {
+        mixed.push(train[i])
+        if (i % 9 == 8 || i + 1 == train.len()) && v < val.len() {
+            mixed.push(val[v])
+            v += 1
+        }
+    }
+    for i in v..val.len() { mixed.push(val[i]) }
+    for i in 0..mixed.len() { rows[mixed[i]].place = i }
+    rows.sort_by({ a, b => bsgen.num.cmp_f(a.place.to_f64(), b.place.to_f64()) })
+    rows
+}
+
+// getting them
+
+/// Since when BeatLeader may be asked again.
+struct Pace { next: i64 = 0 }
+
+fn ask(url: str, pace: Option<view std.sync.Mutex<Pace>>) -> Option<Vec<u8>> needs { bsgen.Web, std.sys.Clock } fails { Unreachable } {
+    let k = 0u64
+    loop {
+        k += 1
+        if pace is .Some(p) {
+            let wait = p.with({ mut v =>
+                let now = std.sys.Clock.wall().ns
+                let from = std.num.max(v.next, now)
+                v.next = from + APART_NS
+                from - now
+            })
+            if wait > 0 { std.sys.Clock.sleep(std.time.nanos(wait.to_u64())) }
+        }
+        let got: Result<Vec<u8>, bsgen.NoWeb> = try { .Ok(bsgen.Web.fetch(url, .None, 60)?) } catch { bsgen.NoWeb { code, why } => .Err(bsgen.NoWeb { code, why }) }
+        match got {
+            .Ok(b) => return .Some(b.clone())
+            .Err(e) => {
+                if e.code == 404 { return .None }
+                if k == 4 { fail Unreachable { why: e.why.clone() } }
+            }
+        }
+        std.sys.Clock.sleep(std.time.seconds((1u64 << k).to_i64()))
+    }
+}
+
+/// The first page of a leaderboard, and for plays from further down two more, somewhere in it (always the same ones).
+fn scores_of(d: bsgen.maps.Diff, f: bsgen.filters.Filters, pace: std.sync.Mutex<Pace>) -> Vec<Play> needs { bsgen.Web, std.sys.Clock } fails { Unreachable } {
+    let pages: Vec<std.json.Value> = []
+    let want: Vec<i64> = [1]
+    let i = 0u64
+    while i < want.len() {
+        let got = ask("https://api.beatleader.com/v3/scores/${d.hash}/${d.name}/Standard/modifiers/global/page?page=${want[i]}&count=$PAGE", .Some(pace))?
+        i += 1
+        let v = std.json.Value.from_i64(0)
+        if got is .Some(b) { v = bsgen.js.parse_bytes(b) ?? std.json.Value.from_i64(0) }
+        if i == 1 && (f.text("pick") == "mixed" || f.span("accuracy").1 < 100.0) {
+            let total = if v.get_view("metadata") is .Some(m) { bsgen.js.int_or(m, "total", 0) } else { 0 }
+            let n = (total + PAGE - 1) / PAGE
+            if n > 1 {
+                let rng = std.rand.seeded(std.hash.crc32(std.bytes.of_str("${d.id}_${d.name}")).to_u64())
+                let a = 2 + ((n - 1).to_f64() * (rng.unit() / 2.0)).to_i64()
+                let b = 2 + ((n - 1).to_f64() * (0.5 + rng.unit() / 2.0)).to_i64()
+                want.push(a)
+                if b != a { want.push(b) }
+            }
+        }
+        pages.push(v)
+    }
+    let all: Vec<std.json.Value> = []
+    for p in pages { for s in bsgen.js.list(p, "data") { all.push(s.to_owned()) } }
+    worth(all, d.notes, f)
+}
+
+/// Downloads replays of one difficulty until it has as many as are wanted; gives how many were good. `here`: the numbers and accuracies of the
+/// plays of it that are here already, of which so many are `fitting`.
+fn get(data: str, l: Level, f: bsgen.filters.Filters, here: Vec<(i64, f64)>, fitting: u64, pace: std.sync.Mutex<Pace>, book: std.sync.Mutex<u64>) -> u64 needs { std.sys.Fs, bsgen.Web, std.sys.Clock, std.tasks.Tasks } fails { Unreachable } {
+    let most = f.num("per_level").to_u64()
+    if fitting >= most { return 0 }
+    let room = most - fitting
+    let next = 0i64
+    for h in here { next = std.num.max(next, h.0 + 1) }
+    let n = 0u64
+    let tried = 0u64
+    let things: Option<Vec<bsgen.player.Thing>> = .None
+    let njs = if l.of.njs > 0.0 { l.of.njs } else { 16.0 }
+    for p in scores_of(l.of, f, pace)? {
+        if here.view_of().any({ h => (h.1 - p.acc).abs() <= 1e-6 }) { continue }
+        if n >= room || tried >= 2 * room { break }
+        tried += 1
+        let .Some(raw) = ask(p.file, .None)? else { continue }
+        let rep = bsgen.bsor.read(raw) catch { _ => continue }
+        if things is .None {
+            let song = bsgen.songfile.load(bsgen.maps.song_file(data, l.of.id), .Some(l.of.name.clone())) catch { _ => return n }
+            if song.levels.len() == 0 { return n }
+            things = .Some(things_of(song.levels[0], .None))
+        }
+        let .Some(o) = things else { return n }
+        let times = bsgen.num.unique_f([x.time for x in o if x.kind <= bsgen.player.BLUE])
+        if rep.about.left_handed || !fits(rep.notes, times) { continue }
+        let .Some((m, t0)) = steady(rep.frames) else { continue }
+        if !sane(m) { continue }
+        let height = height_of(rep.about.height, m)
+        if !hits(o, m, t0, height, njs, p.slips) { continue }
+        let file = "${l.key()}_$next"
+        let play = Play { file: file.clone(), seconds: (m.len() / DIM).to_f64() / HZ, acc: p.acc, slips: p.slips, fc: p.fc, rank: p.rank }
+        let bytes = pack_play(play, m, t0, height, njs)
+        let ok = book.with({ mut all =>
+            all += 1
+            try {
+                std.sys.Fs.write_atomic("${folder(data)}/$file.play", bytes)?
+                note(data, play)?
+                true
+            } catch { _ => false }
+        })
+        if !ok { fail Unreachable { why: "the replay can't be written to this disk" } }
+        next += 1
+        n += 1
+    }
+    n
+}
+
+/// What is added to the names of asked difficulties, so that they are asked again once other plays are wanted.
+fn asked_tag(f: bsgen.filters.Filters) -> str {
+    let mine = f.changes(["levels", "stars", "ranked"])
+    if mine.len() == 0 { "" } else { "@${std.hash.crc32(std.bytes.of_str(mine))}" }
+}
+
+struct Work {
+    have: u64
+    done: u64 = 0
+    next: u64 = 0
+    bad: u64 = 0
+    gone: bool = false
+    count: bsgen.pace.Count
+}
+
+/// Downloads until there are enough. Goes on where it stopped.
+pub fn gather(data: str, replays: u64, workers: u64, after: f64) -> u64 needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { Unreachable, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder(data))?
+    let asked_file = "${folder(data)}/asked.txt"
+    let asked: Set<str> = Set.new()
+    for x in (std.sys.Fs.read_text(asked_file) ?? "").split("\n") { let _ = asked.insert(x.clone()) }
+    let f = wanted(data)
+    let tag = asked_tag(f)
+    let rows = [r for r in move rows_for(data) if of_map(r.of, f)]
+    let fit: Map<str, u64> = Map.new()
+    let good = usable(data, f, rows)
+    for x in good { let _ = fit.insert(x.0.clone(), x.1.len()) }
+    let here: Map<str, Vec<(i64, f64)>> = Map.new()
+    for p in listing(data) {
+        let k = level_of(p.file)
+        let n = (bsgen.js.whole(p.file[k.len() + 1..]) ?? 0).to_i64()
+        let had = here.remove(k) ?? []
+        had.push((n, p.acc))
+        let _ = here.insert(k, had)
+    }
+    let have = count(good)
+    let todo = [r for r in move rows if !asked.contains("${r.key()}$tag")]
+    bsgen.Watch.say("$have of $replays replays are here")
+    let start = have
+    let m = std.sync.Mutex.new(Work { have, count: bsgen.pace.Count.new("replays", std.num.max(replays, have), have, after, "work") })
+    let pace = std.sync.Mutex.new(Pace {})
+    let book = std.sync.Mutex.new(0u64)
+    scope {
+        let all: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..workers {
+            all.push(fork {
+                loop {
+                    let at = m.with({ mut w =>
+                        if w.have >= replays || w.gone || w.next >= todo.len() || bsgen.live.over() { todo.len() } else {
+                            w.next += 1
+                            w.next - 1
+                        }
+                    })
+                    if at == todo.len() { break }
+                    let r: view Level = todo[at]
+                    let k = r.key()
+                    let mine: Vec<(i64, f64)> = if here.get_view(k) is .Some(x) { x.to_owned() } else { [] }
+                    let got: Result<u64, str> = try { .Ok(get(data, r, f, mine, fit.get(k) ?? 0, pace, book)?) } catch { Unreachable { why } => .Err(why) }
+                    m.with({ mut w =>
+                        match got {
+                            .Ok(n) => {
+                                w.bad = 0
+                                bsgen.maps.add_line(asked_file, "$k$tag") ?? ()
+                                w.have += n
+                                w.count.at(std.num.min(w.have, replays))
+                                if n > 0 && w.have % 20 < n { bsgen.Watch.say("${w.have} of $replays replays") }
+                            }
+                            .Err(why) => {
+                                w.bad += 1
+                                bsgen.Watch.say("${r.of.id}: $why")
+                                if w.bad >= 5 { w.gone = true }
+                            }
+                        }
+                    })
+                }
+            })
+        }
+        for t in move all { t.join_ok() }
+    }
+    let w = std.sync.Mutex.into_inner(move m)
+    have = w.have
+    let _ = std.sync.Mutex.into_inner(move pace)
+    let _ = std.sync.Mutex.into_inner(move book)
+    if w.gone {
+        if have - start < 20 && have < 40 { fail Unreachable { why: "BeatLeader can't be reached right now. Try again later." } }
+        bsgen.Watch.say("BeatLeader stopped answering, so training goes on with $have replays")
+        return have
+    }
+    w.count.done(std.num.min(have, replays))
+    bsgen.Watch.say("$have replays to learn from")
+    have
+}
+
+/// Puts the replays of the maps in use together, their movements in the file `to`.
+pub fn pack(data: str, to: str, hands: bsgen.labeler.Labeler) -> bsgen.player.Moments needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks, bsgen.Watch } fails { std.sys.IoError } {
+    let rows = rows_for(data)
+    let files = usable(data, wanted(data), rows)
+    let out = bsgen.player.Moments { file: to.clone() }
+    let f = std.sys.Fs.open(to, .Truncate)?
+    defer { std.sys.Fs.close_quiet(move f) }
+    let start = 0u64
+    for x in files {
+        let level: Option<view Level> = .None
+        for r in rows { if r.key() == x.0 { level = .Some(r) } }
+        let .Some(l) = level else { continue }
+        let map = out.maps.len()
+        let any = false
+        for p in x.1 {
+            let d = std.sys.Fs.read("${folder(data)}/${p.file}.play") catch { _ => continue }
+            let .Some((v, from)) = head(d) else { continue }
+            let n = bsgen.js.int_or(v, "frames", 0).to_u64()
+            if n <= bsgen.player_model.P + bsgen.player_model.F + 2 { continue }
+            std.sys.Fs.write_all(f, d.view_of()[from..from + n * DIM * 2])?
+            out.plays.push(bsgen.player.Played { start, frames: n, t0: bsgen.js.num_or(v, "t0", 0.0), map, height: bsgen.js.num_or(v, "height", 1.7), njs: bsgen.js.num_or(v, "njs", 16.0), acc: bsgen.js.num_or(v, "acc", 0.95), val: l.val })
+            start += n
+            any = true
+        }
+        if !any { continue }
+        let song = bsgen.songfile.load(bsgen.maps.song_file(data, l.of.id), .Some(l.of.name.clone())) catch { _ => bsgen.songfile.SongFile { mel: bsgen.song.Mel { data: [], bands: 1, fps: 1.0 }, levels: [] } }
+        if song.levels.len() == 0 {
+            out.plays.retain({ p => p.map != map })
+            continue
+        }
+        out.add_map(things_of(song.levels[0], .Some(hands)))
+        if out.maps.len() % 200 == 0 { bsgen.Watch.say("read ${out.maps.len()} of ${files.len()} maps with replays") }
+    }
+    out
+}

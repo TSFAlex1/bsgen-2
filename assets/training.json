@@ -1,0 +1,1780 @@
+{
+ "steps": [
+  {
+   "id": "data",
+   "ends": true,
+   "name": "Get human maps",
+   "note": "Downloads the best-rated maps that pass the filters.",
+   "options": [
+    {
+     "key": "maps",
+     "label": "Maps",
+     "default": 1500,
+     "min": 20,
+     "max": 20000
+    }
+   ],
+   "filters": [
+    {
+     "key": "vouched",
+     "group": "quality",
+     "label": "Trusted maps only",
+     "type": "select",
+     "default": "trusted",
+     "help": "BeatSaver verifies experienced mappers, and its curators pick out good maps.",
+     "options": [
+      {
+       "value": "trusted",
+       "label": "Verified, curated or ranked"
+      },
+      {
+       "value": "verified",
+       "label": "Verified mappers only"
+      },
+      {
+       "value": "curated",
+       "label": "Curated only"
+      },
+      {
+       "value": "both",
+       "label": "Verified or curated"
+      },
+      {
+       "value": "any",
+       "label": "Off, anyone's maps"
+      }
+     ]
+    },
+    {
+     "key": "jokes",
+     "group": "quality",
+     "label": "Leave out joke maps",
+     "type": "switch",
+     "default": true,
+     "help": "Shitposts, memes and troll maps, by their tags, name and description."
+    },
+    {
+     "key": "clean",
+     "group": "quality",
+     "label": "Leave out badly playing maps",
+     "type": "switch",
+     "default": true,
+     "help": "Difficulties with far more resets, twisted wrists or odd moves than ranked maps have. Judged from the notes."
+    },
+    {
+     "key": "ranked",
+     "group": "quality",
+     "label": "Ranked",
+     "type": "select",
+     "default": "any",
+     "help": "",
+     "options": [
+      {
+       "value": "any",
+       "label": "Ranked or not"
+      },
+      {
+       "value": "ranked",
+       "label": "Ranked anywhere"
+      },
+      {
+       "value": "scoresaber",
+       "label": "Ranked on ScoreSaber"
+      },
+      {
+       "value": "beatleader",
+       "label": "Ranked on BeatLeader"
+      },
+      {
+       "value": "unranked",
+       "label": "Not ranked"
+      }
+     ]
+    },
+    {
+     "key": "likes",
+     "group": "quality",
+     "label": "Liked by at least",
+     "type": "number",
+     "min": 0,
+     "max": 100,
+     "step": 1,
+     "default": 90,
+     "unit": "%",
+     "help": "The best liked are taken first. Ranked maps are let in whatever their votes."
+    },
+    {
+     "key": "votes",
+     "group": "quality",
+     "label": "Votes, at least",
+     "type": "number",
+     "min": 0,
+     "max": 5000,
+     "step": 10,
+     "default": 50,
+     "unit": "",
+     "help": ""
+    },
+    {
+     "key": "levels",
+     "group": "kind",
+     "label": "Difficulties",
+     "type": "tags",
+     "default": [],
+     "help": "Only learns from these. None picked means all five.",
+     "options": [
+      {
+       "value": "Easy",
+       "label": "Easy"
+      },
+      {
+       "value": "Normal",
+       "label": "Normal"
+      },
+      {
+       "value": "Hard",
+       "label": "Hard"
+      },
+      {
+       "value": "Expert",
+       "label": "Expert"
+      },
+      {
+       "value": "ExpertPlus",
+       "label": "Expert+"
+      }
+     ]
+    },
+    {
+     "key": "styles",
+     "group": "kind",
+     "label": "Style",
+     "type": "tags",
+     "default": [],
+     "help": "Maps with any of these tags. None means every style.",
+     "options": [
+      {
+       "value": "tech",
+       "label": "Tech"
+      },
+      {
+       "value": "speed",
+       "label": "Speed"
+      },
+      {
+       "value": "accuracy",
+       "label": "Accuracy"
+      },
+      {
+       "value": "balanced",
+       "label": "Balanced"
+      },
+      {
+       "value": "dance-style",
+       "label": "Dance"
+      },
+      {
+       "value": "fitness",
+       "label": "Fitness"
+      }
+     ]
+    },
+    {
+     "key": "stars",
+     "group": "kind",
+     "label": "Stars",
+     "type": "span",
+     "min": 0,
+     "max": 16,
+     "step": 0.5,
+     "default": [
+      0,
+      16
+     ],
+     "help": "At least one difficulty has to be in this range. The map's other difficulties are kept too."
+    },
+    {
+     "key": "bpm",
+     "group": "kind",
+     "label": "BPM",
+     "type": "span",
+     "min": 0,
+     "max": 400,
+     "step": 5,
+     "default": [
+      0,
+      400
+     ],
+     "help": ""
+    },
+    {
+     "key": "minutes",
+     "group": "kind",
+     "label": "Length in minutes",
+     "type": "span",
+     "min": 0.5,
+     "max": 15,
+     "step": 0.5,
+     "default": [
+      1,
+      7
+     ],
+     "help": ""
+    },
+    {
+     "key": "years",
+     "group": "kind",
+     "label": "Uploaded in",
+     "type": "span",
+     "min": 2018,
+     "max": 2026,
+     "step": 1,
+     "default": [
+      2020,
+      2026
+     ],
+     "help": "Maps from after bsgen 1.5.3 came out are kept aside for testing."
+    },
+    {
+     "key": "genres",
+     "group": "kind",
+     "label": "Music",
+     "type": "tags",
+     "default": [],
+     "against": "not_genres",
+     "help": "Click once to get only that music, twice to leave it out.",
+     "options": [
+      {
+       "value": "electronic",
+       "label": "Electronic"
+      },
+      {
+       "value": "dance",
+       "label": "Dance music"
+      },
+      {
+       "value": "house",
+       "label": "House"
+      },
+      {
+       "value": "techno",
+       "label": "Techno"
+      },
+      {
+       "value": "trance",
+       "label": "Trance"
+      },
+      {
+       "value": "drum-and-bass",
+       "label": "Drum and bass"
+      },
+      {
+       "value": "dubstep",
+       "label": "Dubstep"
+      },
+      {
+       "value": "hardcore",
+       "label": "Hardcore"
+      },
+      {
+       "value": "speedcore",
+       "label": "Speedcore"
+      },
+      {
+       "value": "nightcore",
+       "label": "Nightcore"
+      },
+      {
+       "value": "pop",
+       "label": "Pop"
+      },
+      {
+       "value": "k-pop",
+       "label": "K-pop"
+      },
+      {
+       "value": "j-pop",
+       "label": "J-pop"
+      },
+      {
+       "value": "j-rock",
+       "label": "J-rock"
+      },
+      {
+       "value": "anime",
+       "label": "Anime"
+      },
+      {
+       "value": "vocaloid",
+       "label": "Vocaloid"
+      },
+      {
+       "value": "rock",
+       "label": "Rock"
+      },
+      {
+       "value": "metal",
+       "label": "Metal"
+      },
+      {
+       "value": "punk",
+       "label": "Punk"
+      },
+      {
+       "value": "alternative",
+       "label": "Alternative"
+      },
+      {
+       "value": "indie",
+       "label": "Indie"
+      },
+      {
+       "value": "hip-hop-rap",
+       "label": "Hip hop"
+      },
+      {
+       "value": "rb",
+       "label": "R&B"
+      },
+      {
+       "value": "soul",
+       "label": "Soul"
+      },
+      {
+       "value": "funk-disco",
+       "label": "Funk"
+      },
+      {
+       "value": "jazz",
+       "label": "Jazz"
+      },
+      {
+       "value": "swing",
+       "label": "Swing"
+      },
+      {
+       "value": "classical-orchestral",
+       "label": "Classical"
+      },
+      {
+       "value": "ambient",
+       "label": "Ambient"
+      },
+      {
+       "value": "instrumental",
+       "label": "Instrumental"
+      },
+      {
+       "value": "folk-acoustic",
+       "label": "Folk"
+      },
+      {
+       "value": "video-game-soundtrack",
+       "label": "Video games"
+      },
+      {
+       "value": "tv-movie-soundtrack",
+       "label": "TV and film"
+      },
+      {
+       "value": "holiday",
+       "label": "Holiday"
+      },
+      {
+       "value": "kids-family",
+       "label": "Kids"
+      },
+      {
+       "value": "comedy-meme",
+       "label": "Comedy"
+      }
+     ]
+    },
+    {
+     "key": "not_genres",
+     "group": "kind",
+     "label": "Not this music",
+     "type": "tags",
+     "default": [],
+     "help": "",
+     "options": [
+      {
+       "value": "electronic",
+       "label": "Electronic"
+      },
+      {
+       "value": "dance",
+       "label": "Dance music"
+      },
+      {
+       "value": "house",
+       "label": "House"
+      },
+      {
+       "value": "techno",
+       "label": "Techno"
+      },
+      {
+       "value": "trance",
+       "label": "Trance"
+      },
+      {
+       "value": "drum-and-bass",
+       "label": "Drum and bass"
+      },
+      {
+       "value": "dubstep",
+       "label": "Dubstep"
+      },
+      {
+       "value": "hardcore",
+       "label": "Hardcore"
+      },
+      {
+       "value": "speedcore",
+       "label": "Speedcore"
+      },
+      {
+       "value": "nightcore",
+       "label": "Nightcore"
+      },
+      {
+       "value": "pop",
+       "label": "Pop"
+      },
+      {
+       "value": "k-pop",
+       "label": "K-pop"
+      },
+      {
+       "value": "j-pop",
+       "label": "J-pop"
+      },
+      {
+       "value": "j-rock",
+       "label": "J-rock"
+      },
+      {
+       "value": "anime",
+       "label": "Anime"
+      },
+      {
+       "value": "vocaloid",
+       "label": "Vocaloid"
+      },
+      {
+       "value": "rock",
+       "label": "Rock"
+      },
+      {
+       "value": "metal",
+       "label": "Metal"
+      },
+      {
+       "value": "punk",
+       "label": "Punk"
+      },
+      {
+       "value": "alternative",
+       "label": "Alternative"
+      },
+      {
+       "value": "indie",
+       "label": "Indie"
+      },
+      {
+       "value": "hip-hop-rap",
+       "label": "Hip hop"
+      },
+      {
+       "value": "rb",
+       "label": "R&B"
+      },
+      {
+       "value": "soul",
+       "label": "Soul"
+      },
+      {
+       "value": "funk-disco",
+       "label": "Funk"
+      },
+      {
+       "value": "jazz",
+       "label": "Jazz"
+      },
+      {
+       "value": "swing",
+       "label": "Swing"
+      },
+      {
+       "value": "classical-orchestral",
+       "label": "Classical"
+      },
+      {
+       "value": "ambient",
+       "label": "Ambient"
+      },
+      {
+       "value": "instrumental",
+       "label": "Instrumental"
+      },
+      {
+       "value": "folk-acoustic",
+       "label": "Folk"
+      },
+      {
+       "value": "video-game-soundtrack",
+       "label": "Video games"
+      },
+      {
+       "value": "tv-movie-soundtrack",
+       "label": "TV and film"
+      },
+      {
+       "value": "holiday",
+       "label": "Holiday"
+      },
+      {
+       "value": "kids-family",
+       "label": "Kids"
+      },
+      {
+       "value": "comedy-meme",
+       "label": "Comedy"
+      }
+     ]
+    },
+    {
+     "key": "mappers",
+     "group": "who",
+     "label": "Only these mappers",
+     "type": "text",
+     "default": "",
+     "help": "Names with commas between them.",
+     "placeholder": "Everyone"
+    },
+    {
+     "key": "not_mappers",
+     "group": "who",
+     "label": "Not these mappers",
+     "type": "text",
+     "default": "",
+     "help": "",
+     "placeholder": "Nobody"
+    },
+    {
+     "key": "words",
+     "group": "who",
+     "label": "Not with these words",
+     "type": "text",
+     "default": "",
+     "help": "Leaves out maps with any of them in the name or description. Commas between them.",
+     "placeholder": "For example: remix, nightcore"
+    },
+    {
+     "key": "per_song",
+     "group": "who",
+     "label": "Maps of one song",
+     "type": "number",
+     "min": 1,
+     "max": 10,
+     "step": 1,
+     "default": 2,
+     "unit": "at most",
+     "help": ""
+    },
+    {
+     "key": "per_mapper",
+     "group": "who",
+     "label": "Maps by one mapper",
+     "type": "number",
+     "min": 0,
+     "max": 1000,
+     "step": 5,
+     "default": 0,
+     "unit": "at most",
+     "help": "So one busy mapper can't set the style. 0 means no limit."
+    }
+   ]
+  },
+  {
+   "id": "replays",
+   "ends": true,
+   "name": "Get replays of people",
+   "note": "Downloads how people on BeatLeader played the maps you have, for the replay model.",
+   "serves": "player",
+   "optional": true,
+   "options": [
+    {
+     "key": "replays",
+     "label": "Replays",
+     "default": 800,
+     "min": 40,
+     "max": 20000
+    }
+   ],
+   "filters": [
+    {
+     "key": "accuracy",
+     "group": "play",
+     "label": "Accuracy in %",
+     "type": "span",
+     "min": 70,
+     "max": 100,
+     "step": 0.5,
+     "default": [
+      90,
+      100
+     ],
+     "help": "Plays with less show more mistakes, plays with more show the cleanest swings."
+    },
+    {
+     "key": "slips",
+     "group": "play",
+     "label": "Mistakes, at most",
+     "type": "number",
+     "min": 0,
+     "max": 10,
+     "step": 0.5,
+     "default": 1,
+     "unit": "%",
+     "help": "Misses, bad cuts, bombs and walls, as a share of the notes."
+    },
+    {
+     "key": "rank",
+     "group": "play",
+     "label": "Players",
+     "type": "select",
+     "default": "any",
+     "help": "By their place on BeatLeader when the replay was downloaded.",
+     "options": [
+      {
+       "value": "any",
+       "label": "Everyone"
+      },
+      {
+       "value": "10000",
+       "label": "Top 10,000"
+      },
+      {
+       "value": "1000",
+       "label": "Top 1,000"
+      },
+      {
+       "value": "100",
+       "label": "Top 100"
+      }
+     ]
+    },
+    {
+     "key": "pick",
+     "group": "play",
+     "label": "Which plays",
+     "type": "select",
+     "default": "best",
+     "help": "All over shows more kinds of players. It takes longer, since more of each leaderboard is read.",
+     "options": [
+      {
+       "value": "best",
+       "label": "The best scores"
+      },
+      {
+       "value": "mixed",
+       "label": "From all over the leaderboard"
+      }
+     ]
+    },
+    {
+     "key": "fc",
+     "group": "play",
+     "label": "Full combos only",
+     "type": "switch",
+     "default": false,
+     "help": "Nothing missed and nothing cut badly."
+    },
+    {
+     "key": "per_level",
+     "group": "play",
+     "label": "Replays of one difficulty",
+     "type": "number",
+     "min": 1,
+     "max": 10,
+     "step": 1,
+     "default": 2,
+     "unit": "at most",
+     "help": "Fewer means more different maps for the same number of replays."
+    },
+    {
+     "key": "levels",
+     "group": "map",
+     "label": "Difficulties",
+     "type": "tags",
+     "default": [],
+     "help": "None picked means all five.",
+     "options": [
+      {
+       "value": "Easy",
+       "label": "Easy"
+      },
+      {
+       "value": "Normal",
+       "label": "Normal"
+      },
+      {
+       "value": "Hard",
+       "label": "Hard"
+      },
+      {
+       "value": "Expert",
+       "label": "Expert"
+      },
+      {
+       "value": "ExpertPlus",
+       "label": "Expert+"
+      }
+     ]
+    },
+    {
+     "key": "stars",
+     "group": "map",
+     "label": "Stars",
+     "type": "span",
+     "min": 0,
+     "max": 16,
+     "step": 0.5,
+     "default": [
+      0,
+      16
+     ],
+     "help": "Of the difficulty that was played."
+    },
+    {
+     "key": "ranked",
+     "group": "map",
+     "label": "Ranked maps only",
+     "type": "switch",
+     "default": false,
+     "help": ""
+    }
+   ]
+  },
+  {
+   "id": "rhythm",
+   "ends": true,
+   "name": "Train the rhythm model",
+   "note": "Learns when notes come. Checked against the original at the end.",
+   "options": [
+    {
+     "key": "minutes",
+     "label": "Minutes",
+     "default": 60,
+     "min": 5,
+     "max": 2880
+    },
+    {
+     "key": "batch",
+     "label": "Batch",
+     "default": 8,
+     "min": 1,
+     "max": 32
+    }
+   ]
+  },
+  {
+   "id": "map",
+   "ends": true,
+   "name": "Train the map model",
+   "note": "Learns where notes go. The biggest model, so give it an evening or a night.",
+   "options": [
+    {
+     "key": "minutes",
+     "label": "Minutes",
+     "default": 240,
+     "min": 5,
+     "max": 7200
+    },
+    {
+     "key": "batch",
+     "label": "Batch",
+     "default": 8,
+     "min": 1,
+     "max": 32
+    }
+   ]
+  },
+  {
+   "id": "phrases",
+   "ends": true,
+   "name": "Train on whole phrases",
+   "note": "Learns to prefer what people did over its own version. A round is only kept if it helped.",
+   "options": [
+    {
+     "key": "minutes",
+     "label": "Minutes",
+     "default": 240,
+     "min": 20,
+     "max": 7200
+    },
+    {
+     "key": "rounds",
+     "label": "Rounds",
+     "default": 3,
+     "min": 1,
+     "max": 20
+    },
+    {
+     "key": "batch",
+     "label": "Batch",
+     "default": 4,
+     "min": 1,
+     "max": 16
+    }
+   ]
+  },
+  {
+   "id": "player",
+   "ends": true,
+   "name": "Train the replay model",
+   "note": "Learns to play maps from the replays of people. With too few of them here it gets 800 first.",
+   "once": true,
+   "optional": true,
+   "options": [
+    {
+     "key": "minutes",
+     "label": "Minutes",
+     "default": 60,
+     "min": 5,
+     "max": 2880
+    },
+    {
+     "key": "batch",
+     "label": "Batch",
+     "default": 32,
+     "min": 1,
+     "max": 128
+    }
+   ]
+  },
+  {
+   "id": "check",
+   "name": "Check the trained models",
+   "note": "Only needed if you stopped a training step early.",
+   "options": [
+    {
+     "key": "songs",
+     "label": "Songs",
+     "default": 100,
+     "min": 12,
+     "max": 300
+    }
+   ]
+  },
+  {
+   "id": "fakes",
+   "ends": true,
+   "name": "Write drafts for the critic",
+   "note": "The map model maps parts of human-mapped songs.",
+   "options": [
+    {
+     "key": "songs",
+     "label": "Songs",
+     "default": 400,
+     "min": 20,
+     "max": 4000
+    }
+   ]
+  },
+  {
+   "id": "critic",
+   "ends": true,
+   "name": "Train the critic",
+   "note": "Learns to tell those drafts from human maps. Only used with Critic strength above 0.",
+   "options": [
+    {
+     "key": "epochs",
+     "label": "Rounds",
+     "default": 30,
+     "min": 2,
+     "max": 200
+    }
+   ]
+  }
+ ],
+ "plans": [
+  {
+   "id": "evening",
+   "name": "Evening",
+   "note": "A first try",
+   "options": {
+    "data": {
+     "maps": 1000
+    },
+    "rhythm": {
+     "minutes": 30
+    },
+    "map": {
+     "minutes": 60
+    },
+    "phrases": {
+     "minutes": 80,
+     "rounds": 1
+    },
+    "replays": {
+     "replays": 300
+    },
+    "player": {
+     "minutes": 30
+    },
+    "check": {
+     "songs": 60
+    },
+    "fakes": {
+     "songs": 200
+    },
+    "critic": {
+     "epochs": 15
+    }
+   }
+  },
+  {
+   "id": "night",
+   "name": "Night",
+   "note": "A good balance",
+   "options": {
+    "data": {
+     "maps": 3000
+    },
+    "rhythm": {
+     "minutes": 90
+    },
+    "map": {
+     "minutes": 180
+    },
+    "phrases": {
+     "minutes": 240,
+     "rounds": 3
+    },
+    "replays": {
+     "replays": 800
+    },
+    "player": {
+     "minutes": 60
+    },
+    "check": {
+     "songs": 100
+    },
+    "fakes": {
+     "songs": 400
+    },
+    "critic": {
+     "epochs": 30
+    }
+   }
+  },
+  {
+   "id": "weekend",
+   "name": "Weekend",
+   "note": "Many more maps",
+   "options": {
+    "data": {
+     "maps": 8000
+    },
+    "rhythm": {
+     "minutes": 240
+    },
+    "map": {
+     "minutes": 900
+    },
+    "phrases": {
+     "minutes": 1200,
+     "rounds": 6
+    },
+    "replays": {
+     "replays": 2000
+    },
+    "player": {
+     "minutes": 150
+    },
+    "check": {
+     "songs": 120
+    },
+    "fakes": {
+     "songs": 800
+    },
+    "critic": {
+     "epochs": 30
+    }
+   }
+  },
+  {
+   "id": "all",
+   "name": "All out",
+   "note": "The strongest this computer can train",
+   "options": {
+    "data": {
+     "maps": 12000
+    },
+    "rhythm": {
+     "minutes": 600
+    },
+    "map": {
+     "minutes": 2400
+    },
+    "phrases": {
+     "minutes": 3600,
+     "rounds": 12
+    },
+    "replays": {
+     "replays": 4000
+    },
+    "player": {
+     "minutes": 300
+    },
+    "check": {
+     "songs": 200
+    },
+    "fakes": {
+     "songs": 1500
+    },
+    "critic": {
+     "epochs": 40
+    }
+   }
+  }
+ ],
+ "filters": [
+  {
+   "key": "vouched",
+   "group": "quality",
+   "label": "Trusted maps only",
+   "type": "select",
+   "default": "trusted",
+   "help": "BeatSaver verifies experienced mappers, and its curators pick out good maps.",
+   "options": [
+    {
+     "value": "trusted",
+     "label": "Verified, curated or ranked"
+    },
+    {
+     "value": "verified",
+     "label": "Verified mappers only"
+    },
+    {
+     "value": "curated",
+     "label": "Curated only"
+    },
+    {
+     "value": "both",
+     "label": "Verified or curated"
+    },
+    {
+     "value": "any",
+     "label": "Off, anyone's maps"
+    }
+   ]
+  },
+  {
+   "key": "jokes",
+   "group": "quality",
+   "label": "Leave out joke maps",
+   "type": "switch",
+   "default": true,
+   "help": "Shitposts, memes and troll maps, by their tags, name and description."
+  },
+  {
+   "key": "clean",
+   "group": "quality",
+   "label": "Leave out badly playing maps",
+   "type": "switch",
+   "default": true,
+   "help": "Difficulties with far more resets, twisted wrists or odd moves than ranked maps have. Judged from the notes."
+  },
+  {
+   "key": "ranked",
+   "group": "quality",
+   "label": "Ranked",
+   "type": "select",
+   "default": "any",
+   "help": "",
+   "options": [
+    {
+     "value": "any",
+     "label": "Ranked or not"
+    },
+    {
+     "value": "ranked",
+     "label": "Ranked anywhere"
+    },
+    {
+     "value": "scoresaber",
+     "label": "Ranked on ScoreSaber"
+    },
+    {
+     "value": "beatleader",
+     "label": "Ranked on BeatLeader"
+    },
+    {
+     "value": "unranked",
+     "label": "Not ranked"
+    }
+   ]
+  },
+  {
+   "key": "likes",
+   "group": "quality",
+   "label": "Liked by at least",
+   "type": "number",
+   "min": 0,
+   "max": 100,
+   "step": 1,
+   "default": 90,
+   "unit": "%",
+   "help": "The best liked are taken first. Ranked maps are let in whatever their votes."
+  },
+  {
+   "key": "votes",
+   "group": "quality",
+   "label": "Votes, at least",
+   "type": "number",
+   "min": 0,
+   "max": 5000,
+   "step": 10,
+   "default": 50,
+   "unit": "",
+   "help": ""
+  },
+  {
+   "key": "levels",
+   "group": "kind",
+   "label": "Difficulties",
+   "type": "tags",
+   "default": [],
+   "help": "Only learns from these. None picked means all five.",
+   "options": [
+    {
+     "value": "Easy",
+     "label": "Easy"
+    },
+    {
+     "value": "Normal",
+     "label": "Normal"
+    },
+    {
+     "value": "Hard",
+     "label": "Hard"
+    },
+    {
+     "value": "Expert",
+     "label": "Expert"
+    },
+    {
+     "value": "ExpertPlus",
+     "label": "Expert+"
+    }
+   ]
+  },
+  {
+   "key": "styles",
+   "group": "kind",
+   "label": "Style",
+   "type": "tags",
+   "default": [],
+   "help": "Maps with any of these tags. None means every style.",
+   "options": [
+    {
+     "value": "tech",
+     "label": "Tech"
+    },
+    {
+     "value": "speed",
+     "label": "Speed"
+    },
+    {
+     "value": "accuracy",
+     "label": "Accuracy"
+    },
+    {
+     "value": "balanced",
+     "label": "Balanced"
+    },
+    {
+     "value": "dance-style",
+     "label": "Dance"
+    },
+    {
+     "value": "fitness",
+     "label": "Fitness"
+    }
+   ]
+  },
+  {
+   "key": "stars",
+   "group": "kind",
+   "label": "Stars",
+   "type": "span",
+   "min": 0,
+   "max": 16,
+   "step": 0.5,
+   "default": [
+    0,
+    16
+   ],
+   "help": "At least one difficulty has to be in this range. The map's other difficulties are kept too."
+  },
+  {
+   "key": "bpm",
+   "group": "kind",
+   "label": "BPM",
+   "type": "span",
+   "min": 0,
+   "max": 400,
+   "step": 5,
+   "default": [
+    0,
+    400
+   ],
+   "help": ""
+  },
+  {
+   "key": "minutes",
+   "group": "kind",
+   "label": "Length in minutes",
+   "type": "span",
+   "min": 0.5,
+   "max": 15,
+   "step": 0.5,
+   "default": [
+    1,
+    7
+   ],
+   "help": ""
+  },
+  {
+   "key": "years",
+   "group": "kind",
+   "label": "Uploaded in",
+   "type": "span",
+   "min": 2018,
+   "max": 2026,
+   "step": 1,
+   "default": [
+    2020,
+    2026
+   ],
+   "help": "Maps from after bsgen 1.5.3 came out are kept aside for testing."
+  },
+  {
+   "key": "genres",
+   "group": "kind",
+   "label": "Music",
+   "type": "tags",
+   "default": [],
+   "against": "not_genres",
+   "help": "Click once to get only that music, twice to leave it out.",
+   "options": [
+    {
+     "value": "electronic",
+     "label": "Electronic"
+    },
+    {
+     "value": "dance",
+     "label": "Dance music"
+    },
+    {
+     "value": "house",
+     "label": "House"
+    },
+    {
+     "value": "techno",
+     "label": "Techno"
+    },
+    {
+     "value": "trance",
+     "label": "Trance"
+    },
+    {
+     "value": "drum-and-bass",
+     "label": "Drum and bass"
+    },
+    {
+     "value": "dubstep",
+     "label": "Dubstep"
+    },
+    {
+     "value": "hardcore",
+     "label": "Hardcore"
+    },
+    {
+     "value": "speedcore",
+     "label": "Speedcore"
+    },
+    {
+     "value": "nightcore",
+     "label": "Nightcore"
+    },
+    {
+     "value": "pop",
+     "label": "Pop"
+    },
+    {
+     "value": "k-pop",
+     "label": "K-pop"
+    },
+    {
+     "value": "j-pop",
+     "label": "J-pop"
+    },
+    {
+     "value": "j-rock",
+     "label": "J-rock"
+    },
+    {
+     "value": "anime",
+     "label": "Anime"
+    },
+    {
+     "value": "vocaloid",
+     "label": "Vocaloid"
+    },
+    {
+     "value": "rock",
+     "label": "Rock"
+    },
+    {
+     "value": "metal",
+     "label": "Metal"
+    },
+    {
+     "value": "punk",
+     "label": "Punk"
+    },
+    {
+     "value": "alternative",
+     "label": "Alternative"
+    },
+    {
+     "value": "indie",
+     "label": "Indie"
+    },
+    {
+     "value": "hip-hop-rap",
+     "label": "Hip hop"
+    },
+    {
+     "value": "rb",
+     "label": "R&B"
+    },
+    {
+     "value": "soul",
+     "label": "Soul"
+    },
+    {
+     "value": "funk-disco",
+     "label": "Funk"
+    },
+    {
+     "value": "jazz",
+     "label": "Jazz"
+    },
+    {
+     "value": "swing",
+     "label": "Swing"
+    },
+    {
+     "value": "classical-orchestral",
+     "label": "Classical"
+    },
+    {
+     "value": "ambient",
+     "label": "Ambient"
+    },
+    {
+     "value": "instrumental",
+     "label": "Instrumental"
+    },
+    {
+     "value": "folk-acoustic",
+     "label": "Folk"
+    },
+    {
+     "value": "video-game-soundtrack",
+     "label": "Video games"
+    },
+    {
+     "value": "tv-movie-soundtrack",
+     "label": "TV and film"
+    },
+    {
+     "value": "holiday",
+     "label": "Holiday"
+    },
+    {
+     "value": "kids-family",
+     "label": "Kids"
+    },
+    {
+     "value": "comedy-meme",
+     "label": "Comedy"
+    }
+   ]
+  },
+  {
+   "key": "not_genres",
+   "group": "kind",
+   "label": "Not this music",
+   "type": "tags",
+   "default": [],
+   "help": "",
+   "options": [
+    {
+     "value": "electronic",
+     "label": "Electronic"
+    },
+    {
+     "value": "dance",
+     "label": "Dance music"
+    },
+    {
+     "value": "house",
+     "label": "House"
+    },
+    {
+     "value": "techno",
+     "label": "Techno"
+    },
+    {
+     "value": "trance",
+     "label": "Trance"
+    },
+    {
+     "value": "drum-and-bass",
+     "label": "Drum and bass"
+    },
+    {
+     "value": "dubstep",
+     "label": "Dubstep"
+    },
+    {
+     "value": "hardcore",
+     "label": "Hardcore"
+    },
+    {
+     "value": "speedcore",
+     "label": "Speedcore"
+    },
+    {
+     "value": "nightcore",
+     "label": "Nightcore"
+    },
+    {
+     "value": "pop",
+     "label": "Pop"
+    },
+    {
+     "value": "k-pop",
+     "label": "K-pop"
+    },
+    {
+     "value": "j-pop",
+     "label": "J-pop"
+    },
+    {
+     "value": "j-rock",
+     "label": "J-rock"
+    },
+    {
+     "value": "anime",
+     "label": "Anime"
+    },
+    {
+     "value": "vocaloid",
+     "label": "Vocaloid"
+    },
+    {
+     "value": "rock",
+     "label": "Rock"
+    },
+    {
+     "value": "metal",
+     "label": "Metal"
+    },
+    {
+     "value": "punk",
+     "label": "Punk"
+    },
+    {
+     "value": "alternative",
+     "label": "Alternative"
+    },
+    {
+     "value": "indie",
+     "label": "Indie"
+    },
+    {
+     "value": "hip-hop-rap",
+     "label": "Hip hop"
+    },
+    {
+     "value": "rb",
+     "label": "R&B"
+    },
+    {
+     "value": "soul",
+     "label": "Soul"
+    },
+    {
+     "value": "funk-disco",
+     "label": "Funk"
+    },
+    {
+     "value": "jazz",
+     "label": "Jazz"
+    },
+    {
+     "value": "swing",
+     "label": "Swing"
+    },
+    {
+     "value": "classical-orchestral",
+     "label": "Classical"
+    },
+    {
+     "value": "ambient",
+     "label": "Ambient"
+    },
+    {
+     "value": "instrumental",
+     "label": "Instrumental"
+    },
+    {
+     "value": "folk-acoustic",
+     "label": "Folk"
+    },
+    {
+     "value": "video-game-soundtrack",
+     "label": "Video games"
+    },
+    {
+     "value": "tv-movie-soundtrack",
+     "label": "TV and film"
+    },
+    {
+     "value": "holiday",
+     "label": "Holiday"
+    },
+    {
+     "value": "kids-family",
+     "label": "Kids"
+    },
+    {
+     "value": "comedy-meme",
+     "label": "Comedy"
+    }
+   ]
+  },
+  {
+   "key": "mappers",
+   "group": "who",
+   "label": "Only these mappers",
+   "type": "text",
+   "default": "",
+   "help": "Names with commas between them.",
+   "placeholder": "Everyone"
+  },
+  {
+   "key": "not_mappers",
+   "group": "who",
+   "label": "Not these mappers",
+   "type": "text",
+   "default": "",
+   "help": "",
+   "placeholder": "Nobody"
+  },
+  {
+   "key": "words",
+   "group": "who",
+   "label": "Not with these words",
+   "type": "text",
+   "default": "",
+   "help": "Leaves out maps with any of them in the name or description. Commas between them.",
+   "placeholder": "For example: remix, nightcore"
+  },
+  {
+   "key": "per_song",
+   "group": "who",
+   "label": "Maps of one song",
+   "type": "number",
+   "min": 1,
+   "max": 10,
+   "step": 1,
+   "default": 2,
+   "unit": "at most",
+   "help": ""
+  },
+  {
+   "key": "per_mapper",
+   "group": "who",
+   "label": "Maps by one mapper",
+   "type": "number",
+   "min": 0,
+   "max": 1000,
+   "step": 5,
+   "default": 0,
+   "unit": "at most",
+   "help": "So one busy mapper can't set the style. 0 means no limit."
+  }
+ ],
+ "filter_groups": {
+  "quality": "Quality",
+  "kind": "Kind of map",
+  "who": "Mappers and names"
+ },
+ "replay_filters": [
+  {
+   "key": "accuracy",
+   "group": "play",
+   "label": "Accuracy in %",
+   "type": "span",
+   "min": 70,
+   "max": 100,
+   "step": 0.5,
+   "default": [
+    90,
+    100
+   ],
+   "help": "Plays with less show more mistakes, plays with more show the cleanest swings."
+  },
+  {
+   "key": "slips",
+   "group": "play",
+   "label": "Mistakes, at most",
+   "type": "number",
+   "min": 0,
+   "max": 10,
+   "step": 0.5,
+   "default": 1,
+   "unit": "%",
+   "help": "Misses, bad cuts, bombs and walls, as a share of the notes."
+  },
+  {
+   "key": "rank",
+   "group": "play",
+   "label": "Players",
+   "type": "select",
+   "default": "any",
+   "help": "By their place on BeatLeader when the replay was downloaded.",
+   "options": [
+    {
+     "value": "any",
+     "label": "Everyone"
+    },
+    {
+     "value": "10000",
+     "label": "Top 10,000"
+    },
+    {
+     "value": "1000",
+     "label": "Top 1,000"
+    },
+    {
+     "value": "100",
+     "label": "Top 100"
+    }
+   ]
+  },
+  {
+   "key": "pick",
+   "group": "play",
+   "label": "Which plays",
+   "type": "select",
+   "default": "best",
+   "help": "All over shows more kinds of players. It takes longer, since more of each leaderboard is read.",
+   "options": [
+    {
+     "value": "best",
+     "label": "The best scores"
+    },
+    {
+     "value": "mixed",
+     "label": "From all over the leaderboard"
+    }
+   ]
+  },
+  {
+   "key": "fc",
+   "group": "play",
+   "label": "Full combos only",
+   "type": "switch",
+   "default": false,
+   "help": "Nothing missed and nothing cut badly."
+  },
+  {
+   "key": "per_level",
+   "group": "play",
+   "label": "Replays of one difficulty",
+   "type": "number",
+   "min": 1,
+   "max": 10,
+   "step": 1,
+   "default": 2,
+   "unit": "at most",
+   "help": "Fewer means more different maps for the same number of replays."
+  },
+  {
+   "key": "levels",
+   "group": "map",
+   "label": "Difficulties",
+   "type": "tags",
+   "default": [],
+   "help": "None picked means all five.",
+   "options": [
+    {
+     "value": "Easy",
+     "label": "Easy"
+    },
+    {
+     "value": "Normal",
+     "label": "Normal"
+    },
+    {
+     "value": "Hard",
+     "label": "Hard"
+    },
+    {
+     "value": "Expert",
+     "label": "Expert"
+    },
+    {
+     "value": "ExpertPlus",
+     "label": "Expert+"
+    }
+   ]
+  },
+  {
+   "key": "stars",
+   "group": "map",
+   "label": "Stars",
+   "type": "span",
+   "min": 0,
+   "max": 16,
+   "step": 0.5,
+   "default": [
+    0,
+    16
+   ],
+   "help": "Of the difficulty that was played."
+  },
+  {
+   "key": "ranked",
+   "group": "map",
+   "label": "Ranked maps only",
+   "type": "switch",
+   "default": false,
+   "help": ""
+  }
+ ],
+ "replay_groups": {
+  "play": "The play",
+  "map": "The map that was played"
+ }
+}

@@ -1,0 +1,196 @@
+/// The meaning of bombs in finished maps, with times in seconds.
+namespace bsgen.meaning
+
+/// The kinds of fault that are counted, with what they are called and which rules of the ranking sites they break.
+pub const FAULTS: [(str, str, str); 7] = [
+    ("surprise", "Resets without bombs", "SS G.1.A, BL R5.C")
+    ("ignored", "Bombs that ask for a reset nobody makes", "")
+    ("crossing", "Handclaps and swings through the other hand's note", "SS R.2.B and G.1.C, BL R3.B and R3.D")
+    ("behind", "Notes right behind the other hand's", "SS R.2.B, BL R3.G")
+    ("split", "One swing with cuts that don't fit together", "SS R.2.B, BL R4.B")
+    ("hidden", "Notes hidden at eye height", "SS G.1.D, BL R5.A")
+    ("bombed", "Bombs in the way of a swing", "SS R.2.D, BL R7")
+]
+
+/// Two cuts of a hand with a reset, or with the bombs for one, between them.
+pub struct Reading {
+    pub hand: u64
+    pub prev: u64
+    pub next: u64
+    pub time: f64
+    pub gap: f64
+    pub reset: bool
+    pub cue: i64
+    /// The first cut was forehand.
+    pub down: bool
+    /// The bombs between, by their places.
+    pub bombs: Vec<u64>
+}
+
+/// Every pair of cuts of a hand that resets or has reset bombs between, in order of time.
+pub fn readings(notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<Reading> {
+    let sw = bsgen.checks.swings(notes)
+    let order = bsgen.num.argsort([b.time for b in bombs])
+    let at: Vec<f64> = [bombs[i].time for i in order]
+    let out: Vec<Reading> = []
+    for h in 0..2 {
+        // of the last swing: which way it went, its last note and its lanes
+        let face: Option<bool> = .None
+        let prev: Option<u64> = .None
+        let lanes: u64 = 0
+        for s in sw[h] {
+            let d = bsgen.playtest.cut_of(notes, s)
+            let now: Option<bool> = if d != 8 { .Some(bsgen.rules.is_forehand(h, d.to_u64())) } else if face is .Some(f) { .Some(!f) } else { .None }
+            let here = bsgen.playtest.lanes_of(notes, s)
+            if face is .Some(f0) && now is .Some(f1) && prev is .Some(a) {
+                let t0 = notes[a].time
+                let t1 = notes[s[0]].time
+                let lo = bsgen.num.search_left(at, t0 + 1e-3)
+                let hi = std.num.max(bsgen.num.search_left(at, t1 - 1e-3), lo)
+                let cells: u64 = 0
+                for i in order.view_of()[lo..hi] { if bombs[i].line >= 0 && bombs[i].line < 4 && bombs[i].layer >= 0 && bombs[i].layer < 3 { cells |= 1u64 << (bombs[i].layer * 4 + bombs[i].line).to_u64() } }
+                let c = cue(cells, h, f0, lanes | here)
+                if f0 == f1 || (c == 2 && d != 8) { out.push(Reading { hand: h, prev: a, next: s[0], time: t1, gap: t1 - t0, reset: f0 == f1, cue: c, down: f0, bombs: order.view_of()[lo..hi].to_vec() }) }
+            }
+            face = now
+            prev = .Some(s[s.len() - 1])
+            lanes = here
+        }
+    }
+    out.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+    out
+}
+
+priv fn surprising(r: Reading) -> bool { r.reset && r.cue == 0 && r.gap < BREAK }
+
+pub fn surprises(notes: [bsgen.Note], bombs: [bsgen.Bomb]) -> Vec<Reading> { [r.clone() for r in readings(notes, bombs) if surprising(r)] }
+
+/// The times of every kind of fault, in the order of `FAULTS`, and the number of swings.
+pub fn faults(all: [bsgen.Note], bombs: [bsgen.Bomb], njs: f64) -> (Vec<Vec<f64>>, u64) {
+    if all.len() < 2 { return ([[] for _ in 0..FAULTS.len()], 0) }
+    let notes = all.to_vec()
+    bsgen.sort_notes(mut notes)
+    let sw = bsgen.checks.swings(notes)
+    let seen = readings(notes, bombs)
+    let crossing: Vec<u64> = [a for (a, _) in bsgen.ranked.claps(notes)]
+    crossing.append_copy([a for (a, _) in bsgen.ranked.in_paths(notes)])
+    let out: Vec<Vec<f64>> = [
+        [r.time for r in seen if surprising(r)]
+        [r.time for r in seen if !r.reset]
+        moments(notes, crossing)
+        moments(notes, [i for (i, _) in bsgen.ranked.stacked(notes, njs)])
+        moments(notes, [i for (i, k) in bsgen.ranked.multi_hits(notes, sw) if k != .Uneven])
+        moments(notes, behind_eyes(notes))
+        moments(notes, [i for (_, i) in bsgen.ranked.bomb_hits(notes, bombs)])
+    ]
+    (out, sw[0].len() + sw[1].len())
+}
+
+/// The different times of these notes.
+priv fn moments(notes: [bsgen.Note], places: [u64]) -> Vec<f64> { bsgen.num.unique_f([bsgen.num.round_to(notes[i].time, 4) for i in places]) }
+
+/// Notes that come soon after another one in the same place at eye height.
+priv fn behind_eyes(notes: [bsgen.Note]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in notes {
+        if f.layer != 1 || (f.line != 1 && f.line != 2) { continue }
+        for j in 0..notes.len() { if notes[j].time >= f.time + 0.05 && notes[j].time < f.time + HIDDEN && notes[j].line == f.line && notes[j].layer == 1 { out.push(j) } }
+    }
+    out
+}
+
+/// Bombs that show this reset, or nothing when there is no room for them.
+priv fn add_bombs(r: Reading, p: bsgen.ranked.Parts) -> Option<[bsgen.Bomb; 2]> {
+    if r.gap < 0.25 { return .None }
+    let row: i64 = if r.down { 0 } else { 2 }
+    let t0 = r.time - r.gap
+    let a = p.notes[r.prev]
+    let b = p.notes[r.next]
+    let lanes: [i64; 2] = if r.hand == 0 { [0, 1] } else { [2, 3] }
+    for part in [0.5f64, 0.6, 0.4, 0.66] {
+        let rough = t0 + r.gap * part
+        if rough - t0 < 0.1 || r.time - rough < 0.1 { continue }
+        let beat = ((a.beat + (b.beat - a.beat) * part) * 24.0).round_ties_even() / 24.0
+        if beat <= a.beat || beat >= b.beat { continue }
+        let at = t0 + r.gap * (beat - a.beat) / (b.beat - a.beat)
+        let ok = true
+        for c in lanes {
+            for n in p.notes {
+                let far = (n.time - at).abs()
+                if n.line == c && ((n.layer == row && far < 0.12) || (n.color != r.hand.to_i64() && far < 0.15)) { ok = false }
+            }
+            for w in p.walls { if w.time - 0.05 <= at && at <= w.end + 0.05 && w.line <= c && c < w.line + w.width { ok = false } }
+        }
+        if !ok { continue }
+        let new: [bsgen.Bomb; 2] = [bsgen.Bomb { beat, time: at, line: lanes[0], layer: row }, bsgen.Bomb { beat, time: at, line: lanes[1], layer: row }]
+        let near: Vec<bsgen.Note> = [n for n in p.notes if n.time > at - 0.3 && n.time < at + 0.3]
+        if bsgen.ranked.bomb_hits(near, new).len() > 0 { continue }
+        return .Some(new)
+    }
+    .None
+}
+
+/// Makes sure of it: every reset left without bombs gets some, or loses the note that caused it, and bombs that ask for a reset nobody
+/// makes go. Returns what was done.
+pub fn settle(mut p: bsgen.ranked.Parts, t: bsgen.TempoMap, bombs_ok: bool) -> Vec<str> {
+    p.set_times(t)
+    let added: u64 = 0
+    let cut: u64 = 0
+    let gone: u64 = 0
+    for turn in 0..40 {
+        let got = readings(p.notes, p.bombs)
+        let drop: Vec<u64> = []
+        for r in got {
+            if r.reset { continue }
+            for k in r.bombs { if p.bombs[k].layer == (if r.down { 0 } else { 2 }) && p.bombs[k].line / 2 == r.hand.to_i64() && !drop.contains(k) { drop.push(k) } }
+        }
+        if drop.len() > 0 {
+            gone += drop.len()
+            p.bombs = bsgen.without(p.bombs, drop)
+            continue
+        }
+        let out: Vec<u64> = []
+        let new: Vec<bsgen.Bomb> = []
+        let busy: [f64; 2] = [-9.0, -9.0]
+        let any = false
+        for r in got {
+            if !surprising(r) { continue }
+            any = true
+            // what comes before it changes first
+            if r.time - r.gap < busy[r.hand] + 1e-6 { continue }
+            busy[r.hand] = r.time
+            if bombs_ok && turn < 3 && add_bombs(r, p) is .Some(more) {
+                new.append_copy([more[0], more[1]])
+                added += 2
+                continue
+            }
+            // one note less puts the hand back in step; best where the other hand plays anyway
+            let first = p.notes[r.prev].time
+            let second = p.notes[r.next].time
+            let hand = r.hand.to_i64()
+            let at = if p.notes.any({ n => n.color != hand && (n.time - first).abs() < 0.01 }) && !p.notes.any({ n => n.color != hand && (n.time - second).abs() < 0.01 }) { first } else { second }
+            for i in 0..p.notes.len() { if p.notes[i].color == hand && (p.notes[i].time - at).abs() < 0.07 && !out.contains(i) { out.push(i) } }
+        }
+        if !any { break }
+        cut += out.len()
+        if out.len() > 0 {
+            let lost: Vec<bsgen.Note> = [p.notes[i] for i in out]
+            p.arcs.retain({ a => !hangs(lost, a.beat, a.line, a.layer, a.color) && !hangs(lost, a.tail_beat, a.tail_line, a.tail_layer, a.color) })
+            p.chains.retain({ c => !hangs(lost, c.beat, c.line, c.layer, c.color) })
+            p.notes = bsgen.without(p.notes, out)
+        }
+        p.bombs.append_move(new)
+        p.bombs.sort_by({ a, b => bsgen.num.cmp_f(a.beat, b.beat) })
+    }
+    let done: Vec<str> = []
+    if added > 0 { done.push("$added bombs added to show resets") }
+    if cut > 0 { done.push("$cut notes left out where a hand would reset by surprise") }
+    if gone > 0 { done.push("$gone bombs removed that asked for a reset nobody makes") }
+    done
+}
+
+/// Whether one of the lost notes was here.
+priv fn hangs(lost: [bsgen.Note], beat: f64, line: i64, layer: i64, color: i64) -> bool {
+    for n in lost { if (n.beat - beat).abs() < 1e-3 && n.line == line && n.layer == layer && n.color == color { return true } }
+    false
+}

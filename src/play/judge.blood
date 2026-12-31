@@ -1,0 +1,566 @@
+/// What the game would make of a movement: which notes it cuts, how well, which bombs it touches and which walls the head is in.
+namespace bsgen.judge
+
+const FPS: f64 = 60.0
+pub const DEPTH: f64 = 0.9
+pub const FIRST_ROW: f64 = 0.7522
+pub const ROW: f64 = 0.525
+const LANE: f64 = 0.6
+pub const DOT: i64 = 8
+pub const CUT_BOX: [f64; 3] = [0.4, 0.25, 0.5]
+pub const CUT_BOX_SHIFT: f64 = -0.25
+const SMALL_BOX: [f64; 3] = [0.2, 0.2, 0.2]
+const BOMB_RADIUS: f64 = 0.18
+const BOMB_FRAMES: i64 = 4
+
+fn lane_x(line: i64) -> f64 { -0.9 + LANE * bsgen.num.clip_i(line, 0, 3).to_f64() }
+
+@derive(Copy)
+pub struct Block {
+    pub time: f64
+    pub color: u64
+    pub line: i64
+    pub layer: i64
+    pub dir: i64
+    pub scoring: i64
+    pub last: (i64, i64)
+    pub x: f64
+    pub y: f64
+    /// The way to cut it, and at right angles to that.
+    pub along: [f64; 3]
+    pub across: [f64; 3]
+}
+
+@derive(Copy)
+pub struct Ball {
+    pub time: f64
+    pub line: i64
+    pub layer: i64
+    pub x: f64
+    pub y: f64
+}
+
+@derive(Copy)
+pub struct Barrier {
+    pub time: f64
+    pub end: f64
+    pub lo: (f64, f64)
+    pub hi: (f64, f64)
+}
+
+pub struct Field {
+    pub notes: Vec<Block>
+    pub bombs: Vec<Ball>
+    pub walls: Vec<Barrier>
+    pub njs: f64
+}
+
+pub fn field(o: [bsgen.player.Thing], njs: f64) -> Field {
+    let f = Field { notes: [], bombs: [], walls: [], njs }
+    for t in o {
+        if t.kind <= bsgen.player.BLUE {
+            let dir = bsgen.num.clip_i(t.dir, 0, DOT)
+            let a = bsgen.player.turn_of(dir)
+            f.notes.push(Block {
+                time: t.time, color: t.kind.to_u64(), line: t.line, layer: t.layer, dir, scoring: t.scoring, last: (t.last_x, t.last_y)
+                x: lane_x(t.line) + LANE * t.off_x, y: FIRST_ROW + ROW * (t.layer.to_f64() + t.off_y), along: [a.sin(), a.cos(), 0.0], across: [a.cos(), -a.sin(), 0.0]
+            })
+        } else if t.kind == bsgen.player.BOMB {
+            f.bombs.push(Ball { time: t.time, line: t.line, layer: t.layer, x: lane_x(t.line) + LANE * t.off_x, y: FIRST_ROW + ROW * (bsgen.num.clip_i(t.layer, 0, 2).to_f64() + t.off_y) })
+        } else {
+            let x0 = -1.2 + LANE * t.line.to_f64()
+            let x1 = x0 + LANE * t.width.to_f64()
+            let y0 = FIRST_ROW - ROW / 2.0 + ROW * t.layer.to_f64()
+            let y1 = y0 + ROW * t.height.to_f64()
+            f.walls.push(Barrier { time: t.time, end: t.end, lo: (std.num.min(x0, x1), std.num.min(y0, y1)), hi: (std.num.max(x0, x1), std.num.max(y0, y1)) })
+        }
+    }
+    f
+}
+
+/// The two sabers through a movement: for every frame left and right, where the hilt is, which way the blade points, and which way it goes.
+pub struct Sabers {
+    pub frames: u64
+    pub hilt: Vec<[f64; 3]>
+    pub blade: Vec<[f64; 3]>
+}
+
+pub fn sabers(m: [f32]) -> Sabers {
+    let n = m.len() / bsgen.space.DIM
+    let s = Sabers { frames: n, hilt: Vec.with_capacity(2 * n), blade: Vec.with_capacity(2 * n) }
+    for f in 0..n {
+        for h in 1..3u64 {
+            s.hilt.push(bsgen.space.at(m, f, h * 9))
+            s.blade.push(bsgen.space.cross(bsgen.space.at(m, f, h * 9 + 3), bsgen.space.at(m, f, h * 9 + 6)))
+        }
+    }
+    s
+}
+
+pub fn Sabers.tip(s: Sabers, f: u64, h: u64) -> [f64; 3] { bsgen.space.add(s.hilt[f * 2 + h], s.blade[f * 2 + h]) }
+
+/// Metres a second the tips move at.
+pub fn Sabers.speeds(s: Sabers) -> Vec<[f64; 3]> {
+    let out = Vec.with_capacity<[f64; 3]>(2 * s.frames)
+    for f in 0..s.frames {
+        let a = if f > 0 { f - 1 } else { 0 }
+        let b = std.num.min(f + 1, s.frames - 1)
+        for h in 0..2u64 { out.push(bsgen.space.times(bsgen.space.sub(s.tip(b, h), s.tip(a, h)), FPS / std.num.max(b - a, 1).to_f64())) }
+    }
+    out
+}
+
+/// The way the tips go across the screen, evened out over some frames.
+fn Sabers.ways(s: Sabers) -> Vec<(f64, f64)> {
+    let v = s.speeds()
+    let out = Vec.filled(v.len(), (0.0f64, 0.0f64))
+    for h in 0..2u64 {
+        let x = bsgen.space.smooth([v[f * 2 + h][0] for f in 0..s.frames], 2.0, false)
+        let y = bsgen.space.smooth([v[f * 2 + h][1] for f in 0..s.frames], 2.0, false)
+        for f in 0..s.frames { out[f * 2 + h] = (x[f], y[f]) }
+    }
+    out
+}
+
+/// A point of the blade, `i` quarters of the way from the hilt, as seen from a note at (x, y, z).
+fn Sabers.seen_from(s: Sabers, at: u64, i: u64, n: Block, z: f64) -> [f64; 3] {
+    let u = i.to_f64() / 4.0
+    let (h, b) = (s.hilt[at], s.blade[at])
+    let x = h[0] + b[0] * u - n.x
+    let y = h[1] + b[1] * u - n.y
+    [x * n.across[0] + y * n.across[1], x * n.along[0] + y * n.along[1], h[2] + b[2] * u - z]
+}
+
+/// Whether the way from `p` to `q` gets into the box, or out of it, or stays in it.
+fn touches(p: [f64; 3], q: [f64; 3], half: [f64; 3]) -> bool {
+    let enter = -std.f64.INFINITY
+    let leave = std.f64.INFINITY
+    let inside = true
+    for i in 0..3u64 {
+        if !(q[i].abs() < half[i]) { inside = false }
+        let d = q[i] - p[i]
+        if d == 0.0 {
+            if p[i].abs() >= half[i] { enter = std.f64.INFINITY }
+            continue
+        }
+        let a = (-half[i] - p[i]) / d
+        let b = (half[i] - p[i]) / d
+        enter = std.num.max(enter, std.num.min(a, b))
+        leave = std.num.min(leave, std.num.max(a, b))
+    }
+    inside || enter < leave && (enter > 0.0 && enter < 1.0 || leave > 0.0 && leave < 1.0)
+}
+
+/// What first happens to a note, counted in steps from one frame to the next.
+@derive(Copy, Eq)
+pub struct Touch {
+    pub note: u64
+    pub good: Option<u64> = .None
+    pub bad: Option<u64> = .None
+    /// The saber that touched it wrongly.
+    pub saber: u64 = 0
+}
+
+/// 1 for a good cut, -1 for a bad one, 0 for none.
+pub fn Touch.sort(t: Touch) -> i64 {
+    let .Some(b) = t.bad else { return if t.good is .None { 0 } else { 1 } }
+    if t.good is .Some(g) && g < b { 1 } else { -1 }
+}
+
+/// The notes that come by while a movement goes on. Its first frame is at second `t0`; steps before `skip` don't count.
+pub fn Field.play(f: Field, m: [f32], t0: f64, skip: u64) -> Vec<Touch> {
+    let s = sabers(m)
+    let out: Vec<Touch> = []
+    if s.frames < 2 { return out }
+    let way = s.ways()
+    let steps = s.frames - 1
+    // how far ahead either saber reaches at any step
+    let near = Vec.with_capacity<(f64, f64)>(s.frames * 2)
+    for i in 0..s.frames * 2 {
+        let (a, b) = (s.hilt[i][2], s.hilt[i][2] + s.blade[i][2])
+        near.push((std.num.min(a, b), std.num.max(a, b)))
+    }
+    let first = t0 + 1.0 / FPS
+    let last = t0 + steps.to_f64() / FPS
+    for k in 0..f.notes.len() {
+        let n = f.notes[k]
+        if n.time - first <= -0.5 { continue }
+        if n.time - last >= 4.0 { break }
+        let t = Touch { note: k }
+        for i in skip..steps {
+            let rel = n.time - (t0 + (i + 1).to_f64() / FPS)
+            if rel <= -0.5 { break }
+            if rel >= 4.0 { continue }
+            let z = rel * f.njs + DEPTH
+            for h in 0..2u64 {
+                let (p, q) = (i * 2 + h, i * 2 + 2 + h)
+                if z - 0.8 > std.num.max(near[p].1, near[q].1) || z + 0.3 < std.num.min(near[p].0, near[q].0) { continue }
+                let own = h == n.color
+                let right = n.dir == DOT || way[q].0 * n.along[0] + way[q].1 * n.along[1] > 0.0
+                if own && right {
+                    if !(t.good is .None) { continue }
+                    for u in 0..5u64 {
+                        if touches(s.seen_from(p, u, n, z + CUT_BOX_SHIFT), s.seen_from(q, u, n, z + CUT_BOX_SHIFT), CUT_BOX) {
+                            t.good = .Some(i - skip)
+                            break
+                        }
+                    }
+                } else if t.bad is .None {
+                    for u in 0..5u64 {
+                        if touches(s.seen_from(p, u, n, z), s.seen_from(q, u, n, z), SMALL_BOX) {
+                            t.bad = .Some(i - skip)
+                            t.saber = h
+                            break
+                        }
+                    }
+                }
+            }
+            if !(t.good is .None) && !(t.bad is .None) { break }
+        }
+        out.push(t)
+    }
+    out
+}
+
+/// Where in depth a wall is at second `t`: from, to.
+fn Barrier.span(w: Barrier, t: f64, njs: f64) -> (f64, f64) {
+    let near = (w.time - t) * njs + DEPTH
+    let far = near + (w.end - w.time) * njs + DEPTH
+    (std.num.min(near, far), std.num.max(near, far))
+}
+
+/// The steps the head is inside a wall at.
+fn Field.in_walls(f: Field, m: [f32], t0: f64, skip: u64) -> u64 {
+    let n: u64 = 0
+    for i in skip + 1..std.num.max(m.len() / bsgen.space.DIM, skip + 1) {
+        let t = t0 + i.to_f64() / FPS
+        let h = bsgen.space.at(m, i, 0)
+        for w in f.walls {
+            if !(w.time - t < 4.0 && w.end - t > -0.5) { continue }
+            let (a, b) = w.span(t, f.njs)
+            if h[0] > w.lo.0 && h[0] < w.hi.0 && h[1] > w.lo.1 && h[1] < w.hi.1 && h[2] > a && h[2] < b {
+                n += 1
+                break
+            }
+        }
+    }
+    n
+}
+
+pub const WALL_MARGIN: f64 = 0.2
+
+/// How near the head is to walls, summed over the frames from `skip` on: 1 where it touches one, 0 from `WALL_MARGIN` away.
+fn Field.near_walls(f: Field, m: [f32], t0: f64, skip: u64) -> f64 {
+    let sum: f64 = 0.0
+    let frames = m.len() / bsgen.space.DIM
+    for i in skip..std.num.max(frames, skip) {
+        let t = t0 + i.to_f64() / FPS
+        let h = bsgen.space.at(m, i, 0)
+        let most: f64 = 0.0
+        for w in f.walls {
+            let (a, b) = w.span(t, f.njs)
+            if !(h[2] > a - 0.1 && h[2] < b + 0.1) { continue }
+            // walls long gone or far off reach here only when they have no speed
+            if w.time - (t0 + (frames - 1).to_f64() / FPS) >= 1.0 || w.end - (t0 + skip.to_f64() / FPS) <= -0.5 { continue }
+            let dx = std.num.max(std.num.max(w.lo.0 - h[0], h[0] - w.hi.0), 0.0)
+            let dy = std.num.max(std.num.max(w.lo.1 - h[1], h[1] - w.hi.1), 0.0)
+            most = std.num.max(most, bsgen.num.clip(1.0 - (dx * dx + dy * dy).sqrt() / WALL_MARGIN, 0.0, 1.0))
+        }
+        sum += most
+    }
+    sum
+}
+
+/// The first frame from `first` on that a saber touches each bomb at.
+pub fn Field.bombs_hit(f: Field, m: [f32], t0: f64, first: u64) -> Vec<Option<u64>> {
+    let n = (m.len() / bsgen.space.DIM).to_i64()
+    let from = std.num.max(first, 1).to_i64()
+    let out: Vec<Option<u64>> = [.None for _ in f.bombs]
+    if f.bombs.len() == 0 { return out }
+    let s = sabers(m)
+    for k in 0..f.bombs.len() {
+        let b = f.bombs[k]
+        let at = bsgen.num.round_i((b.time - t0) * FPS)
+        for i in std.num.max(at - BOMB_FRAMES, from)..std.num.min(at + BOMB_FRAMES, n) {
+            let c: [f64; 3] = [b.x, b.y, DEPTH + f.njs * (b.time - (t0 + (i.to_f64() - 0.5) / FPS))]
+            if s.meets(i.to_u64(), c) {
+                out[k] = .Some(i.to_u64())
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Whether a saber comes within a bomb's reach of `c` on its way to frame `f`.
+fn Sabers.meets(s: Sabers, f: u64, c: [f64; 3]) -> bool {
+    for h in 0..2u64 {
+        for i in 0..5u64 {
+            let u = i.to_f64() / 4.0
+            let p = bsgen.space.add(s.hilt[f * 2 - 2 + h], bsgen.space.times(s.blade[f * 2 - 2 + h], u))
+            let d = bsgen.space.sub(bsgen.space.add(s.hilt[f * 2 + h], bsgen.space.times(s.blade[f * 2 + h], u)), p)
+            let k = bsgen.num.clip(bsgen.space.dot(bsgen.space.sub(c, p), d) / std.num.max(bsgen.space.dot(d, d), 1e-12), 0.0, 1.0)
+            if bsgen.space.long(bsgen.space.sub(bsgen.space.add(p, bsgen.space.times(d, k)), c)) < BOMB_RADIUS { return true }
+        }
+    }
+    false
+}
+
+/// The angle of a blade in the plane of a cut: 0 straight ahead, below 0 before the cut.
+fn blade_angle(b: [f64; 3], way: [f64; 3]) -> f64 {
+    let side = bsgen.space.dot(b, way)
+    let cos = b[2] / std.num.max((b[2] * b[2] + side * side).sqrt(), 1e-8)
+    let a = bsgen.num.clip(cos, -1.0, 1.0).acos() * 180.0 / std.f64.PI
+    if side > 0.0 { a } else if side < 0.0 { -a } else { 0.0 }
+}
+
+/// What one try at the next two seconds does.
+pub struct Outcome {
+    pub value: f64
+    /// How much is missing from the swings before the cuts.
+    pub short: f64
+    pub cut: Vec<u64>
+    /// Everything that is over after it: cut well or badly.
+    pub over: Vec<u64>
+    pub clean: bool
+}
+
+/// Keeps count of the notes that are done while a movement grows.
+pub struct Judge {
+    pub field: Field
+    pub done: Vec<bool>
+}
+
+pub fn Judge.new(o: [bsgen.player.Thing], njs: f64) -> Judge {
+    let f = field(o, njs)
+    let done = Vec.filled(f.notes.len(), false)
+    Judge { field: f, done }
+}
+
+const CONTEXT: u64 = 8
+const BEFORE: u64 = 24
+const AFTER: u64 = 25
+
+/// What `next` would do from second `t` on, after `past`.
+pub fn Judge.score(j: Judge, next: [f32], t: f64, past: [f32]) -> Outcome {
+    let dim = bsgen.space.DIM
+    let start = bsgen.num.round_i(t * FPS)
+    let ctx = std.num.min(CONTEXT, past.len() / dim)
+    let traj = past[past.len() - ctx * dim..].to_vec()
+    bsgen.nn.append(mut traj, next)
+    let k = start - ctx.to_i64()
+    let from = traj.view_of()[if k < 0 { std.num.min((-k).to_u64() * dim, traj.len()) } else { 0 }..]
+    k = std.num.max(k, 0)
+    let skip = std.num.max(start - k - 1, 0).to_u64()
+    if from.len() / dim <= skip + 1 { return Outcome { value: 0.0, short: 0.0, cut: [], over: [], clean: true } }
+    let t0 = k.to_f64() / FPS
+    let out = Outcome { value: 0.0, short: 0.0, cut: [], over: [], clean: true }
+    let wrong: u64 = 0
+    let when: Vec<u64> = []
+    for x in j.field.play(from, t0, skip) {
+        if j.done[x.note] { continue }
+        let sort = x.sort()
+        if sort == 0 { continue }
+        out.over.push(x.note)
+        if sort > 0 {
+            out.cut.push(x.note)
+            when.push(x.good ?? 0)
+        } else {
+            wrong += 1
+        }
+    }
+    let walls = j.field.in_walls(from, t0, skip)
+    let close = j.field.near_walls(from, t0, skip + 1)
+    let bombs = bsgen.num.count(j.field.bombs_hit(from, t0, skip + 1), { x => !(x is .None) })
+    out.clean = wrong == 0 && walls == 0 && bombs == 0
+    out.short = j.field.short_swings(next, past, out.cut, when)
+    out.value = out.cut.len().to_f64() - wrong.to_f64() - bombs.to_f64() - (walls.to_f64() + close) / 6.0
+    out
+}
+
+/// How much the hands lift too little before these cuts, summed.
+fn Field.short_swings(f: Field, next: [f32], past: [f32], cut: [u64], when: [u64]) -> f64 {
+    if cut.len() == 0 { return 0.0 }
+    let dim = bsgen.space.DIM
+    let lead = std.num.min(BEFORE, past.len() / dim)
+    let full = past[past.len() - lead * dim..].to_vec()
+    bsgen.nn.append(mut full, next)
+    let s = sabers(full)
+    let out: f64 = 0.0
+    for i in 0..cut.len() {
+        let n = f.notes[cut[i]]
+        let at = lead + when[i]
+        if at < 3 { continue }
+        let way = n.along
+        if n.dir == DOT {
+            let v = bsgen.space.sub(s.tip(at, n.color), s.tip(at - 2, n.color))
+            let long = (v[0] * v[0] + v[1] * v[1]).sqrt() + 1e-9
+            way = [v[0] / long, v[1] / long, 0.0]
+        }
+        let least = std.f64.INFINITY
+        for k in std.num.max(at, BEFORE) - BEFORE..at { least = std.num.min(least, blade_angle(s.blade[k * 2 + n.color], way)) }
+        out += 1.0 - bsgen.num.clip(least / -100.0, 0.0, 1.0)
+    }
+    out
+}
+
+/// The notes that are due from second `lo` to `hi` and not done yet, without those that `o` cuts.
+pub fn Judge.missed(j: Judge, o: Option<view Outcome>, lo: f64, hi: f64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..j.done.len() {
+        let t = j.field.notes[k].time
+        if j.done[k] || t < lo || t >= hi { continue }
+        if o is .Some(x) && x.cut.contains(k) { continue }
+        out.push(k)
+    }
+    out
+}
+
+/// Whether it cuts everything that is due and does nothing wrong.
+pub fn Judge.clean(j: Judge, o: Outcome, lo: f64, hi: f64) -> bool { o.clean && j.missed(.Some(o), lo, hi).len() == 0 }
+
+pub fn Judge.keep(mut j: Judge, o: Outcome) { for k in o.over { j.done[k] = true } }
+
+/// The first touches of every note over a movement that starts with the song, as frames.
+pub fn Field.hits(f: Field, m: [f32]) -> Vec<Touch> {
+    let twice = m[0..std.num.min(bsgen.space.DIM, m.len())].to_vec()
+    bsgen.nn.append(mut twice, m)
+    let out: Vec<Touch> = [Touch { note: k } for k in 0..f.notes.len()]
+    for t in f.play(twice, -1.0 / FPS, 0) { out[t.note] = t }
+    out
+}
+
+/// What happened to a note or a bomb. `kind` is the replay format's: 0 good, 1 bad, 2 missed, 3 a bomb.
+@derive(Copy)
+pub struct Event {
+    pub time: f64
+    pub line: i64
+    pub layer: i64
+    pub color: i64
+    pub dir: i64
+    pub kind: i64
+    pub at: f64
+    pub saber: i64 = 0
+    /// How much of the swing before and after the cut was there, up to 1.
+    pub before: f64 = 0.0
+    pub after: f64 = 0.0
+    /// How far from its middle it was cut.
+    pub dist: f64 = 0.0
+    pub speed: f64 = 0.0
+    pub way: [f64; 3] = [0.0, 0.0, 0.0]
+    pub normal: [f64; 3] = [0.0, 0.0, 0.0]
+    pub scoring: i64 = 0
+}
+
+/// How high the rows of notes are for a player this tall.
+pub fn row_height(layer: i64, height: f64) -> f64 { [0.85f64, 1.4, 1.9][bsgen.num.clip_i(layer, 0, 2).to_u64()] + bsgen.num.clip((height - 1.8) * 0.5, -0.2, 0.6) }
+
+/// As fine as a number with eleven binary digits, which the original keeps angles in.
+fn coarse(x: f64) -> f64 { bsgen.nn.half(bsgen.nn.to_half(x.to_f32())).to_f64() }
+
+pub fn Field.events(f: Field, m: [f32], height: f64, hits: [Touch]) -> Vec<Event> {
+    let s = sabers(m)
+    let speed = s.speeds()
+    let out: Vec<Event> = []
+    for k in 0..f.notes.len() {
+        let n = f.notes[k]
+        let e = Event { time: n.time, line: n.line + n.last.0, layer: n.layer + n.last.1, color: n.color.to_i64(), dir: n.dir, kind: 2, at: n.time + 0.2, scoring: n.scoring }
+        let sort = hits[k].sort()
+        if sort == 0 {
+            out.push(e)
+            continue
+        }
+        let at = (if sort > 0 { hits[k].good } else { hits[k].bad }) ?? 0
+        let h = if sort > 0 { n.color } else { hits[k].saber }
+        let (lift, through) = if n.dir == DOT { f.dot_swing(s, speed, n, at) } else { f.arrow_swing(s, n, at) }
+        let v = speed[at * 2 + h]
+        let hilt = s.hilt[at * 2 + h]
+        let normal = bsgen.space.cross(bsgen.space.sub(s.tip(at, h), hilt), v)
+        normal = bsgen.space.times(normal, 1.0 / (bsgen.space.long(normal) + 1e-9))
+        let fast = bsgen.space.long(v)
+        e.kind = if sort > 0 { 0 } else { 1 }
+        e.at = at.to_f64() / FPS
+        e.saber = h.to_i64()
+        e.before = bsgen.num.clip(lift / -100.0, 0.0, 1.0)
+        e.after = bsgen.num.clip(through / 60.0, 0.0, 1.0)
+        e.dist = bsgen.space.dot(normal, bsgen.space.sub(f.middle(n, at, height), hilt)).abs()
+        e.speed = fast
+        e.way = bsgen.space.times(v, 1.0 / (fast + 1e-9))
+        e.normal = normal
+        out.push(e)
+    }
+    out
+}
+
+/// Where the middle of a note is at frame `f`, as high as this player sees it.
+pub fn Field.middle(f: Field, n: Block, at: u64, height: f64) -> [f64; 3] {
+    [n.x, row_height(n.layer, height) + n.y - (FIRST_ROW + ROW * n.layer.to_f64()), (n.time - at.to_f64() / FPS) * f.njs + 0.65]
+}
+
+/// The least angle before the cut and the most after it; 0 where there is none.
+fn Field.arrow_swing(f: Field, s: Sabers, n: Block, at: u64) -> (f64, f64) {
+    let centre = bsgen.num.round_i(n.time * FPS)
+    let lift = std.f64.INFINITY
+    let through = -std.f64.INFINITY
+    let a = at.to_i64()
+    for i in std.num.max(std.num.max(a - BEFORE.to_i64(), centre - 90), 0)..std.num.min(std.num.min(a + AFTER.to_i64(), centre + 60), s.frames.to_i64()) {
+        let rel = n.time - i.to_f64() / FPS
+        if rel <= -0.5 || rel >= 4.0 { continue }
+        let x = coarse(blade_angle(s.blade[i.to_u64() * 2 + n.color], n.along))
+        if i < a { lift = std.num.min(lift, x) } else { through = std.num.max(through, x) }
+    }
+    (if lift.is_finite() { lift } else { 0.0 }, if through.is_finite() { through } else { 0.0 })
+}
+
+/// The same for a dot, which is cut whichever way the saber goes.
+fn Field.dot_swing(f: Field, s: Sabers, speed: [[f64; 3]], n: Block, at: u64) -> (f64, f64) {
+    let (x, y, k) = (0.0f64, 0.0f64, 0.0f64)
+    for i in std.num.max(at, 2) - 2..std.num.min(at + 3, s.frames) {
+        x += speed[i * 2 + n.color][0]
+        y += speed[i * 2 + n.color][1]
+        k += 1.0
+    }
+    let long = ((x * x + y * y).sqrt() / k + 1e-9) * k
+    let way: [f64; 3] = [x / long, y / long, 0.0]
+    let lift = std.f64.INFINITY
+    let through = -std.f64.INFINITY
+    for i in std.num.max(at, BEFORE) - BEFORE..std.num.min(at + AFTER, s.frames) {
+        let a = blade_angle(s.blade[i * 2 + n.color], way)
+        if i < at { lift = std.num.min(lift, a) } else { through = std.num.max(through, a) }
+    }
+    let _ = f
+    (if lift.is_finite() { lift } else { 0.0 }, if through.is_finite() { through } else { 0.0 })
+}
+
+pub fn Field.bomb_events(f: Field, m: [f32]) -> Vec<Event> {
+    let first = f.bombs_hit(m, 0.0, 1)
+    let out: Vec<Event> = []
+    for k in 0..first.len() {
+        let b = f.bombs[k]
+        if first[k] is .Some(i) { out.push(Event { time: b.time, line: b.line, layer: b.layer, color: -1, dir: 9, kind: 3, at: i.to_f64() / FPS, saber: -1, scoring: 2 }) }
+    }
+    out
+}
+
+/// The game's score, with its multiplier that grows with good cuts.
+pub fn score(events: [Event]) -> i64 {
+    let all = events.to_vec()
+    all.sort_by({ a, b => bsgen.num.cmp_f(a.at, b.at) })
+    let (total, mult, progress) = (0i64, 1i64, 0i64)
+    for e in all {
+        if e.kind != 0 {
+            mult = std.num.max(mult / 2, 1)
+            progress = 0
+            continue
+        }
+        let cut = bsgen.num.round_i(70.0 * e.before) + (if e.scoring == bsgen.player.CHAIN_HEAD { 0 } else { bsgen.num.round_i(30.0 * e.after) }) + bsgen.num.round_i(15.0 * (1.0 - std.num.min(e.dist / 0.3, 1.0)))
+        if e.scoring == bsgen.player.CHAIN_LINK { cut = 20 }
+        progress += 1
+        if mult < 8 && progress >= mult * 2 {
+            mult *= 2
+            progress = 0
+        }
+        total += cut * mult
+    }
+    total
+}

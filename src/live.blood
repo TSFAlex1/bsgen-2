@@ -1,0 +1,63 @@
+/// What the person asks of a training step while it runs: pause, finish now, take longer, or end once nothing improves any more. The app writes
+/// it to the file named by BSGEN2_ASK, and trainers look there between steps. Without it nothing changes.
+namespace bsgen.live
+
+pub struct Asked { pub pause: bool = false, pub finish: bool = false, pub more: f64 = 0.0, pub patience: u64 = 0 }
+
+pub fn asked() -> Asked needs { std.sys.Fs, std.sys.Env } {
+    let .Some(p) = std.sys.Env.var_non_empty("BSGEN2_ASK") else { return Asked {} }
+    let .Some(v) = bsgen.paths.read(p) else { return Asked {} }
+    Asked { pause: bsgen.js.flag(v, "pause"), finish: bsgen.js.flag(v, "finish"), more: bsgen.js.num_or(v, "more", 0.0), patience: bsgen.js.int_or(v, "patience", 0).to_u64() }
+}
+
+/// Whether the step should end now and use what it has.
+pub fn over() -> bool needs { std.sys.Fs, std.sys.Env } { asked().finish }
+
+/// Returns once training may go on, with the seconds that took. `left` is told now and then, to keep the time left as it is.
+pub fn wait(left: Option<f64>) -> f64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bsgen.Watch } {
+    if !asked().pause { return 0.0 }
+    let from = bsgen.paths.now()
+    bsgen.Watch.say("Paused")
+    let beat = 0u64
+    while asked().pause {
+        if beat % 4 == 0 && left is .Some(x) { bsgen.pace.tell(x, "work") }
+        beat += 1
+        std.sys.Clock.sleep(std.time.millis(600))
+    }
+    bsgen.Watch.say("Going on")
+    bsgen.paths.now() - from
+}
+
+/// Whether this many tests in a row without a gain are enough to end the step.
+pub fn enough(misses: u64) -> bool needs { std.sys.Fs, std.sys.Env, bsgen.Watch } {
+    let most = asked().patience
+    if most == 0 || misses < most { return false }
+    bsgen.Watch.say("$misses tests in a row brought nothing better, so this step ends here.")
+    true
+}
+
+/// The time a step has. It can be given more while it runs, and doesn't count pauses. A round inside a step gets 1/`share` of what is added.
+pub struct Clock {
+    base: f64
+    before: f64
+    from: f64
+    share: f64
+    had: f64
+}
+
+pub fn Clock.new(minutes: f64, spent: f64, share: Option<f64>) -> Clock needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    Clock { base: minutes, before: spent, from: bsgen.paths.now(), share: share ?? 1.0, had: if share is .None { 0.0 } else { asked().more } }
+}
+
+pub fn Clock.minutes(c: Clock) -> f64 needs { std.sys.Fs, std.sys.Env } { std.num.max(c.base + (asked().more - c.had) / c.share, 0.01) }
+pub fn Clock.spent(c: Clock) -> f64 needs { std.sys.Clock } { c.before + (bsgen.paths.now() - c.from) / 60.0 }
+pub fn Clock.left(c: Clock) -> f64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } { std.num.max(c.minutes() - c.spent(), 0.0) }
+
+/// Leaves out seconds that were spent waiting.
+pub fn Clock.skip(mut c: Clock, seconds: f64) { c.from += seconds }
+
+/// How far it is, from 0 to 1; 1 as soon as it was asked to finish.
+pub fn Clock.part(mut c: Clock, left: Option<f64>) -> f64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, bsgen.Watch } {
+    c.from += wait(left)
+    if over() { 1.0 } else { std.num.min(c.spent() / c.minutes(), 1.0) }
+}

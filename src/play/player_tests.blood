@@ -1,0 +1,113 @@
+/// How the model plays two seconds at a time, compared with the Python original.
+namespace bsgen.player
+
+struct Case {
+    all: std.json.Value
+    io: bsgen.nn.Params
+    things: Vec<Thing>
+    njs: f64
+}
+
+priv fn case_() -> Case needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.json.Bad, std.Malformed, bsgen.nn.BadModel, bsgen.beatmap.BadMap } {
+    let all = std.json.Value.parse(std.sys.Fs.read_text("tests/golden/play.json")?)?
+    let hands = bsgen.labeler.load("tests/golden/labeler.safetensors")?
+    let c = bsgen.botplay.course(bsgen.beatmap.load("tests/golden/play.zip")?, "Expert", .Some(hands))?
+    Case { all, io: bsgen.golden.open("play_io")?, njs: c.njs, things: c.things }
+}
+
+test "what the player sees, and how its tries are weighed" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let course = Course.new(c.things)
+        for x in bsgen.js.list(c.all, "seen") {
+            let t = bsgen.js.num_or(x, "t", 0.0)
+            let o = course.around(t)
+            let (ints, times, _) = describe(o, t)
+            let .Some(a) = x.get_view("ints") else { return assert false }
+            let .Some(b) = x.get_view("times") else { return assert false }
+            assert bsgen.golden.gap([ints[i].to_f64() for i in 0..o.len() * 7], bsgen.js.nums(a)) == 0.0
+            assert bsgen.golden.gap([times[i].to_f64() for i in 0..o.len() * 2], bsgen.js.nums(b)) < 1e-5
+        }
+        let crowd: Vec<Thing> = []
+        for _ in 0..4 { crowd.append_copy(c.things) }
+        crowd.sort_by({ a, b => bsgen.num.cmp_f(a.time, b.time) })
+        let (ints, _, _) = describe(Course.new(crowd).around(12.0), 12.0)
+        let .Some(want) = c.all.get_view("crowd") else { return assert false }
+        assert bsgen.golden.gap([x.to_f64() for x in ints], bsgen.js.nums(want)) == 0.0
+        let caps: Vec<f64> = []
+        for x in turn_caps(course, 5.0) {
+            caps.push(x.0)
+            caps.push(x.1)
+        }
+        assert bsgen.golden.gap(caps, [x.to_f64() for x in bsgen.golden.list(c.io, "caps")]) < 1e-2
+        let (good, poor) = (bsgen.golden.list(c.io, "good"), bsgen.golden.list(c.io, "poor"))
+        let wild = bsgen.golden.list(c.io, "wild")
+        let before = poor.view_of()[59 * DIM..60 * DIM].to_vec()
+        bsgen.space.straighten(mut before)
+        limit_turns(mut wild, before, turn_caps(course, 5.0))
+        let far = bsgen.golden.far(wild, bsgen.golden.list(c.io, "tamed"))
+        dbg("turns are $far off")
+        assert far < 1e-4
+        let j = bsgen.judge.Judge.new(c.things, c.njs)
+        for x in bsgen.js.list(c.all, "tries") {
+            let t = bsgen.js.num_or(x, "t", 0.0)
+            let f = (t * 60.0).to_u64()
+            let past = poor.view_of()[(f - P) * DIM..f * DIM]
+            let first = j.score(good.view_of()[f * DIM..(f + F) * DIM], t, past)
+            let second = j.score(poor.view_of()[f * DIM..(f + F) * DIM], t, past)
+            let row = bsgen.js.Obj.new()
+            row.num("t", t)
+            row.raw("value", bsgen.js.numbers([first.value, second.value]))
+            row.raw("short", bsgen.js.numbers([first.short, second.short]))
+            row.raw("clean", bsgen.js.array(["${j.clean(first, t - 0.3, t + 1.9)}", "${j.clean(second, t - 0.3, t + 1.9)}"]))
+            row.raw("missed", bsgen.js.array([bsgen.js.numbers([k.to_f64() for k in j.missed(.Some(first), t - 0.3, t + 1.9)]), bsgen.js.numbers([k.to_f64() for k in j.missed(.Some(second), t - 0.3, t + 1.9)])]))
+            row.raw("off", bsgen.js.numbers([off_cuts(good.view_of()[f * DIM..(f + F) * DIM], past, course, t).to_f64(), off_cuts(poor.view_of()[f * DIM..(f + F) * DIM], past, course, t).to_f64()]))
+            row.raw("drops", bsgen.js.numbers([drop_cost(good.view_of()[f * DIM..(f + F) * DIM], past, drop_spans(c.things), t), drop_cost(poor.view_of()[f * DIM..(f + F) * DIM], past, drop_spans(c.things), t)]))
+            let .Some(mine) = bsgen.js.parse(row.done()) else { return assert false }
+            let s = bsgen.golden.unlike(mine, x, 1e-4, "try")
+            if s.len() > 0 { dbg("at $t: $s") }
+            assert s == ""
+            j.keep(second)
+        }
+    }
+}
+
+test "which way a movement comes nearer to a note" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let c = case_()?
+        let f = bsgen.judge.field(c.things, c.njs)
+        let .Some(g) = c.all.get_view("guide") else { return assert false }
+        let m = bsgen.golden.list(c.io, "poor").view_of()[300 * DIM..(300 + F) * DIM].to_vec()
+        let all = Vec.filled(m.len(), 0.0f64)
+        let one = Vec.filled(m.len(), 0.0f64)
+        let notes = bsgen.js.list(g, "notes")
+        let misses = bsgen.js.list(g, "miss")
+        for i in 0..notes.len() {
+            let k = (notes[i].as_f64() ?? 0.0).to_u64()
+            let miss = Goal { note: f.notes[k], aim: true }.miss(m, 5.0, c.njs, mut one)
+            assert (miss - (misses[i].as_f64() ?? 0.0)).abs() < 1e-4
+            for n in 0..all.len() { all[n] += one[n] }
+        }
+        let far = bsgen.golden.far([x.to_f32() for x in all], bsgen.golden.list(c.io, "guide_grad"))
+        dbg("the slope is $far off")
+        assert far < 1e-3
+    }
+}
+
+test "the model plays a map as in the original" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, bsgen.Watch.Quiet } {
+        let c = case_()?
+        let model = bsgen.player_model.load("tests/golden/player_play.safetensors")?
+        for (name, tries, until) in [("one", 1u64, 14.0f64), ("four", 4u64, 6.0f64)] {
+            let few = [t for t in c.things if t.time < until]
+            let luck = bsgen.Luck.even()
+            let (m, t0) = play(model, few, c.njs, Style { tries }, .None, mut luck)?
+            let want = bsgen.golden.list(c.io, "played_$name")
+            let part = [bsgen.golden.far(m.view_of()[i * 60 * DIM..(i + 1) * 60 * DIM], want.view_of()[i * 60 * DIM..(i + 1) * 60 * DIM]).to_f64() for i in 0..std.num.min(m.len(), want.len()) / (60 * DIM)]
+            dbg("$name: second by second ${bsgen.js.numbers(part)} off")
+            assert m.len() == want.len()
+            assert (t0 - bsgen.js.num_or(c.all, "t0_$name", 9.0)).abs() < 1e-9
+            assert bsgen.golden.far(m, want) < 5e-3
+        }
+    }
+}

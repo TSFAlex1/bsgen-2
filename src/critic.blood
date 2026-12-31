@@ -1,0 +1,241 @@
+/// The critic's side of choosing between drafts: what it is shown of a window, and how far a map strays from what people map.
+///
+/// Phrase by phrase its picks are a little closer to the human's, but whole maps came out no better, so it is off unless asked for.
+namespace bsgen.critic
+
+const MAX_NOTES: u64 = bsgen.critic_model.MAX_NOTES
+const N_CONT: u64 = bsgen.critic_model.N_CONT
+const AUDIO: u64 = bsgen.critic_model.AUDIO
+const TICKS: i64 = bsgen.tokens.TICKS
+/// The way each cut points, in degrees; a dot points nowhere.
+const ANGLE: [Option<f64>; 9] = [.Some(90.0), .Some(270.0), .Some(180.0), .Some(0.0), .Some(135.0), .Some(45.0), .Some(225.0), .Some(315.0), .None]
+const MIRROR: [i64; 9] = [0, 1, 3, 2, 5, 4, 7, 6, 8]
+
+/// What the critic is told about the notes of one window.
+pub struct Sheet {
+    pub hand: Vec<u32>
+    pub cell: Vec<u32>
+    pub dir: Vec<u32>
+    pub fore: Vec<u32>
+    pub phase: Vec<u32>
+    pub bar: Vec<u32>
+    pub cont: Vec<f32>
+    pub audio: Vec<f32>
+    pub tick: Vec<i64>
+}
+
+/// How long since the last one, on a scale that tells short gaps apart best.
+priv fn gap(sec: f64) -> f64 { (bsgen.num.clip(sec, 0.0, 8.0) * 8.0 + 1.0).ln() }
+
+/// The notes in [t0, end). `detail` is `bsgen.rhythm.song_detail` for the whole song from beat 0.
+pub fn note_table(ev: [bsgen.tokens.Event], t0: i64, end: i64, s: bsgen.song.Song, detail: [f32], stars: f64, mirror: bool) -> Option<Sheet> {
+    let n: Vec<bsgen.tokens.Event> = [e for e in ev if e.kind == bsgen.tokens.NOTE && e.tick >= t0 && e.tick < end]
+    if n.len() == 0 { return .None }
+    if n.len() > MAX_NOTES { n.drop_front(n.len() - MAX_NOTES) }
+    let count = n.len()
+    let swings: Vec<bsgen.tokens.Event> = [e for e in ev if e.kind == bsgen.tokens.SWING && e.tick >= t0 - 4 * TICKS && e.tick < end]
+    let sec: Vec<f64> = [s.sec(e.tick) for e in n]
+    let out = Sheet { hand: [], cell: [], dir: [], fore: [], phase: [], bar: [], cont: Vec.filled(count * N_CONT, 0.0), audio: [], tick: [e.tick for e in n] }
+    let beat = bsgen.num.clip(s.sec(t0 + TICKS) - s.sec(t0), 0.1, 2.0)
+    let tick0 = [e.tick for e in n if e.hand == 0]
+    let tick1 = [e.tick for e in n if e.hand == 1]
+    let last: [Option<u64>; 2] = [.None, .None]
+    let first_other: [Option<u64>; 2] = [.None, .None]
+    for i in 0..count { if first_other[1 - n[i].hand.to_u64()] is .None { first_other[1 - n[i].hand.to_u64()] = .Some(i) } }
+    for i in 0..count {
+        let e = n[i]
+        let h = e.hand.to_u64()
+        // the swing that cuts it, and whether the hand turned round in the air before
+        let fore: u32 = 0
+        let air = false
+        let from = if last[h] is .Some(j) { n[j].tick } else { t0 - 4 * TICKS }
+        let any = false
+        for w in swings {
+            if w.hand != e.hand { continue }
+            if w.air {
+                if w.tick >= from && w.tick < e.tick { air = true }
+            } else if !any || w.tick <= e.tick {
+                any = true
+                fore = if w.forehand { 2 } else { 1 }
+            }
+        }
+        let x = lane(n[i], mirror)
+        let y = e.cell / 4
+        let d = bsgen.num.clip_i(e.dir, 0, 8)
+        if mirror { d = MIRROR[d.to_u64()] }
+        out.hand.push(if mirror { 1 - h.to_u32() } else { h.to_u32() })
+        out.cell.push((y * 4 + x).to_u32())
+        out.dir.push(d.to_u32())
+        out.fore.push(fore)
+        out.phase.push((bsgen.num.floor_mod(e.tick, TICKS) / 2).to_u32())
+        out.bar.push(bsgen.num.floor_mod(bsgen.num.floor_div(e.tick, TICKS), 4).to_u32())
+        let c: [f64; 16] = [0.0; 16]
+        c[0] = gap(if i > 0 { sec[i] - sec[i - 1] } else { 1.0 })
+        c[1] = gap(1.0)
+        c[5] = 1.0
+        if last[h] is .Some(j) {
+            c[1] = gap(sec[i] - sec[j])
+            c[2] = (x - lane(n[j], mirror)).to_f64()
+            c[3] = (y - n[j].cell / 4).to_f64()
+            let was = bsgen.num.clip_i(n[j].dir, 0, 8)
+            if mirror { was = MIRROR[was.to_u64()] }
+            if turn_to(was, d) is .Some(t) {
+                c[4] = (t * std.f64.PI / 180.0).sin()
+                c[5] = (t * std.f64.PI / 180.0).cos()
+            }
+            c[6] = std.f64.hypot(c[2], c[3]) / std.num.max(sec[i] - sec[j], 0.05) / 10.0
+        }
+        // the other hand's last note up to now, or its first one
+        let other = first_other[h]
+        for k in 0..count { if n[k].hand != e.hand && n[k].tick <= e.tick { other = .Some(k) } }
+        if other is .Some(j) {
+            c[7] = (lane(n[j], mirror) - x).to_f64()
+            c[8] = (n[j].cell / 4 - y).to_f64()
+            c[9] = gap(sec[i] - sec[j])
+        }
+        c[10] = if air { 1.0 } else { 0.0 }
+        c[11] = if tick0.contains(e.tick) && tick1.contains(e.tick) { 1.0 } else { 0.0 }
+        c[12] = stars / 10.0
+        c[13] = (beat / 0.4).ln()
+        c[14] = x.to_f64() / 3.0
+        c[15] = y.to_f64() / 2.0
+        for k in 0..N_CONT { out.cont[i * N_CONT + k] = c[k].to_f32() }
+        let slot = bsgen.num.round_i(e.tick.to_f64() / (TICKS / bsgen.rhythm.PER_BEAT.to_i64()).to_f64())
+        for k in 0..AUDIO { out.audio.push(if slot >= 0 && (slot.to_u64() + 1) * AUDIO <= detail.len() { detail[slot.to_u64() * AUDIO + k] } else { 0.0 }) }
+        last[h] = .Some(i)
+    }
+    .Some(out)
+}
+
+priv fn lane(e: bsgen.tokens.Event, mirror: bool) -> i64 { if mirror { 3 - e.cell % 4 } else { e.cell % 4 } }
+
+/// Degrees from one cut to the next; nothing when one is a dot.
+priv fn turn_to(a: i64, b: i64) -> Option<f64> {
+    let (.Some(x), .Some(y)) = (ANGLE[a.to_u64()], ANGLE[b.to_u64()]) else { return .None }
+    .Some(y - x)
+}
+
+/// Windows side by side, filled up to the longest. Notes from tick `new0` on are the ones judged.
+pub fn collate(sheets: [Sheet], new0: i64) -> bsgen.critic_model.Table {
+    let most: u64 = 0
+    for s in sheets { most = std.num.max(most, s.hand.len()) }
+    let t = bsgen.critic_model.Table { batch: sheets.len(), hand: [], cell: [], dir: [], fore: [], phase: [], bar: [], cont: [], audio: [], fresh: [], pad: [] }
+    for s in sheets {
+        let n = s.hand.len()
+        t.hand.append_copy(s.hand)
+        t.cell.append_copy(s.cell)
+        t.dir.append_copy(s.dir)
+        t.fore.append_copy(s.fore)
+        t.phase.append_copy(s.phase)
+        t.bar.append_copy(s.bar)
+        t.cont.append_copy(s.cont)
+        t.audio.append_copy(s.audio)
+        for k in s.tick { t.fresh.push(if k >= new0 { 1 } else { 0 }) }
+        for _ in 0..n { t.pad.push(false) }
+        for _ in n..most {
+            t.hand.push(0)
+            t.cell.push(0)
+            t.dir.push(0)
+            t.fore.push(0)
+            t.phase.push(0)
+            t.bar.push(0)
+            t.fresh.push(0)
+            t.pad.push(true)
+            for _ in 0..N_CONT { t.cont.push(0.0) }
+            for _ in 0..AUDIO { t.audio.push(0.0) }
+        }
+    }
+    t
+}
+
+/// Per trait, the middle 80% of human maps around some stars.
+pub struct Limits { pub all: Vec<(str, f64, f64)> }
+
+pub fn human_range(n: bsgen.norms.Norms, stars: f64) -> Limits {
+    let out = Limits { all: [] }
+    for k in ["swing_speed", "diagonals", "sideways", "dots", "top_row", "middle_row", "crossed", "doubles"] { if n.range(k, stars) is .Some(q) { out.all.push((k.clone(), q[0], q[2])) } }
+    out
+}
+
+/// Notes before shares mean anything.
+const ENOUGH: u64 = 48
+const STRAY: f64 = 2.0
+
+/// How far a map as written so far strays out of the human range, over all traits; 1 is half the range's width in one of them.
+pub fn outside(ev: [bsgen.tokens.Event], s: bsgen.song.Song, limits: Limits) -> f64 {
+    let n: Vec<bsgen.tokens.Event> = [e for e in ev if e.kind == bsgen.tokens.NOTE]
+    if n.len() < ENOUGH || limits.all.len() == 0 { return 0.0 }
+    let speed: Vec<f64> = []
+    for h in 0i64..2 {
+        let t: Vec<f64> = [s.sec(x) for x in bsgen.num.unique([e.tick for e in ev if e.kind == bsgen.tokens.SWING && !e.air && e.hand == h])]
+        for d in bsgen.num.diff(t) { speed.push(30.0 / std.num.max(d, 1e-3)) }
+    }
+    let all = n.len().to_f64()
+    let ticks = bsgen.num.unique([e.tick for e in n])
+    let left = bsgen.num.unique([e.tick for e in n if e.hand == 0])
+    let right = bsgen.num.unique([e.tick for e in n if e.hand == 1])
+    let both = left.len() + right.len() - ticks.len()
+    let far: f64 = 0.0
+    for (k, lo, hi) in limits.all {
+        let m: f64 = match k {
+            "swing_speed" => if speed.len() > 0 { bsgen.num.percentile(speed, 95.0) } else { 0.0 }
+            "diagonals" => n.count({ e => e.dir >= 4 && e.dir < 8 }).to_f64() / all
+            "sideways" => n.count({ e => e.dir == 2 || e.dir == 3 }).to_f64() / all
+            "dots" => n.count({ e => e.dir == 8 }).to_f64() / all
+            "top_row" => n.count({ e => e.cell / 4 == 2 }).to_f64() / all
+            "middle_row" => n.count({ e => e.cell / 4 == 1 }).to_f64() / all
+            "crossed" => n.count({ e => (e.hand == 0) == (e.cell % 4 >= 2) }).to_f64() / all
+            _ => both.to_f64() / ticks.len().to_f64()
+        }
+        far += std.num.min(std.num.max(std.num.max(lo - m, m - hi), 0.0) / std.num.max((hi - lo) / 2.0, 1e-3), 2.0)
+    }
+    far
+}
+
+/// How far each draft's number of notes is from what the drafts agree on. A critic can like an empty window for the wrong reasons.
+pub fn crowding(windows: [Vec<bsgen.tokens.Event>]) -> Vec<f64> {
+    let counts: Vec<f64> = [w.count({ e => e.kind == bsgen.tokens.NOTE }).to_f64() for w in windows]
+    let mid = bsgen.num.median(counts)
+    [((c + 1.0) / (mid + 1.0)).ln().abs() for c in counts]
+}
+
+/// What the sampler calls to choose between the windows it drew.
+pub struct Judge {
+    pub critic: bsgen.critic_model.Critic
+    pub song: bsgen.song.Song
+    pub stars: f64
+    pub detail: Vec<f32>
+    pub limits: Limits
+    pub strength: f64 = 1.0
+}
+
+/// How human each window reads.
+pub fn Judge.rate(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks } {
+    let out = Vec.filled<f64>(windows.len(), -9.0)
+    let sheets: Vec<Sheet> = []
+    let at: Vec<u64> = []
+    for i in 0..windows.len() {
+        let ev: Vec<bsgen.tokens.Event> = [e for e in prev if e.tick >= t0 - 4 * TICKS]
+        ev.append_copy(windows[i])
+        if note_table(ev, t0, end, j.song, j.detail, j.stars, false) is .Some(t) && t.tick[t.tick.len() - 1] >= new0 {
+            sheets.push(t.clone())
+            at.push(i)
+        }
+    }
+    if sheets.len() == 0 { return out }
+    let s = j.critic.score(collate(sheets, new0))
+    for k in 0..at.len() { out[at[k]] = s[k] }
+    out
+}
+
+pub fn Judge.judge(j: Judge, prev: [bsgen.tokens.Event], windows: [Vec<bsgen.tokens.Event>], t0: i64, new0: i64, end: i64) -> Vec<f64> needs { std.tasks.Tasks } {
+    let s = j.rate(prev, windows, t0, new0, end)
+    let off = crowding(windows)
+    let so_far: Vec<bsgen.tokens.Event> = [e for e in prev if e.tick < new0]
+    for i in 0..s.len() {
+        let whole = so_far.clone()
+        whole.append_copy(windows[i])
+        s[i] = j.strength * s[i] - 2.0 * std.num.max(off[i] - 0.2, 0.0) - STRAY * outside(whole, j.song, j.limits)
+    }
+    s
+}

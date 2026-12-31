@@ -1,0 +1,148 @@
+/// Trains the map model further from bsgen 1.5's. The learning rate follows the clock, so it always finishes its schedule.
+namespace bsgen.train
+
+pub struct MapPlan {
+    pub data: str
+    pub out: str
+    pub init: Option<str> = .None
+    pub minutes: f64 = 240.0
+    pub batch: u64 = 8
+    pub accum: u64 = 2
+    pub rate: f64 = 0.00002
+    /// How much breaking a rule counts next to guessing the mapper's next token.
+    pub rules: f64 = 1.0
+    pub eval_every: f64 = 20.0
+    pub eval_windows: u64 = 160
+    pub resume: bool = false
+}
+
+/// A map model that can be changed.
+pub fn open_author(path: str) -> bsgen.sample.Author needs { std.sys.Fs } fails { CantTrain } {
+    let a = bsgen.sample.load(path) catch { _ => fail unread("map model at $path") }
+    loosen(mut a.model.p)
+    a
+}
+
+fn some_window(data: str, d: bsgen.maps.Diff, a: bsgen.sample.Author, train: bool, seed: u64) -> Option<Window> needs { std.sys.Fs } {
+    let .Some(file) = song_of(data, d) else { return .None }
+    let rng = std.rand.seeded(seed)
+    .Some(window_of(file, d, a, train, 0.3, mut rng))
+}
+
+/// Windows of these difficulties, made side by side. What can't be read is left out.
+pub fn windows_of(data: str, rows: [bsgen.maps.Diff], places: [u64], a: bsgen.sample.Author, train: bool, mut rng: std.rand.Rng) -> Vec<Window> needs { std.sys.Fs, std.tasks.Tasks } {
+    let want: Vec<(u64, u64)> = [(i, rng.next()) for i in places]
+    let made: Vec<Option<Window>> = std.tasks.par_map(want, { x => some_window(data, rows[x.0], a, train, x.1) })
+    let out: Vec<Window> = []
+    for x in move made { match move x { .Some(y) => out.push(y), .None => () } }
+    out
+}
+
+/// Surprise per token on windows it hasn't seen, and how often in 1,000 tokens the model would break a rule there.
+pub fn test_map(m: bsgen.map_model.MapModel, ws: [Window]) -> (f64, f64) needs { std.tasks.Tasks } {
+    let (a, b, n) = (0.0f64, 0.0f64, 0.0f64)
+    let g = bsgen.nn.Graph.new(false)
+    for w in ws {
+        let (s, c) = learn_window(m, mut g, w, 0.0, .None)
+        a += s
+        b += c
+        n += total(w.mask)
+    }
+    (a / std.num.max(n, 1.0), 1000.0 * b / std.num.max(n, 1.0))
+}
+
+/// What picks the best step: guessing people's maps well and keeping to the rules.
+fn map_score(held: f64, against: f64) -> f64 { held + against / 1000.0 }
+
+pub fn train_map(o: MapPlan) needs { std.sys.Host, std.tasks.Tasks, bsgen.Web, bsgen.Watch } fails { CantTrain, std.sys.IoError, bsgen.NoWeb, bsgen.Stopped } {
+    let from = if o.init is .Some(p) { p } else { bsgen.hub.start("map")? }
+    let a = open_author(from)?
+    let rows = bsgen.maps.split(o.data, "train")
+    let kept = bsgen.maps.split(o.data, "val")
+    if rows.len() < o.batch || kept.len() == 0 { fail CantTrain { why: "This needs more maps. Download at least a few hundred first." } }
+    let rng = std.rand.seeded(0)
+    let held = windows_of(o.data, kept, first_of(mixed_up(kept.len(), mut rng), o.eval_windows), a, false, mut rng)
+    let avg = Average.new(a.model.p, 0.999)
+    let opt = Adam { base: o.rate }
+    let log = Log.new(o.out)?
+    let last = "${o.out}/last.safetensors"
+    let step = 0u64
+    let best = std.f64.INFINITY
+    let spent = 0.0f64
+    let base: Option<f64> = .None
+    let shown: Option<f64> = .None
+    if o.resume && load_state(last, mut a.model.p, mut avg, mut opt) is .Some(v) {
+        step = bsgen.js.int_or(v, "step", 0).to_u64()
+        best = bsgen.js.num_or(v, "best", std.f64.INFINITY)
+        spent = bsgen.js.num_or(v, "spent", 0.0)
+        base = bsgen.js.num(v, "before")
+        shown = bsgen.js.num(v, "shown")
+        avg.n = step.to_f64()
+    }
+    let size = 0u64
+    for t in a.model.p.all { size += t.data.len() }
+    log.put([("event", s("start")), ("device", s("cpu")), ("train", "${rows.len()}"), ("held", "${held.len()}"), ("params", "$size")])
+    if base is .None {
+        let (b, against) = test_map(a.model, held)
+        log.put([("event", s("eval")), ("step", "$step"), ("held", n(b)), ("against", n(against)), ("note", s("before training"))])
+        best = map_score(b, against)
+        base = .Some(b)
+    }
+    let before = base ?? 0.0
+    // ranked maps were checked by people who know what plays well
+    let like: Vec<f64> = [if d.ranked { 1.5 } else { 1.0 } for d in rows]
+    let seen = bsgen.paths.now()
+    let clock = bsgen.live.Clock.new(o.minutes, spent, .None)
+    let after = bsgen.pace.checking("map", bsgen.pace.CHECKED * 2.0)
+    bsgen.pace.tell(clock.left() * 60.0 + after, "work")
+    let misses = 0u64
+    let g = bsgen.nn.Graph.new(true)
+    g.drop = 0.1
+    g.seed(1)
+    let run: Vec<f64> = []
+    loop {
+        for _ in 0..o.accum {
+            let items = windows_of(o.data, rows, weighted(like, o.batch, mut rng), a, true, mut rng)
+            let count = 0.0f64
+            for w in items { count += total(w.mask) }
+            count = std.num.max(count, 1.0)
+            let sum = 0.0f64
+            for w in items { sum += learn_window(a.model, mut g, w, o.rules, .Some(1.0 / count / o.accum.to_f64())).0 }
+            run.push(sum / count)
+        }
+        let part = clock.part(.Some(clock.left() * 60.0 + after))
+        opt.step(mut a.model.p, g.take_grads(), part)
+        avg.update(a.model.p)
+        step += 1
+        if step % 20 == 0 || step == 1 {
+            bsgen.pace.tell(clock.left() * 60.0 + after, "work")
+            log.put([("event", s("train")), ("step", "$step"), ("loss", n(recent(run, 100))), ("lr", bsgen.js.number(o.rate * schedule((part * 10000.0).floor(), 10000.0))), ("part", n(part))])
+        }
+        let done = part >= 1.0
+        if done || bsgen.paths.now() - seen > o.eval_every * 60.0 {
+            avg.swap(mut a.model.p)
+            let (now, against) = test_map(a.model, held)
+            let v = map_score(now, against)
+            log.put([("event", s("eval")), ("step", "$step"), ("held", n(now)), ("before", n(before)), ("against", n(against))])
+            misses = if v < best { 0 } else { misses + 1 }
+            if v < best {
+                best = v
+                shown = .Some(now)
+                save("${o.out}/best.safetensors", a.model.p, with_facts(a.model.about, [("step", "$step"), ("held", n(now))]))?
+            }
+            avg.swap(mut a.model.p)
+            let facts = bsgen.js.Obj.new()
+            facts.count("step", step)
+            facts.num("best", best)
+            facts.num("before", before)
+            facts.maybe_num("shown", shown)
+            facts.num("spent", clock.spent())
+            save_state(last, a.model.p, avg, opt, facts.done())?
+            seen = bsgen.paths.now()
+            if done || bsgen.live.enough(misses) { break }
+        }
+    }
+    let end = shown ?? before
+    log.put([("event", s("done")), ("step", "$step"), ("best", n(end)), ("before", n(before))])
+    bsgen.paths.write("${o.out}/result.json", "{\"before\":${n(before)},\"after\":${n(end)},\"steps\":$step,\"maps\":${rows.len()}}")?
+}

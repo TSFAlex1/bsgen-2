@@ -1,0 +1,807 @@
+/// Writes a whole map, 32 beats at a time.
+namespace bsgen.sample
+
+const CONTEXT: i64 = bsgen.tokens.CONTEXT
+const WINDOW: i64 = bsgen.tokens.WINDOW
+const OBJ_WALLS: i64 = bsgen.tokens.OBJ_WALLS
+const OBJ_BOMBS: i64 = bsgen.tokens.OBJ_BOMBS
+const OBJ_ARCS: i64 = bsgen.tokens.OBJ_ARCS
+
+/// Beats without notes before the first one, and later, before a window is drawn again.
+const MAX_INTRO: i64 = 48
+const MAX_GAP: i64 = 96
+const BOMB_GAP: i64 = 48
+const WALL_CAP: f64 = 105.0
+const FEW_NOTES: f64 = 4.0
+const DIP: f64 = 0.6
+const BUSY: f64 = 0.95
+const STEADY_AFTER: u64 = 3
+const DIP_TRIES: u64 = 3
+const BOMB_CAP_STARS: [f64; 4] = [2.0, 6.0, 10.0, 14.0]
+const BOMB_CAP: [f64; 4] = [64.0, 178.0, 300.0, 474.0]
+const BOMB_CELL_CAP: [f64; 4] = [37.0, 64.0, 95.0, 115.0]
+const BOMBS_AT_ONCE: u64 = 4
+const TURN_RATE: f64 = 0.05
+const COPY_BLOCK: i64 = 8
+const FLOOR_PER_MIN: f64 = 0.5
+/// The share of triplets a straight part has at most, and of off-beats that a triplet part has at least.
+const FAMILY: (f64, f64) = (0.05, 0.85)
+const OFF_GRID_HIT: f64 = 1.0
+
+const RATING_STARS: [f64; 8] = [1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0]
+
+/// The ratings and notes a second that maps have at their stars.
+@derive(Copy)
+pub struct Usual {
+    pub pass: f64
+    pub acc: Option<f64>
+    pub tech: Option<f64>
+    pub nps: f64
+}
+
+struct StyleTable {
+    stars: Vec<f64>
+    pass: Vec<f64>
+    acc: Vec<f64>
+    tech: Vec<f64>
+    nps: Vec<f64>
+}
+
+priv fn style_table(style: str) -> Option<StyleTable> {
+    match style {
+        "acc" => .Some(StyleTable { stars: [1.0, 3.0, 5.0, 7.0], pass: [0.31, 1.35, 2.32, 2.48], acc: [3.28, 5.23, 6.32, 5.83], tech: [0.39, 1.59, 2.46, 2.33], nps: [1.18, 2.55, 3.56, 3.45] })
+        "tech" => .Some(StyleTable {
+            stars: [5.0, 7.0, 9.0, 11.0, 13.0, 15.0], pass: [3.49, 4.32, 5.20, 7.05, 9.29, 10.01], acc: [7.09, 8.84, 10.10, 11.27, 12.12, 13.08]
+            tech: [6.33, 7.00, 7.33, 8.19, 9.12, 10.40], nps: [3.73, 4.96, 5.87, 7.21, 8.83, 9.74]
+        })
+        "midspeed" => .Some(StyleTable { stars: [5.0, 7.0, 9.0, 11.0, 13.0], pass: [3.40, 4.51, 6.60, 8.01, 9.14], acc: [7.43, 8.43, 9.89, 11.27, 12.60], tech: [3.32, 3.90, 4.61, 5.19, 6.58], nps: [4.54, 5.39, 7.16, 8.75, 11.44] })
+        "speed" => .Some(StyleTable { stars: [9.0, 11.0, 13.0], pass: [9.74, 10.58, 11.55], acc: [9.61, 10.99, 11.89], tech: [2.79, 3.69, 4.77], nps: [7.97, 9.74, 11.12] })
+        _ => .None
+    }
+}
+
+/// Whether these are more stars than maps of this style have.
+pub fn style_above(stars: f64, style: str) -> bool { if style_table(style) is .Some(t) { stars > t.stars[t.stars.len() - 1] + 1.0 } else { false } }
+
+pub fn usual_for(stars: f64, style: Option<str>) -> Usual {
+    if style is .Some(name) && style_table(name) is .Some(t) && t.stars[0] - 1.0 <= stars {
+        return Usual { pass: bsgen.num.interp(stars, t.stars, t.pass), acc: .Some(bsgen.num.interp(stars, t.stars, t.acc)), tech: .Some(bsgen.num.interp(stars, t.stars, t.tech)), nps: bsgen.num.interp(stars, t.stars, t.nps) }
+    }
+    let known = !(style is .None)
+    let acc = bsgen.num.interp(stars, RATING_STARS, [3.28, 5.24, 6.82, 8.41, 9.94, 11.17, 12.04, 12.97])
+    let tech = bsgen.num.interp(stars, RATING_STARS, [0.39, 1.59, 2.85, 3.96, 5.04, 5.70, 7.17, 9.79])
+    Usual {
+        pass: bsgen.num.interp(stars, RATING_STARS, [0.31, 1.36, 2.76, 4.37, 6.30, 8.41, 10.15, 10.55]), acc: if known { .Some(acc) } else { .None }, tech: if known { .Some(tech) } else { .None }
+        nps: bsgen.num.interp(stars, RATING_STARS, [1.18, 2.55, 3.91, 5.24, 6.80, 8.44, 9.64, 10.26])
+    }
+}
+
+/// The least chance other blocks need when the likeliest are passed over, by the stars.
+pub fn xtc_floor(stars: f64) -> f64 { bsgen.num.interp(stars, [6.5, 8.0], [0.0, 0.03]) }
+pub fn top_bias(stars: f64) -> f64 { bsgen.num.interp(stars, [4.0, 6.0, 7.5, 9.0, 11.0], [0.1, 0.2, 0.26, 0.25, 0.0]) }
+/// The temperature and the top-p maps at these stars are drawn with.
+pub fn map_sampling(stars: f64) -> (f64, f64) { (bsgen.num.interp(stars, [7.0, 11.0], [0.9, 1.0]), bsgen.num.interp(stars, [7.0, 11.0], [0.95, 0.98])) }
+priv fn wall_rate(stars: f64) -> f64 { bsgen.num.interp(stars, [3.0, 7.0, 11.0, 13.0], [40.0, 50.0, 55.0, 70.0]) }
+
+/// How much to push walls, arcs or chains when there are `have` of them and there should be `rate` for each of `n`.
+priv fn amount_push(have: f64, n: f64, rate: f64) -> f64 { if rate <= 0.0 { 0.0 } else { bsgen.num.clip(2.0 * ((rate * n + 1.0) / (have + 1.0)).ln(), -3.0, 3.0) } }
+
+/// Seconds in ticks, rounded up, down, or to the nearest one.
+priv fn up(tick: f64, sec: f64) -> i64 { (sec / tick).ceil().to_i64() }
+priv fn down(tick: f64, sec: f64) -> i64 { (sec / tick).to_i64() }
+priv fn near(tick: f64, sec: f64) -> i64 { bsgen.num.round_i(sec / tick) }
+
+/// The gaps and limits of the rules for a song's tempo and a map's stars.
+pub fn setup_for(beats: [f64], stars: Option<f64>, fast: Option<f64>, njs: f64) -> bsgen.rules.Setup {
+    let beat = bsgen.song.beat_len(beats)
+    let tick = beat / TICKS.to_f64()
+    let s = bsgen.rules.Setup {
+        end: 0
+        behind: std.num.max(near(tick, 11.0 / std.num.max(njs, 1.0)), 1)
+        double_gap: up(tick, 0.08), cell_gap: std.num.max(12, up(tick, 0.06)), near_gap: up(tick, 0.04), wall_gap: up(tick, 0.6), stair_gap: up(tick, 0.15), slide_gap: std.num.max(1, down(tick, 0.05))
+        vision_gap: up(tick, if stars is .Some(x) { bsgen.num.interp(x, [3.5, 6.5, 9.5, 12.5], [0.5, 0.45, 0.4, 0.35]) } else { 0.3 })
+        swing_gap: std.num.max(12, up(tick, bsgen.num.interp(stars ?? 12.0, [8.0, 12.0], [85.0, 60.0]) / 1000.0))
+        floor_min: up(tick, 0.3), floor_far: std.num.max(1, down(tick, 0.8)), fast_gap: up(tick, 0.25), fast_span: down(tick, 30.0), hand_gap: up(tick, 0.14), hand_span: down(tick, 15.0)
+    }
+    if stars is .Some(x) {
+        s.uncross = x < 5.0
+        s.floor_rate = if x >= 6.5 { 32 } else { 16 }
+        s.air_any = if x >= 6.5 { 30 } else { 0 }
+        s.double_floor = bsgen.num.round_i(bsgen.num.interp(x, [2.0, 5.5, 8.0, 10.0, 12.5], [0.005, 0.024, 0.049, 0.076, 0.073]) * 10000.0)
+        s.cross_gap = near(tick, 0.2)
+        s.cross_rate = bsgen.num.round_i(bsgen.num.interp(x, [2.5, 3.5, 5.5, 7.5, 9.5, 11.5, 13.5], [0.017, 0.042, 0.101, 0.144, 0.193, 0.204, 0.253]) * 10000.0)
+        let pairs: [f64; 7] = [2.5, 3.5, 5.5, 7.5, 9.5, 12.5, 13.5]
+        s.pair_off = bsgen.num.round_i(bsgen.num.interp(x, pairs, [0.28, 0.37, 0.47, 0.55, 0.57, 0.57, 0.65]) * 10000.0)
+        s.pair_crossed = bsgen.num.round_i(bsgen.num.interp(x, pairs, [0.005, 0.022, 0.039, 0.077, 0.105, 0.157, 0.239]) * 10000.0)
+    }
+    if fast is .Some(x) {
+        s.fast_cap = if x < 6.5 { 2 } else if x < 8.5 { 3 } else if x < 11.0 { 5 } else { 12 }
+        s.air_cue = up(tick, bsgen.num.interp(x, [5.0, 9.0], [0.35, 1.0]))
+        s.hand_cap = std.num.max(bsgen.num.interp(x, [4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 13.0], [1.0, 1.0, 9.0, 16.0, 65.0, 110.0, 155.0, 209.0, 252.0]).to_i64(), 1)
+    }
+    s
+}
+
+/// Fast repeats of one hand a minute at these stars; endless when they are not limited.
+priv fn hand_budget(stars: Option<f64>) -> f64 {
+    if stars is .Some(x) && x < 7.0 { bsgen.num.interp(x, [4.0, 5.0, 5.5, 6.0, 6.5], [0.25, 0.5, 1.0, 3.0, 6.0]) } else { std.f64.INFINITY }
+}
+
+/// A map model, with all that is stored about it.
+pub struct Author {
+    pub model: bsgen.map_model.MapModel
+    /// It takes more than a star rating.
+    pub controls: bool
+    pub plan: bool
+    pub chains: bool
+    pub amounts: bool
+    pub swings: bool
+    /// It follows a plan of how hard the patterns are.
+    pub pattern: bool
+    /// Per kind of object and two stars, where rare ends and lots begins.
+    pub edges: Map<str, Vec<(f64, f64)>>
+    pub mappers: Vec<str>
+    pub dot_boost: f64
+    pub dot_low: Option<(Vec<f64>, Vec<f64>)>
+}
+
+pub fn author_of(move model: bsgen.map_model.MapModel) -> Author {
+    let edges: Map<str, Vec<(f64, f64)>> = Map.new()
+    let dot_low: Option<(Vec<f64>, Vec<f64>)> = .None
+    let about: view std.json.Value = model.about
+    if about.get_view("amount_edges") is .Some(e) {
+        for f in bsgen.tokens.AMOUNT_FIELDS {
+            let rows: Vec<Vec<f64>> = [bsgen.js.nums(r) for r in bsgen.js.list(e, f)]
+            if rows.len() > 0 { edges.insert(f.clone(), [(r[0], r[1]) for r in rows if r.len() == 2]) }
+        }
+    }
+    let low: Vec<Vec<f64>> = [bsgen.js.nums(r) for r in bsgen.js.list(about, "dot_low")]
+    if low.len() == 2 { dot_low = .Some((low[0].clone(), low[1].clone())) }
+    let none = std.json.Value.from_i64(0)
+    let args: view std.json.Value = about.get_view("args") ?? none
+    let plan = model.vocab >= bsgen.tokens.PLAN_END && (args.get_view("plan") is .None || bsgen.js.flag(args, "plan"))
+    let chains = bsgen.js.flag(args, "chains")
+    let amounts = bsgen.js.flag(args, "amounts")
+    let swings = !bsgen.js.flag(args, "no_swings")
+    let mappers: Vec<str> = [m.as_str() ?? "" for m in bsgen.js.list(about, "mappers")]
+    let dot_boost = bsgen.js.num_or(about, "dot_boost", 0.0)
+    Author { controls: model.vocab >= bsgen.tokens.CONTROLS_END, pattern: model.shape.pattern, model, plan, chains, amounts, swings, edges, mappers, dot_boost, dot_low }
+}
+
+pub fn load(path: str) -> Author needs { std.sys.Fs } fails { std.sys.IoError, bsgen.nn.BadModel, std.Malformed } { author_of(bsgen.map_model.load(path)?) }
+
+/// Dots are made likelier as other blocks are, by the temperature and the stars.
+priv fn dot_bias(a: Author, temp: f64, stars: Option<f64>) -> f64 {
+    let b = 0.2 * std.num.max(temp - 0.9, 0.0) / 0.1
+    let .Some(x) = stars else { return b }
+    let boost = a.dot_boost
+    if x < 10.0 {
+        let xs: Vec<f64> = [8.0, 9.5]
+        let ys: Vec<f64> = [1.0, 0.7]
+        if a.dot_low is .Some((from, to)) {
+            xs = from.clone()
+            ys = to.clone()
+        }
+        xs.push(10.0)
+        ys.push(boost)
+        boost = bsgen.num.interp(x, xs, ys)
+    }
+    b - boost
+}
+
+/// What a map should be. What is left out is what maps at its stars usually have.
+pub struct Wish {
+    pub stars: Option<f64>
+    pub njs: Option<f64> = .None
+    pub nps: Option<f64> = .None
+    pub pass: Option<f64> = .None
+    pub acc: Option<f64> = .None
+    pub tech: Option<f64> = .None
+    pub mapper: Option<str> = .None
+    pub objects: i64 = 7
+    /// Styles, by their place in the vocabulary, and how much of each.
+    pub styles: Vec<(u64, f64)> = []
+    /// 0 none to 3 lots, of walls, bombs, arcs and chains.
+    pub amounts: [Option<u64>; 4]
+    /// The ticks notes go on, when a rhythm model has chosen them.
+    pub times: Option<Vec<i64>> = .None
+    pub pattern: Option<bsgen.pattern.Plan> = .None
+    pub taste: Taste
+    /// Windows drawn for every 32 beats, of which one is kept.
+    pub candidates: u64 = 1
+    pub max_loop: i64 = 16
+    pub dry: f64 = 0.0
+    pub turn: f64 = 2.5
+    pub hold: f64 = 0.0
+    /// Arcs a note, and walls a minute, to steer to.
+    pub arc_rate: f64 = 0.0
+    pub walls: Option<f64> = .None
+    pub music_fit: bool = false
+    pub off_grid: f64 = 0.0
+    pub repeat: f64 = 0.0
+    pub copy_notes: f64 = 0.0
+    /// The stars that decide how fast hands may go, when they are not those the map is made at.
+    pub fast: Option<f64> = .None
+    /// Only lets a hand reset where bombs show it.
+    pub strict: bool = false
+}
+
+pub fn Wish.new(stars: Option<f64>) -> Wish { Wish { stars, amounts: [.None, .None, .None, .None], taste: Taste {} } }
+
+/// Who chooses between the windows drawn.
+pub struct Judges {
+    pub critic: Option<bsgen.critic.Judge> = .None
+    pub tester: Option<bsgen.playtest.Picker> = .None
+    /// Keeps every draft in `Written.seen`, for training. With `dice` the one that goes on is drawn by lot, else it is the first good one.
+    pub record: bool = false
+    pub dice: bool = false
+}
+
+/// The drafts of a window that starts at tick `new0`, and the events up to it.
+pub struct Seen { pub new0: i64, pub end: i64, pub prev: Vec<bsgen.tokens.Event>, pub drafts: Vec<Vec<bsgen.tokens.Event>> }
+
+/// The model does not know this mapper.
+pub struct NoMapper { pub name: str, pub known: Vec<str> }
+
+/// A finished map in events, and the chance the model put on moves the rules blocked at every step.
+pub struct Written {
+    pub events: Vec<bsgen.tokens.Event>
+    pub blocked: Vec<f64>
+    /// How the critic and the playtest judged the drafts of every window.
+    pub votes: Vec<Vote> = []
+    pub tests: Vec<Vote> = []
+    pub seen: Vec<Seen> = []
+}
+
+/// How the drafts of a window were judged.
+@derive(Copy)
+pub struct Vote {
+    pub beat: f64
+    pub best: f64
+    pub mean: f64
+    pub n: u64
+}
+
+priv fn vote(new0: i64, s: [f64]) -> Vote { Vote { beat: new0.to_f64() / TICKS.to_f64(), best: bsgen.num.max_f(s), mean: bsgen.num.mean(s), n: s.len() } }
+
+/// What the model is asked, in its own words.
+struct Asked {
+    conds: Vec<bsgen.tokens.Cond>
+    weights: Vec<f64>
+    free: bsgen.tokens.Cond
+    objects: i64
+    njs: f64
+    nps: Option<f64>
+    /// Arcs and chains a note to steer to.
+    arcs: Option<f64>
+    chains: Option<f64>
+}
+
+/// The middle of what counts as rare, normal or lots.
+priv fn amount_target(edges: [(f64, f64)], stars: f64, amount: u64) -> f64 {
+    let (lo, hi) = edges[bsgen.num.clip_i((stars / 2.0).floor().to_i64(), 0, edges.len().to_i64() - 1).to_u64()]
+    let (low, high) = if amount == 1 { (lo / 4.0, lo) } else if amount == 2 { (lo, hi) } else { (hi, 4.0 * hi) }
+    (std.num.max(low, 1e-6) * high).sqrt()
+}
+
+priv fn ask(a: Author, w: Wish) -> Asked fails { NoMapper } {
+    if !a.controls { return Asked { conds: [bsgen.tokens.Cond { stars: w.stars, controls: false }], weights: [1.0], free: bsgen.tokens.Cond { controls: false }, objects: 0, njs: 18.0, nps: .None, arcs: .None, chains: .None } }
+    let mapper: Option<u64> = .None
+    if w.mapper is .Some(name) {
+        let key = std.text.trim(name).lower()
+        mapper = a.mappers.find_index({ m => m == key })
+        if mapper is .None { fail NoMapper { name: name.clone(), known: a.mappers.clone() } }
+    }
+    let styles: Vec<(u64, f64)> = [(s, x) for (s, x) in w.styles if x > 0.0]
+    let c = bsgen.tokens.Cond { stars: w.stars, mapper, njs: w.njs, nps: w.nps, pass: w.pass, acc: w.acc, tech: w.tech, plan: a.plan, amounts_known: a.amounts }
+    if w.stars is .Some(stars) {
+        let u = usual_for(stars, if styles.len() == 1 { .Some(bsgen.tokens.STYLES[styles[0].0].clone()) } else { .None })
+        c.nps = .Some(c.nps ?? u.nps)
+        c.pass = .Some(c.pass ?? u.pass)
+        if c.acc is .None { c.acc = u.acc }
+        if c.tech is .None { c.tech = u.tech }
+    }
+    let objects = w.objects
+    let arcs: Option<f64> = .None
+    let chains: Option<f64> = .None
+    if a.amounts {
+        let amounts: [u64; 4] = [0, 0, 0, 0]
+        let bits: [i64; 4] = [OBJ_WALLS, OBJ_BOMBS, OBJ_ARCS, 0]
+        for f in 0..4 {
+            amounts[f] = w.amounts[f] ?? (if objects & bits[f] != 0 { 2 } else { 0 })
+            if amounts[f] == 0 { objects &= ~bits[f] }
+        }
+        c.amounts = .Some(amounts)
+        if w.stars is .Some(stars) {
+            if !(w.amounts[2] is .None) && amounts[2] > 0 && a.edges.get_cloned_str("arcs") is .Some(e) { arcs = .Some(amount_target(e, stars, amounts[2])) }
+            if !(w.amounts[3] is .None) && amounts[3] > 0 && a.chains && a.edges.get_cloned_str("chains") is .Some(e) { chains = .Some(amount_target(e, stars, amounts[3])) }
+        }
+        c.objects = .Some(objects)
+        if a.chains && amounts[3] > 0 { objects |= bsgen.tokens.OBJ_CHAINS }
+    }
+    if c.objects is .None { c.objects = .Some(objects) }
+    let whole: f64 = 0.0
+    for (_, x) in styles { whole += x }
+    let conds: Vec<bsgen.tokens.Cond> = []
+    for (s, _) in styles {
+        let one = c.clone()
+        one.style = .Some(s)
+        conds.push(one)
+    }
+    if conds.len() == 0 { conds.push(c.clone()) }
+    Asked { conds, weights: if styles.len() == 0 { [1.0] } else { [x / whole for (_, x) in styles] }, free: bsgen.tokens.none_like(c), objects, njs: w.njs ?? 18.0, nps: c.nps, arcs, chains }
+}
+
+priv fn count_kind(ev: [bsgen.tokens.Event], kind: i64) -> f64 { bsgen.num.count(ev, { e => e.kind == kind }).to_f64() }
+priv fn note_ticks(ev: [bsgen.tokens.Event]) -> Vec<i64> { bsgen.num.unique([e.tick for e in ev if e.kind == bsgen.tokens.NOTE]) }
+
+/// The share of swings that go on the way the last one of the hand went.
+pub fn off_flow(ev: [bsgen.tokens.Event]) -> f64 {
+    let turns: u64 = 0
+    let total: u64 = 0
+    for h in 0i64..2 {
+        let prev: Option<u64> = .None
+        let first: Option<u64> = .None
+        let last: Option<u64> = .None
+        let at: Option<i64> = .None
+        for e in ev {
+            if e.kind != bsgen.tokens.NOTE || e.hand != h { continue }
+            if at is .Some(t) && e.tick - t > 4 {
+                if first is .Some(d) && prev is .Some(p) {
+                    total += 1
+                    if bsgen.rules.turned(d, p) <= 90 { turns += 1 }
+                }
+                prev = last
+                first = .None
+                last = .None
+            }
+            at = .Some(e.tick)
+            if e.dir != 8 {
+                if first is .None { first = .Some(e.dir.to_u64()) }
+                last = .Some(e.dir.to_u64())
+            }
+        }
+        if first is .Some(d) && prev is .Some(p) {
+            total += 1
+            if bsgen.rules.turned(d, p) <= 90 { turns += 1 }
+        }
+    }
+    turns.to_f64() / std.num.max(total, 1).to_f64()
+}
+
+/// How often a hand cut again within `gap` ticks.
+priv fn fast_hands(ev: [bsgen.tokens.Event], gap: i64) -> u64 {
+    let out: u64 = 0
+    for h in 0i64..2 {
+        let last: Option<i64> = .None
+        let before: Option<i64> = .None
+        for e in ev {
+            if e.hand != h { continue }
+            if e.kind == bsgen.tokens.NOTE && !(last is .Some(t) && t == e.tick) {
+                before = last
+                last = .Some(e.tick)
+            } else if e.kind == bsgen.tokens.SWING && !e.air {
+                let was = if last is .Some(t) && t < e.tick { last } else { before }
+                if was is .Some(t) && e.tick - t < gap { out += 1 }
+            }
+        }
+    }
+    out
+}
+
+/// Rows of bombs over the floor so far.
+priv fn floor_rows(ev: [bsgen.tokens.Event]) -> u64 {
+    let bombs: Vec<bsgen.tokens.Event> = [e for e in ev if e.kind == bsgen.tokens.BOMB]
+    let out: u64 = 0
+    let i: u64 = 0
+    while i < bombs.len() {
+        let j = i
+        let low = true
+        while j < bombs.len() && bombs[j].tick == bombs[i].tick {
+            low = low && bombs[j].cell < 4
+            j += 1
+        }
+        if low && j - i >= 3 { out += 1 }
+        i = j
+    }
+    out
+}
+
+/// The place whose count is near the middle of all.
+priv fn typical(counts: [f64]) -> u64 {
+    let mid = bsgen.num.median(counts)
+    for i in 0..counts.len() { if (mid / 1.25 <= counts[i] && counts[i] <= mid * 1.25) || (counts[i] - mid).abs() <= 2.0 { return i } }
+    bsgen.num.argmin([(c - mid).abs() for c in counts])
+}
+
+/// How strongly the music hits at every frame, over a few frames around it.
+priv fn hit_curve(m: bsgen.song.Mel) -> Vec<f64> {
+    let f = bsgen.song.flux(m)
+    let mean = bsgen.num.mean(f)
+    let spread = bsgen.num.std_dev(f) + 1e-6
+    let n = f.len()
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let most = std.f64.NEG_INFINITY
+        for d in 0..5 { most = std.num.max(most, (f[(i + n + d - 2) % n] - mean) / spread) }
+        out.push(most)
+    }
+    let middle = bsgen.num.mean(out)
+    [x - middle for x in out]
+}
+
+priv fn frame_at(s: bsgen.song.Song, tick: i64) -> i64 { bsgen.num.round_i(s.sec(tick) * s.mel.fps) - 1 }
+
+priv fn hit_strength(ev: [bsgen.tokens.Event], curve: [f64], s: bsgen.song.Song) -> f64 {
+    let total: f64 = 0.0
+    for t in note_ticks(ev) {
+        let f = frame_at(s, t)
+        if f >= 0 && f < curve.len().to_i64() { total += curve[f.to_u64()] }
+    }
+    total
+}
+
+const N_TIMES: u64 = SWING0 - TIME0
+
+/// Against notes off the 16th grid where the music does not hit.
+priv fn off_grid_bias(s: bsgen.song.Song, curve: [f64], t0: i64, amount: f64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..N_TIMES {
+        let t = t0 + i.to_i64()
+        let weak = curve[bsgen.num.clip_i(frame_at(s, t), 0, curve.len().to_i64() - 1).to_u64()] < OFF_GRID_HIT
+        out.push(if bsgen.num.floor_mod(t, 3) != 0 && weak { -amount.to_f32() } else { 0.0 })
+    }
+    out
+}
+
+/// How much a part counts as a repeat, from how alike it sounds.
+priv fn alike(m: bsgen.song.Match) -> f64 {
+    let (from, to) = bsgen.song.REPEAT_SIM
+    bsgen.num.clip((m.sim - from) / (to - from), 0.0, 1.0)
+}
+
+/// A stretch of the map and whether its off-beats are triplets.
+@derive(Copy)
+struct Family {
+    start: i64
+    triplet: bool
+}
+
+/// Keeps a part that sounds like an earlier one to that part's off-beats, straight or triplet.
+priv fn family_bias(ev: [bsgen.tokens.Event], b: i64, again: Option<bsgen.song.Match>, amount: f64, mut families: Vec<Family>) -> Option<Vec<f32>> {
+    let .Some(m) = again else { return .None }
+    let w = alike(m)
+    if w == 0.0 { return .None }
+    let start = b + CONTEXT
+    let mid = m.beat + bsgen.song.MEM_BEATS / 2
+    let triplet = false
+    match families.find_index({ f => f.start <= mid && mid < f.start + WINDOW }) {
+        .Some(i) => { triplet = families[i].triplet }
+        .None => {
+            let phases: Vec<i64> = [bsgen.num.floor_mod(t, TICKS) for t in note_ticks(ev) if t >= m.beat * TICKS && t < (m.beat + bsgen.song.MEM_BEATS) * TICKS]
+            let odd = bsgen.num.count(phases, { p => p % 3 != 0 }).to_f64()
+            let straight = bsgen.num.count(phases, { p => p % 3 == 0 && p % 24 != 0 }).to_f64()
+            let (few, most) = FAMILY
+            if phases.len() >= 8 && odd / phases.len().to_f64() <= few {
+                triplet = false
+            } else if odd >= 4.0 && odd / (odd + straight) >= most {
+                triplet = true
+            } else {
+                return .None
+            }
+        }
+    }
+    families.push(Family { start, triplet })
+    let out: Vec<f32> = []
+    for i in 0..N_TIMES {
+        let p = bsgen.num.floor_mod(b * TICKS + i.to_i64(), TICKS)
+        let other = if triplet { p % 3 == 0 && p % 24 != 0 } else { p % 3 != 0 }
+        out.push(if other && i.to_i64() >= CONTEXT * TICKS { -(amount * w).to_f32() } else { 0.0 })
+    }
+    .Some(out)
+}
+
+/// The notes of earlier parts that sound like the one being written, moved to where they would go now.
+priv fn copying(ev: [bsgen.tokens.Event], b: i64, s: bsgen.song.Song, first_note: i64, amount: f64) -> Option<Copying> {
+    let start = b + CONTEXT
+    let first = std.num.min(first_note, b)
+    let sound = bsgen.song.prints(s, first, start + WINDOW - COPY_BLOCK + bsgen.song.MEM_BEATS - first)
+    let at: Map<i64, Again> = Map.new()
+    let any = false
+    for i in 0..WINDOW / COPY_BLOCK {
+        let from = start + i * COPY_BLOCK
+        let .Some(m) = sound.best_match(from, first_note) else { continue }
+        let w = alike(m)
+        if w == 0.0 { continue }
+        for e in ev {
+            if e.tick < m.beat * TICKS || e.tick >= (m.beat + COPY_BLOCK) * TICKS || (e.kind != bsgen.tokens.SWING && e.kind != bsgen.tokens.NOTE) { continue }
+            let t = e.tick + (from - m.beat) * TICKS
+            let one = at.remove(t) ?? Again { push: 0.0, swings: [false; 8], notes: [[], []] }
+            if e.kind == bsgen.tokens.SWING {
+                one.push = amount * w
+                one.swings[bsgen.tokens.swing(e.hand.to_u64(), e.forehand, e.air) - SWING0] = true
+            } else {
+                any = true
+                let k = bsgen.tokens.note(e.hand.to_u64(), e.cell.to_u64(), e.dir.to_u64())
+                if !one.notes[e.hand.to_u64()].contains(k) { one.notes[e.hand.to_u64()].push(k) }
+            }
+            at.insert(t, one)
+        }
+    }
+    if any { .Some(Copying { from: start * TICKS, to: (start + WINDOW) * TICKS, at }) } else { .None }
+}
+
+/// Minutes from the first note, or from this window when there is none, to tick `to`.
+priv fn minutes(s: bsgen.song.Song, ticks: [i64], to: i64) -> f64 {
+    let from = if ticks.len() > 0 { ticks[0] } else { to }
+    std.num.max(s.sec(to) - s.sec(from), 0.0) / 60.0
+}
+
+/// What the encoder hears of the window at beat `b`.
+pub fn hear(shape: bsgen.map_model.Shape, s: bsgen.song.Song, over: bsgen.song.Overview, ev: [bsgen.tokens.Event], again: Option<bsgen.song.Match>, times: Option<Vec<i64>>, pattern: Option<bsgen.pattern.Plan>, b: i64) -> bsgen.map_model.Audio {
+    let per = shape.per_beat.to_i64()
+    let t0 = b * TICKS
+    let x = bsgen.map_model.Audio {
+        mel: bsgen.song.beat_mel(s.mel, s.beats, b.to_f64() + s.offset, ((CONTEXT + WINDOW + bsgen.song.AHEAD) * per).to_u64(), per), overview: over.data.clone(), rel: bsgen.song.overview_rel(over.bar, b)
+    }
+    if shape.memory {
+        let steps = (bsgen.song.MEM_BEATS * per).to_u64()
+        if again is .Some(m) {
+            x.mem_mel = bsgen.song.beat_mel(s.mel, s.beats, m.beat.to_f64() + s.offset, steps, per)
+            x.roll = bsgen.song.memory_roll(ev, m.beat)
+            x.sim = [m.sim.to_f32(), 1.0]
+        } else {
+            x.mem_mel = Vec.filled(steps * s.mel.bands, 0.0)
+            x.roll = Vec.filled(bsgen.song.MEM_SLOTS * bsgen.song.ROLL_DIM, 0.0)
+            x.sim = [0.0, 0.0]
+        }
+    }
+    if shape.hits { x.hits = bsgen.song.hit_roll(times, t0) }
+    if shape.pattern { x.pattern = bsgen.pattern.roll(pattern, t0, bsgen.song.HIT_SLOTS, 8) }
+    if shape.tempo { x.tempo = bsgen.song.tempo_roll(s, t0) }
+    x
+}
+
+/// Leaves out what is more than people put into a window: walls, bombs, bombs in one place and bombs at once.
+priv fn thin_out(move got: Vec<bsgen.tokens.Event>, bomb_cap: f64, cell_cap: f64) -> Vec<bsgen.tokens.Event> {
+    let out: Vec<bsgen.tokens.Event> = []
+    let walls: f64 = 0.0
+    let bombs: f64 = 0.0
+    let per: [f64; 12] = [0.0; 12]
+    for e in got {
+        if e.kind == bsgen.tokens.WALL {
+            walls += 1.0
+            if walls > WALL_CAP { continue }
+        }
+        if e.kind == bsgen.tokens.BOMB {
+            bombs += 1.0
+            if bombs > bomb_cap { continue }
+            per[e.cell.to_u64()] += 1.0
+            if per[e.cell.to_u64()] > cell_cap { continue }
+            // of bombs at the same time, those in the lowest cells stay
+            let lower = bsgen.num.count(got, { o => o.kind == bsgen.tokens.BOMB && o.tick == e.tick && o.cell < e.cell })
+            if lower >= BOMBS_AT_ONCE { continue }
+        }
+        out.push(e)
+    }
+    out
+}
+
+/// Writes a map for the song. `begin`, a map and a beat, writes the one window at that beat as a continuation of it.
+pub fn generate(a: Author, s: bsgen.song.Song, n_beats: i64, w: Wish, name: str, begin: Option<(Vec<bsgen.tokens.Event>, i64)>, judges: Judges, mut rng: std.rand.Rng) -> Written
+    needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped, NoMapper } {
+    let q = ask(a, w)?
+    let ev: Vec<bsgen.tokens.Event> = []
+    let blocked: Vec<f64> = []
+    let votes: Vec<Vote> = []
+    let tests: Vec<Vote> = []
+    let seen: Vec<Seen> = []
+    let starts: Vec<i64> = []
+    if begin is .Some((had, beat)) {
+        ev = [e for e in had if e.tick < (beat + CONTEXT) * TICKS]
+        starts.push(beat)
+    } else {
+        let b = 1 - CONTEXT
+        while b < n_beats - 2 {
+            starts.push(b)
+            b += WINDOW
+        }
+    }
+    let cap_stars = w.stars ?? 14.0
+    let bomb_cap = bsgen.num.interp(cap_stars, BOMB_CAP_STARS, BOMB_CAP).floor()
+    let cell_cap = bsgen.num.interp(cap_stars, BOMB_CAP_STARS, BOMB_CELL_CAP).floor()
+    let over = bsgen.song.overview(s)
+    let fast = if w.fast is .None { w.stars } else { w.fast }
+    let base = setup_for(s.beats, w.stars, fast, q.njs)
+    base.swings = a.swings
+    base.max_loop = w.max_loop
+    base.dry = w.dry
+    base.hold = w.hold
+    base.times = w.times.clone()
+    let per_min = hand_budget(fast)
+    let curve: Vec<f64> = if w.music_fit || w.off_grid != 0.0 { hit_curve(s.mel) } else { [] }
+    let families: Vec<Family> = []
+    let (act, _) = bsgen.song.activity(s, [(b + CONTEXT, std.num.min(b + CONTEXT + WINDOW, n_beats - 2)) for b in starts])
+    let rates: Vec<f64> = []
+    let goal = w.walls ?? wall_rate(w.stars ?? 7.0)
+    let steer_walls = q.objects & OBJ_WALLS != 0 && goal > 0.0 && a.controls
+    for i in 0..starts.len() {
+        let b = starts[i]
+        let t0 = b * TICKS
+        let new0 = (b + CONTEXT) * TICKS
+        let end = std.num.min(t0 + (CONTEXT + WINDOW) * TICKS, (n_beats - 2) * TICKS)
+        let ticks = note_ticks(ev)
+        let first: Option<i64> = if ticks.len() > 0 { .Some(ticks[0]) } else { .None }
+        let last_note = if ticks.len() > 0 { ticks[ticks.len() - 1] } else { 0 }
+        let first_beat: Option<i64> = if first is .Some(t) { .Some(bsgen.num.floor_div(t, TICKS)) } else { .None }
+        let again: Option<bsgen.song.Match> = if a.model.shape.memory || w.dry != 0.0 || w.repeat != 0.0 { bsgen.song.memory_match(s, first_beat, b) } else { .None }
+        let leaning = Leaning {}
+        if w.off_grid != 0.0 { leaning.off_grid = .Some(off_grid_bias(s, curve, t0, w.off_grid)) }
+        if w.repeat != 0.0 { leaning.family = family_bias(ev, b, again, w.repeat, mut families) }
+        if w.copy_notes != 0.0 && first_beat is .Some(f) { leaning.copying = copying(ev, b, s, f, w.copy_notes) }
+
+        let setup = base.clone()
+        setup.end = end
+        setup.turn = if w.turn != 0.0 && off_flow(ev) > TURN_RATE { w.turn } else { 0.0 }
+        if w.dry != 0.0 && again is .Some(m) && m.sim >= bsgen.song.REPEAT_SIM.1 { setup.copy = .Some((m.beat * TICKS, (m.beat + bsgen.song.MEM_BEATS) * TICKS)) }
+        let passed = minutes(s, ticks, new0)
+        if floor_rows(ev).to_f64() >= 1.0 + FLOOR_PER_MIN * passed { setup.floor_rate = 0 }
+        if setup.hand_cap != 0 && per_min < std.f64.INFINITY && fast_hands(ev, setup.hand_gap).to_f64() >= 1.0 + per_min * passed {
+            setup.hand_cap = 1
+            setup.hand_span = end + 1
+        }
+        let n_notes = count_kind(ev, bsgen.tokens.NOTE)
+        let n_arcs = count_kind(ev, bsgen.tokens.ARC)
+        let t = w.taste
+        t.dot_bias = dot_bias(a, t.temp, w.stars)
+        t.wall_push = if steer_walls { amount_push(count_kind(ev, bsgen.tokens.WALL), passed, goal) } else { 0.0 }
+        if w.arc_rate > 0.0 { t.arc_boost = if n_arcs < w.arc_rate * std.num.max(n_notes, 1.0) { 3.0 } else { 0.0 } }
+        if q.arcs is .Some(rate) { t.arc_boost = amount_push(n_arcs, n_notes, rate) }
+        if q.chains is .Some(rate) { t.chain_boost = amount_push(count_kind(ev, bsgen.tokens.CHAIN), n_notes, rate) }
+
+        let g = bsgen.nn.Graph.new(false)
+        let heard = a.model.encode(mut g, hear(a.model.shape, s, over, ev, again, w.times, w.pattern, b))
+        let far = g.value(heard).to_vec()
+        let desk = Desk { far, t0, new0, sec: if w.strict { .Some(bsgen.song.beat_len(s.beats) / TICKS.to_f64()) } else { .None }, setup, leaning, taste: t }
+
+        let limit = (if first is .None { MAX_INTRO } else { MAX_GAP }) * TICKS
+        let quiet = bsgen.num.count(ev, { e => e.kind == bsgen.tokens.BOMB && e.tick > last_note && e.tick < new0 })
+        if !(first is .None) && quiet.to_f64() >= 0.5 * (new0 - last_note).to_f64() / TICKS.to_f64() { limit = std.num.min(limit, BOMB_GAP * TICKS) }
+
+        let got = draws(a, q, desk, ev, w.candidates, false, q.objects, mut rng)?
+        if q.objects & (OBJ_WALLS | OBJ_BOMBS) != 0 && got.all({ x => gap_of(x.events, end) - last_note > limit }) { got = draws(a, q, desk, ev, w.candidates, true, q.objects, mut rng)? }
+        let beats = (end - new0).to_f64() / TICKS.to_f64()
+        let level = if rates.len() >= STEADY_AFTER && act[i] >= BUSY { bsgen.num.median(rates) * DIP * beats } else { 0.0 }
+        let tries: u64 = 0
+        while level > 0.0 && tries < DIP_TRIES && !got.any({ x => note_ticks(x.events).len().to_f64() >= level }) {
+            got.append_move(draws(a, q, desk, ev, w.candidates, false, q.objects, mut rng)?)
+            tries += 1
+        }
+        let bombs_so_far = count_kind(ev, bsgen.tokens.BOMB)
+        if !got.any({ x => bombs_fit(x.events, bombs_so_far, n_notes, bomb_cap, cell_cap) }) { got = draws(a, q, desk, ev, w.candidates, false, q.objects & ~OBJ_BOMBS, mut rng)? }
+
+        let counts: Vec<f64> = [count_kind(x.events, bsgen.tokens.NOTE) for x in got]
+        let ok: Vec<u64> = [j for j in 0..got.len() if gap_of(got[j].events, end) - last_note <= limit]
+        if ok.len() == 0 { ok = [j for j in 0..got.len()] }
+        let enough = bsgen.num.count(counts, { c => c >= FEW_NOTES })
+        let bad: Vec<i64> = []
+        for j in 0..got.len() {
+            let n: i64 = 0
+            if counts[j] < FEW_NOTES && enough * 2 > got.len() { n += 1 }
+            if count_kind(got[j].events, bsgen.tokens.WALL) > WALL_CAP { n += 1 }
+            if !bombs_fit(got[j].events, bombs_so_far, n_notes, bomb_cap, cell_cap) { n += 1 }
+            bad.push(n)
+        }
+        let least: i64 = 9
+        for j in ok { least = std.num.min(least, bad[j]) }
+        ok = [j for j in ok if bad[j] == least]
+        if level > 0.0 {
+            let full: Vec<u64> = [j for j in ok if note_ticks(got[j].events).len().to_f64() >= level]
+            if full.len() > 0 { ok = full }
+        }
+        let k = ok[typical([counts[j] for j in ok])]
+        if got.len() > 1 && (judges.record || !(judges.critic is .None) || !(judges.tester is .None)) {
+            let windows: Vec<Vec<bsgen.tokens.Event>> = [x.events.clone() for x in got]
+            let liked = Vec.filled<f64>(got.len(), 0.0)
+            if judges.critic is .Some(c) {
+                let s = c.judge(ev, windows, t0, new0, end)
+                votes.push(vote(new0, s))
+                add_to(mut liked, s)
+            }
+            if judges.tester is .Some(c) {
+                let s = c.judge(ev, windows, new0)
+                tests.push(vote(new0, s))
+                add_to(mut liked, s)
+            }
+            if judges.dice { for x in mut liked { x = rng.unit() } }
+            k = ok[bsgen.num.argmax([liked[j] for j in ok])]
+            if judges.record { seen.push(Seen { new0, end, prev: [e for e in ev if e.tick >= t0 - 4 * TICKS], drafts: windows }) }
+        }
+        if w.music_fit && ok.len() > 1 {
+            let moments: Vec<f64> = [note_ticks(x.events).len().to_f64() for x in got]
+            let mid = bsgen.num.median([counts[j] for j in ok])
+            let mid_moments = bsgen.num.median([moments[j] for j in ok])
+            let near: Vec<u64> = [j for j in ok if close_to(counts[j], mid) && close_to(moments[j], mid_moments)]
+            if near.len() > 1 { k = near[bsgen.num.argmax([hit_strength(got[j].events, curve, s) for j in near])] }
+        }
+        if q.nps is .Some(target) && target > 0.0 && first is .Some(t) {
+            let mid = bsgen.num.median([counts[j] for j in ok])
+            let near: Vec<u64> = [j for j in ok if close_to(counts[j], mid)]
+            if near.len() == 0 { near = ok.clone() }
+            let span = s.sec(end) - s.sec(t)
+            k = near[bsgen.num.argmin([(n_notes + counts[j] - target * span).abs() for j in near])]
+        }
+        let kept = thin_out(got[k].events.clone(), bomb_cap, cell_cap)
+        if counts[k] >= FEW_NOTES { rates.push(note_ticks(kept).len().to_f64() / beats) }
+        blocked.append_copy(got[k].blocked)
+        ev.append_move(kept)
+        bsgen.Watch.progress(name, std.num.min(b + CONTEXT + WINDOW, n_beats).to_f64(), n_beats.to_f64())
+    }
+    Written { events: ev, blocked, votes, tests, seen }
+}
+
+priv fn add_to(mut xs: Vec<f64>, more: [f64]) { for i in 0..xs.len() { xs[i] += more[i] } }
+priv fn close_to(x: f64, mid: f64) -> bool { (mid / 1.25 <= x && x <= mid * 1.25) || (x - mid).abs() <= 2.0 }
+
+/// The tick of the first note, or the end of the window.
+priv fn gap_of(ev: [bsgen.tokens.Event], end: i64) -> i64 {
+    for e in ev { if e.kind == bsgen.tokens.NOTE { return e.tick } }
+    end
+}
+
+/// Whether a window has no more bombs than people put in one, in all and in one place, next to the map so far.
+priv fn bombs_fit(ev: [bsgen.tokens.Event], bombs: f64, notes: f64, cap: f64, cell_cap: f64) -> bool {
+    let per: [f64; 12] = [0.0; 12]
+    let n: f64 = 0.0
+    for e in ev {
+        if e.kind == bsgen.tokens.BOMB {
+            n += 1.0
+            per[e.cell.to_u64()] += 1.0
+        }
+    }
+    n <= cap && !per.any({ x => x > cell_cap }) && bombs + n <= notes + count_kind(ev, bsgen.tokens.NOTE) + cap
+}
+
+/// All that stays the same between the drafts of a window.
+struct Desk {
+    far: Vec<f32>
+    t0: i64
+    new0: i64
+    sec: Option<f64>
+    setup: bsgen.rules.Setup
+    leaning: Leaning
+    taste: Taste
+}
+
+/// A draft of a window.
+struct Draft {
+    events: Vec<bsgen.tokens.Event>
+    blocked: Vec<f64>
+}
+
+/// The tokens before a window: what is asked, and the beats before it.
+priv fn opening(prev: [bsgen.tokens.Event], t0: i64, c: bsgen.tokens.Cond) -> Vec<u32> {
+    let row = bsgen.tokens.encode(prev, t0, c, CONTEXT)
+    row.truncate(row.len() - 1)
+    row
+}
+
+/// Draws `n` drafts of a window. With `hide`, the model does not see the walls and bombs before it.
+priv fn draws(a: Author, q: Asked, d: Desk, ev: [bsgen.tokens.Event], n: u64, hide: bool, objects: i64, mut rng: std.rand.Rng) -> Vec<Draft> needs { std.tasks.Tasks, bsgen.Watch } fails { bsgen.Stopped } {
+    let prev: Vec<bsgen.tokens.Event> = [e for e in ev if e.tick >= d.t0 && e.tick < d.new0 && !(hide && (e.kind == bsgen.tokens.WALL || e.kind == bsgen.tokens.BOMB))]
+    let asked: Vec<Vec<u32>> = []
+    for c in q.conds { asked.push(opening(prev, d.t0, c)) }
+    let free = opening(prev, d.t0, q.free)
+    let setup = d.setup.clone()
+    setup.objects = objects
+    let start = bsgen.rules.Rules.new(setup, ev)
+    start.begin(d.t0, d.new0 - 1)
+    let drawn = sample_window(a.model, d.far, asked, q.weights, free, [start.clone() for _ in 0..std.num.max(n, 1)], d.leaning, d.taste, d.sec, mut rng)?
+    let out: Vec<Draft> = []
+    for x in drawn {
+        let all: Vec<u32> = asked[0].clone()
+        all.append_copy(x.tokens)
+        out.push(Draft { events: [e for e in bsgen.tokens.decode(all, d.t0) if e.tick >= d.new0], blocked: x.blocked.clone() })
+    }
+    out
+}

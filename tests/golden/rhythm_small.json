@@ -1,0 +1,1 @@
+{"config": {"n_vocab": 40, "d": 32, "enc_layers": 2, "dec_layers": 2, "heads": 2, "stem": 8, "level": true, "ratings": true, "audio_guidance": true, "detail": 5}}

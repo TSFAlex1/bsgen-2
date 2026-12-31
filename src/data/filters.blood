@@ -1,0 +1,119 @@
+/// Which maps and replays to learn from: the filters of the Train page. What they are called and may be is in assets/training.json.
+namespace bsgen.filters
+
+pub enum Value { Span(f64, f64), Number(f64), Flag(bool), Text(str), Tags(Vec<str>) }
+
+pub struct Filters {
+    all: Vec<(str, Value)>
+    /// The keys of those that aren't as they would be by themselves.
+    changed: Vec<str>
+}
+
+/// The page's list of steps, plans and filters.
+pub fn page() -> std.json.Value needs { std.sys.Fs, std.sys.Env } { bsgen.paths.read("${bsgen.hub.root()}/assets/training.json") ?? std.json.Value.from_i64(0) }
+
+fn number(v: Option<view std.json.Value>, other: f64) -> f64 {
+    if v is .Some(x) {
+        if x.as_f64() is .Some(n) && n == n { return n }
+        if x.as_str() is .Some(s) && bsgen.js.float(s) is .Some(n) { return n }
+    }
+    other
+}
+
+/// Fills in what is missing and forces the rest into range.
+pub fn check(page: std.json.Value, which: str, given: std.json.Value) -> Filters {
+    let all: Vec<(str, Value)> = []
+    let changed: Vec<str> = []
+    for f in bsgen.js.list(page, which) {
+        let key = bsgen.js.text_or(f, "key", "")
+        let usual = one(f, f.get_view("default"))
+        let v = if given.get_view(key) is .Some(x) && !x.is_null() { one(f, .Some(x)) } else { one(f, f.get_view("default")) }
+        if v.json() != usual.json() { changed.push(key.clone()) }
+        all.push((key, v))
+    }
+    Filters { all, changed }
+}
+
+fn one(f: std.json.Value, v: Option<view std.json.Value>) -> Value {
+    let (lo, hi) = (bsgen.js.num_or(f, "min", 0.0), bsgen.js.num_or(f, "max", 0.0))
+    match bsgen.js.text_or(f, "type", "") {
+        "span" => {
+            let usual = bsgen.js.list(f, "default")
+            let mine: Vec<view std.json.Value> = if v is .Some(x) && x.is_array() { bsgen.js.items(x) } else { [] }
+            let a = bsgen.num.clip(number(if mine.len() == 2 { .Some(mine[0]) } else { .None }, number(.Some(usual[0]), lo)), lo, hi)
+            let b = bsgen.num.clip(number(if mine.len() == 2 { .Some(mine[1]) } else { .None }, number(.Some(usual[1]), hi)), lo, hi)
+            .Span(std.num.min(a, b), std.num.max(a, b))
+        }
+        "number" => .Number(bsgen.num.clip(number(v, number(f.get_view("default"), lo)), lo, hi))
+        "switch" => .Flag(if v is .Some(x) { bsgen.js.truthy(x) } else { false })
+        "select" => {
+            let s = if v is .Some(x) && x.as_str() is .Some(s) { s.clone() } else { "" }
+            .Text(if choices(f).view_of().any({ c => c == s }) { s } else { bsgen.js.text_or(f, "default", "") })
+        }
+        "tags" => {
+            let mine: Vec<str> = if v is .Some(x) && x.is_array() { [y.as_str() ?? "" for y in bsgen.js.items(x)] } else { [] }
+            let kept: Vec<str> = []
+            for c in choices(f) { if mine.view_of().any({ m => m == c }) { kept.push(c.clone()) } }
+            .Tags(kept)
+        }
+        _ => .Text(if v is .Some(x) && x.as_str() is .Some(s) { bsgen.words.first(s, 1000).trim().clone() } else { "" })
+    }
+}
+
+fn choices(f: std.json.Value) -> Vec<str> { [bsgen.js.text_or(o, "value", "") for o in bsgen.js.list(f, "options")] }
+
+fn Value.json(v: Value) -> str {
+    match v {
+        .Span(a, b) => bsgen.js.numbers([a, b])
+        .Number(x) => bsgen.js.number(x)
+        .Flag(b) => if b { "true" } else { "false" }
+        .Text(s) => bsgen.js.quoted(s)
+        .Tags(t) => bsgen.js.strings(t)
+    }
+}
+
+pub fn Filters.json(f: Filters) -> str {
+    let o = bsgen.js.Obj.new()
+    for (k, v) in f.all { o.raw(k, v.json()) }
+    o.done()
+}
+
+pub fn Filters.span(f: Filters, key: str) -> (f64, f64) {
+    for (k, v) in f.all { if k == key && v is .Span(a, b) { return (a, b) } }
+    (0.0, 0.0)
+}
+
+pub fn Filters.num(f: Filters, key: str) -> f64 {
+    for (k, v) in f.all { if k == key && v is .Number(x) { return x } }
+    0.0
+}
+
+pub fn Filters.on(f: Filters, key: str) -> bool {
+    for (k, v) in f.all { if k == key && v is .Flag(x) { return x } }
+    false
+}
+
+pub fn Filters.text(f: Filters, key: str) -> str {
+    for (k, v) in f.all { if k == key && v is .Text(x) { return x.clone() } }
+    ""
+}
+
+pub fn Filters.tags(f: Filters, key: str) -> Vec<str> {
+    for (k, v) in f.all { if k == key && v is .Tags(x) { return x.clone() } }
+    []
+}
+
+/// Whether one was changed from what it is by itself.
+pub fn Filters.moved(f: Filters, key: str) -> bool { f.changed.view_of().any({ k => k == key }) }
+
+/// What was changed, apart from some keys, as text to compare; empty when nothing was.
+pub fn Filters.changes(f: Filters, but: [str]) -> str {
+    let o = bsgen.js.Obj.new()
+    let n = 0u64
+    for (k, v) in f.all {
+        if but.any({ b => b == k }) { continue }
+        if f.moved(k) { n += 1 }
+        o.raw(k, v.json())
+    }
+    if n > 0 { o.done() } else { "" }
+}
