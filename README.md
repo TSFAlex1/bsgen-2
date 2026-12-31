@@ -321,7 +321,7 @@ git clone -b blood https://github.com/TSFAlex1/bsgen-2.git bsgen-blood
 
 `site/` is the project's website: plain files, nothing to build. On Vercel, import this repository, set **Root Directory** to `site` and **Framework Preset** to Other, then deploy.
 To look at it here, run `python -m http.server 8000 -d site` and open <http://localhost:8000>. Some sites only show the preview picture of a link if its address is complete, so once you know your address, put it before
-`/og.png` in `site/index.html`. The video at the top is a replay of a map made with BSGen 2.0, a test version of the first release model. It has no sound, because the song (False Amber by Camellia) isn't ours to publish.
+`/og.png` in `site/index.html`. The video at the top is a replay of a map made with BSGen 2.0, a test version of the first release model. It starts muted, and its sound is fixed at 40%. "View full song" opens the whole replay in BeatLeader's replayer. The song (False Amber by Camellia) isn't in this repository: `site/api/false-amber.mjs`, a Vercel function, fetches it from BeatSaver when somebody asks for it.
 
 ## Licence and credit
 

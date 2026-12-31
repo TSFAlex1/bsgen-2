@@ -11,7 +11,29 @@ const ICON = {play: 'M7 4l13 8-13 8z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z'};
 const shown = () => { $('path', play).setAttribute('d', film.paused ? ICON.play : ICON.pause); play.setAttribute('aria-label', film.paused ? 'Play the video' : 'Pause the video'); };
 film.addEventListener('play', shown); film.addEventListener('pause', shown);
 play.onclick = () => { paused = !film.paused; film.paused ? film.play().catch(() => {}) : film.pause(); };
-new IntersectionObserver(e => { if (!e.at(-1).isIntersecting) film.pause(); else if (!paused) film.play().catch(() => {}); }, {threshold: .1}).observe(film);
+new IntersectionObserver(e => { if (!e.at(-1).isIntersecting) film.pause(); else if (!paused && !$('#replay').open) film.play().catch(() => {}); }, {threshold: .1}).observe(film);
+
+// The files' own sound is already at 40%, because phones don't let a page set the volume.
+const sound = $('#sound'), WAVES = 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 010 6M19 6a8.5 8.5 0 010 12', CROSS = 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5';
+const heard = () => { $('path', sound).setAttribute('d', film.muted ? CROSS : WAVES); $('span', sound).textContent = film.muted ? 'Unmute' : 'Mute'; };
+sound.onclick = () => { film.muted = !film.muted; heard(); if (!film.muted && film.paused) { paused = false; film.play().catch(() => {}); } };
+heard();
+
+// the whole song in BeatLeader's replayer; it's only loaded when someone asks for it, and goes away again when closed
+const box = $('#replay'), stage = $('.stage'), file = p => new URL(p, location.href).href;
+const url = 'https://replayer.beatleader.com/?' + new URLSearchParams({map: file('api/false-amber'), bsor: file('replay/false-amber.bsor'), autoplay: 'true'});
+let resume = false;
+$('#outside').href = url;
+$('#whole').onclick = () => {
+  resume = !film.paused; film.pause();
+  if (navigator.gpu) { const f = document.createElement('iframe'); f.src = url; f.title = 'BeatLeader’s replayer with the full song'; f.allow = 'autoplay; fullscreen'; stage.replaceChildren(f); }
+  else { const p = document.createElement('p'); p.textContent = 'The replayer needs WebGPU, which this browser doesn’t have or has turned off. It works in a current Chrome or Edge.'; stage.replaceChildren(p); }
+  box.showModal();
+};
+$('#shut').onclick = () => box.close();
+$('#outside').onclick = () => box.close();
+box.onclick = e => { if (e.target === box) box.close(); };
+box.onclose = () => { stage.replaceChildren(); if (resume) film.play().catch(() => {}); };
 
 // the bars grow once, when they come into view
 const better = $('#better');
