@@ -49,10 +49,10 @@
         <span class="tag">AI-generated</span>
         <button id="play" class="playbtn" aria-label="Play the video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
         <button id="sound" class="playbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Unmute</span></button>
-        <button id="whole" class="btn">View full song</button>
+        <a id="whole" class="btn" href="player/index.html" target="replay">View full song</a>
       </div>
       <figcaption>
-        <p><b>This map and the play are made by AI, and AI can make mistakes.</b> They come from BSGen 2.0, a test version of the first BSGen 2 release model. It’s a real map from the app, shown in BeatLeader’s replayer.</p>
+        <p><b>This map and the play are made by AI, and AI can make mistakes.</b> They come from BSGen 2.0, a test version of the first BSGen 2 release model. It’s a real map from the app, shown in BeatLeader’s replayer. The full song opens in its own window, and loads from BeatSaver and BeatLeader.</p>
         <dl>
           <div><dt>Song</dt><dd>False Amber</dd></div>
           <div><dt>Stars, estimated</dt><dd>11.2</dd></div>
@@ -247,11 +247,6 @@ cd bsgen-blood
 </section>
 </main>
 
-<dialog id="replay" aria-labelledby="replay-title">
-  <header><h2 id="replay-title">False Amber, the full song</h2><a id="outside" target="_blank" rel="noopener">New tab</a><button id="shut" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg></button></header>
-  <div class="stage"></div>
-  <p>AI-generated map and play, so expect mistakes. The replayer is BeatLeader’s and the song comes from BeatSaver, so opening this contacts both.</p>
-</dialog>
 
 <footer>
   <div class="wrap">
