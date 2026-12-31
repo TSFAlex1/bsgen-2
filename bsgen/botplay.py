@@ -81,12 +81,13 @@ def map_environment(zip_path):
 
 
 def write_replay(path, zip_path, difficulty, motion, info, njs, objects, player="bsgen bot", characteristic="Standard"):
+    from bsgen2 import options
     objects, _, _ = map_objects(zip_path, difficulty, characteristic)
     events = judge.note_events(judge.Notes(objects, njs), motion, BSOR_HEIGHT)
     events += judge.bomb_events(judge.Bombs(objects, njs), motion)
     m = smoother(motion).reshape(-1, 3, 9).astype(np.float64)
     quat = Rotation.from_matrix(judge.rotations(m[..., 3:]).reshape(-1, 3, 3)).as_quat().reshape(-1, 3, 4)
-    meta = {"player": player, "hash": bsor.map_hash(zip_path, info), "song": info.song_name,
+    meta = {"player": player, "player_id": options.get()["bl_id"], "hash": bsor.map_hash(zip_path, info), "song": info.song_name,
             "mapper": info.mapper, "difficulty": difficulty, "score": judge.replay_score(events),
             "environment": map_environment(zip_path), "height": BSOR_HEIGHT}
     bsor.write_bsor(path, meta, m[..., :3], quat, events, HZ * SMOOTHER)

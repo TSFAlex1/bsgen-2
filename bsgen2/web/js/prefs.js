@@ -3,6 +3,8 @@ import {h, api, oops, toast, store, prefs} from './lib.js';
 // Settings of the app. `on: 'app'` ones are kept by the server because it acts on them, the others by this browser.
 const seg = (...o) => o.map(([value, label]) => ({value, label}));
 export const GROUPS = [
+  {id: 'simple', title: 'Simple mode', items: [
+    {key: 'simple', label: 'Simple mode', help: 'Not recommended: you have less control over the map and training. The studio only asks for a song and how hard it should be, and the Train page has one button. Your own settings are kept for when you turn it off.', type: 'switch', default: false}]},
   {id: 'look', title: 'Look', items: [
     {key: 'theme', label: 'Background', help: 'Black saves power on OLED screens.', type: 'seg', default: 'dark', options: seg(['dark', 'Dark'], ['black', 'Black'], ['slate', 'Slate'], ['night', 'Night blue'])},
     {key: 'accent', label: 'Main color', help: 'Buttons, switches and progress bars.', type: 'swatch', default: '', options: seg(['', 'White'], ['#f0607a', 'Red'], ['#5b9dff', 'Blue'], ['#b184f5', 'Violet'], ['#3fb6a6', 'Teal'], ['#e8b04a', 'Amber'], ['#7cc46a', 'Green'])},
@@ -32,6 +34,7 @@ export const GROUPS = [
     {key: 'game_folder', on: 'app', label: 'Beat Saber’s folder', help: 'The game’s folder, or CustomLevels inside it. For Quest, use the zip.', type: 'folder', default: ''},
     {key: 'game_copy', on: 'app', label: 'Put finished maps into the game', help: 'Every new map is unpacked there as well. Maps that are already there are never written over.', type: 'switch', default: false},
     {key: 'credit', on: 'app', label: 'Your name on maps', help: 'Shown as the mapper with “+ bsgen 2 (AI-generated)” after it, so nobody is misled.', type: 'text', placeholder: 'Only bsgen 2', default: ''},
+    {key: 'bl_id', on: 'app', label: 'BeatLeader profile on replays', help: 'Whose name BeatLeader’s own site shows when you open a downloaded .bsor there. In this app it’s always BSGen bot. The number in your profile’s address.', type: 'text', default: '76561199847092427'},
     {key: 'sites', on: 'app', label: 'Look up ranked maps', help: 'Replay statistics ask BeatLeader and ScoreSaber if the map is ranked. Without it there are no pp.', type: 'switch', default: true}]},
   {id: 'machine', title: 'This computer', items: [
     {key: 'threads', on: 'app', label: 'Processor threads', help: 'For the work the graphics card doesn’t do. Fewer leave more for other programs, and take longer. Used from the next map or training step on.', type: 'range', min: 0, max: 16, step: 1, zero: 'Auto', default: 0},
@@ -56,7 +59,7 @@ export function set(key, v) {
 }
 export function apply() {
   const r = document.documentElement, put = (k, v) => v ? r.style.setProperty(k, v) : r.style.removeProperty(k);
-  Object.assign(r.dataset, {theme: prefs.theme, wide: prefs.wide, tight: prefs.tight ? 1 : 0, still: prefs.still ? 1 : 0, card: prefs.card ? 1 : 0});
+  Object.assign(r.dataset, {theme: prefs.theme, wide: prefs.wide, tight: prefs.tight ? 1 : 0, still: prefs.still ? 1 : 0, card: prefs.card ? 1 : 0, simple: prefs.simple ? 1 : 0});
   put('--accent', prefs.accent); put('--accent-over', prefs.accent && `color-mix(in srgb,${prefs.accent} 82%,#fff)`);
   put('--red', prefs.left !== DEFS.left.default && prefs.left); put('--blue', prefs.right !== DEFS.right.default && prefs.right); put('--zoom', prefs.zoom !== 1 && String(prefs.zoom));
 }
@@ -91,6 +94,9 @@ export async function awake(busy = wanted) {
   asking = true; try { lock = await navigator.wakeLock?.request('screen'); lock?.addEventListener('release', () => { lock = null; }); } catch {} finally { asking = false; }
 }
 document.addEventListener('visibilitychange', () => awake());
+
+// on the pages simple mode changes
+export const simpleBar = less => prefs.simple && h('div', {class: 'simplebar'}, h('p', null, h('b', null, 'Simple mode is on. '), less), h('button', {class: 'quiet', onclick: () => { set('simple', false); dispatchEvent(new Event('hashchange')); }}, 'Turn it off'));
 
 // unpacks a map into the game's folder
 export const toGame = (name, app) => h('button', {class: 'quiet', title: 'Unpacks it into Beat Saber’s CustomLevels', onclick: async e => {

@@ -20,6 +20,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from bsgen import bsor
+
 from . import paths
 
 for kind, ends in (("text/javascript", ".js"), ("application/wasm", ".wasm"), ("text/css", ".css")):
@@ -30,7 +32,7 @@ STAGES = "https://cdn.envs.beatleader.com/"
 NAME = re.compile(r"[\w-]+\.[0-9a-f]{12}\.(bsenv|bsobj|bssfx)\.gz")
 LOCAL = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; "
          "worker-src 'self' blob:; connect-src 'self' blob: data:; frame-ancestors 'self' http://{0}:*")
-# The replayer asks BeatLeader who set a replay. The bot has no profile there, and nothing is asked anywhere else, so its name and picture are given here.
+# The replayer asks BeatLeader who set a replay. In the app the bot is player 0, and nothing is asked anywhere else, so its name and picture are given here.
 BOT = dict(id="", name="BSGen bot", country="", avatar="data:image/svg+xml;base64," + base64.b64encode(Path(__file__).with_name("web").joinpath("icon.svg").read_bytes()).decode())
 WHO = ("<style>#playerChip .cardLinks{display:none!important}#playerChip a{pointer-events:none}</style><script>{const ask=window.fetch,bot=" + json.dumps(BOT) + ";window.fetch=(a,...b)=>/\\/player\\/0$/.test(typeof a==='string'?a:a?.url||'')"
        "?Promise.resolve(new Response(JSON.stringify(bot),{headers:{'Content-Type':'application/json'}})):ask.call(window,a,...b)}</script>")
@@ -77,7 +79,8 @@ def make(hosts, find, readable):
     def replay(shelf: str, name: str, file: str):
         if not file.endswith(".bsor"):
             raise HTTPException(404)
-        return FileResponse(find(file[:-5], ".bsor", shelf), media_type="application/octet-stream")
+        # in this app the bot is itself, whichever profile its replays name for viewers elsewhere
+        return Response(bsor.signed(find(file[:-5], ".bsor", shelf).read_bytes(), 0), media_type="application/octet-stream")
 
     @app.get("/data/{name}")
     def data(name: str):

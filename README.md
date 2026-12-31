@@ -56,9 +56,16 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 ## Settings and About
 
-The More page has two tabs. **Settings** is for the whole app: colors, size, sounds and notifications when a map is done, shortcuts, your name on maps, Beat Saber's folder (finished maps can be
+The More page has three tabs. **How to use** goes from a song to a map in the game step by step, and says what to do when a map isn't right.
+**Settings** is for the whole app: colors, size, sounds and notifications when a map is done, shortcuts, your name on maps, the BeatLeader profile on replays, Beat Saber's folder (finished maps can be
 unpacked there by themselves, and each map's page has an "Add to Beat Saber" button), processor threads, disk space, and saving all settings to a file. **About** has the version and
 updates, how a map is made, the pattern rules, everything the app sends over the internet, a glossary and the credits.
+
+**Simple mode**, at the top of Settings, only asks for a song and how hard the map should be, and leaves one button on the Train page. It isn't recommended, because you have less control over the
+map and training. Your own settings are kept for when you turn it off.
+
+**BeatLeader profile on replays**: a downloaded `.bsor` names a BeatLeader profile, which BeatLeader's own site shows as the player. In this app the player is always "BSGen bot". Put your own profile's number there if
+the replays should show you. They're still the bot's, so don't submit them as scores.
 
 **Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" starts `launch.py` again, which also installs packages the update needs. On Windows that's a new,
 minimised window in the taskbar and the old one closes; elsewhere it goes on in the same terminal. The page opens again by itself. Your maps, models and settings stay. It needs
@@ -302,11 +309,19 @@ python -m pytest
 `native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
 `scripts/bundle_replayer.py` says how to update the preview.
 
+## Experimental: the Blood version
+
+The branch [`blood`](https://github.com/TSFAlex1/bsgen-2/tree/blood) has the app rewritten in Blood. It's experimental and a past version: what was added here since then isn't in it. Its own readme says what it needs.
+
+```bash
+git clone -b blood https://github.com/TSFAlex1/bsgen-2.git bsgen-blood
+```
+
 ## Website
 
 `site/` is the project's website: plain files, nothing to build. On Vercel, import this repository, set **Root Directory** to `site` and **Framework Preset** to Other, then deploy.
 To look at it here, run `python -m http.server 8000 -d site` and open <http://localhost:8000>. Some sites only show the preview picture of a link if its address is complete, so once you know your address, put it before
-`/og.png` in `site/index.html`. The map playing at the top was made by the app from a tune written for it; `python scripts/site_demo.py MAP.zip` puts another one there. Only use a song you may publish.
+`/og.png` in `site/index.html`. The video at the top is a replay of a map made with BSGen 2.0, a test version of the first release model. It has no sound, because the song (False Amber by Camellia) isn't ours to publish.
 
 ## Licence and credit
 

@@ -551,7 +551,10 @@ def map_replay(on: str, name: str, file: str):
     for difficulty, p in shelf.replays_of(zip_path).items():
         if p.name == file:
             renew(p, zip_path, difficulty)
-            return FileResponse(p, filename=file)
+            from urllib.parse import quote
+            from bsgen import bsor
+            return Response(bsor.signed(p.read_bytes(), options.get()["bl_id"]), media_type="application/octet-stream",
+                            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file)}"})
     raise HTTPException(404, "That replay isn't here any more.")
 
 

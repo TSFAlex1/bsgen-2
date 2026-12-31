@@ -161,3 +161,41 @@ def test_only_the_map_or_the_map_and_replays():
     assert ask({}) is False and ask(dict(replay=True)) is True and ask(dict(replay=False)) is False
     with pytest.raises(ValueError):
         ask(dict(replay="maybe"))
+
+
+def test_downloads_name_the_profile_and_the_app_shows_the_bot(zipped, quick_bot):
+    from bsgen import bsor
+    from bsgen2 import options, relay
+    (paths.LIBRARY / "m.zip").write_bytes(zipped)
+    web.post("/api/library/m/watch/Expert", json={})
+    r = until(lambda: (w := web.get("/api/library/m/watch/Expert").json())["state"] == "ready" and w)
+    file = shelf.replays_of(paths.LIBRARY / "m.zip")["Expert"]
+    who = lambda data: bsor.read_bsor(data).info["player_id"]
+    try:
+        assert who(file.read_bytes()) == bsor.OWNER
+        file.write_bytes(bsor.signed(file.read_bytes(), 0))  # as versions before wrote it
+        down = web.get("/" + r["replay"])
+        assert who(down.content) == bsor.OWNER and "attachment" in down.headers["content-disposition"]
+        assert web.post("/api/options", json=dict(bl_id="https://beatleader.com/u/123")).json()["options"]["bl_id"] == "123"
+        assert who(web.get("/" + r["replay"]).content) == "123"
+        for bad in ("0", "me"):
+            assert web.post("/api/options", json=dict(bl_id=bad)).status_code == 400
+        assert web.post("/api/options", json=dict(bl_id="")).json()["options"]["bl_id"] == bsor.OWNER
+        near = TestClient(relay.make(None, server.on_shelf, server.readable))
+        shown = near.get(f"/bsgen/library/m/replay/{file.name}").content
+        assert who(shown) == "0" and bsor.read_bsor(shown).info["player_name"] == "bsgen bot" and '"BSGen bot"' in near.get("/").text
+    finally:
+        (paths.HOME / "options.json").unlink(missing_ok=True)
+
+
+def test_replays_by_people_keep_their_player():
+    from bsgen import bsor
+    pos = np.zeros((3, 3, 3))
+    quat = np.tile([0, 0, 0, 1.0], (3, 3, 1))
+    f = paths.HOME / "p.bsor"
+    bsor.write_bsor(f, dict(player="Someone", player_id="55", hash="h", song="s", mapper="m", difficulty="Expert", score=1, environment="e", height=1.7), pos, quat, [])
+    ours = f.read_bytes()
+    f.unlink()
+    theirs = ours.replace(b"\x05\x00\x00\x00bsgen", b"\x05\x00\x00\x00steam", 1)
+    assert bsor.signed(theirs, 7) == theirs and bsor.read_bsor(bsor.signed(ours, 7)).info["player_id"] == "7"
+    assert bsor.signed(b"no replay", 7) == b"no replay"

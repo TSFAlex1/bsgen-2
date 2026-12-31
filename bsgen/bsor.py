@@ -217,6 +217,7 @@ class _Writer:
 
 
 LANES = (-0.9, -0.3, 0.3, 0.9)
+OWNER = "76561199847092427"  # the BeatLeader profile that BeatLeader's own viewer shows for the bot's replays; "0" is somebody else's there
 WRITER = "0.0.2"  # goes up when replays written before should be written again
 
 
@@ -226,7 +227,7 @@ def write_bsor(path, meta, pos, quat, events, fps=60):
     w.int(MAGIC)
     w.byte(1)
     w.byte(0)
-    for s in (WRITER, "1.40.0", str(int(time.time())), "0", meta["player"], "bsgen", "generated", "generated",
+    for s in (WRITER, "1.40.0", str(int(time.time())), meta.get("player_id") or OWNER, meta["player"], "bsgen", "generated", "generated",
               "generated", meta["hash"], meta["song"], meta["mapper"], meta["difficulty"]):
         w.str(s)
     w.int(meta["score"])
@@ -273,6 +274,26 @@ def write_bsor(path, meta, pos, quat, events, fps=60):
         w.byte(section)
         w.int(0)
     Path(path).write_bytes(bytes(w.b))
+
+
+def signed(data, player_id):
+    """The same replay under another BeatLeader profile. Only for replays this app made: other people's keep their own."""
+    r = _Reader(data)
+    try:
+        if r.unpack("I") != MAGIC or r.unpack("B") != 1 or r.unpack("B") != 0:
+            return data
+        for _ in range(3):
+            r.string()
+        a = r.o
+        r.string()
+        b = r.o
+        r.name()
+        if r.string() != "bsgen":
+            return data
+    except (BsorError, struct.error):
+        return data
+    who = str(player_id).encode()
+    return data[:a] + struct.pack("<i", len(who)) + who + data[b:]
 
 
 def outdated(path):

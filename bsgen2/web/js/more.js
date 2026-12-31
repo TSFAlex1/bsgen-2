@@ -1,12 +1,12 @@
 import {fill, $, h, api, oops, toast, bytes, count, fix, store, prefs, icon, I} from './lib.js';
 import {GROUPS, DEFS, read, set, play, mayNotify, awake} from './prefs.js';
 
-const TABS = {settings: ['Settings', 'For the whole app. Settings for a map are in the studio, and those for training on the Train page.'], about: ['About', 'What this is, how it works and what it sends where.']};
+const TABS = {howto: ['How to use', 'From a song to a map in your game, step by step.'], settings: ['Settings', 'For the whole app. Settings for a map are in the studio, and those for training on the Train page.'], about: ['About', 'What this is, how it works and what it sends where.']};
 export default async function more(root, app, [tab, at]) {
   tab = TABS[tab] ? tab : 'settings';
   root.append(h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, TABS[tab][0]), h('p', null, TABS[tab][1])),
     h('nav', {class: 'seg links', 'aria-label': 'More'}, Object.entries(TABS).map(([k, [t]]) => h('a', {href: '#more/' + k, 'aria-current': k === tab ? 'page' : null}, t)))));
-  await (tab === 'about' ? about : settings)(root, app, at);
+  await ({howto, about, settings})[tab](root, app, at);
 }
 
 // settings
@@ -80,6 +80,42 @@ async function settings(root, app, at) {
   const find = h('input', {type: 'search', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: () => { const q = find.value.trim().toLowerCase(); let any = false; for (const p of panels.children) { let n = 0; for (const s of p.querySelectorAll('.set')) n += !(s.hidden = !!q && !s.dataset.find.includes(q)); p.hidden = !n; any ||= n > 0; } none.hidden = any; }});
   root.append(h('div', {class: 'sided'}, h('nav', {class: 'index', 'aria-label': 'Groups of settings'}, find, h('div', null, all.map(g => h('button', {onclick: () => { find.value = ''; find.oninput?.(); find.dispatchEvent(new Event('input')); to(g.id); }}, g.title)))), h('div', {class: 'stack'}, panels, none)));
   if (at) setTimeout(() => to(at), 50);
+}
+
+// how to use
+function howto(root) {
+  const go = (to, t) => h('a', {href: '#' + to}, t);
+  const panel = (title, note, ...kids) => h('section', {class: 'panel'}, h('header', null, h('h2', null, title), note && h('p', null, note)), kids);
+  const steps = rows => h('ol', {class: 'steps8'}, rows.map(([k, ...v]) => h('li', null, h('div', null, h('b', null, k), h('p', null, v)))));
+  const words = rows => h('dl', {class: 'words'}, rows.map(([k, ...v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
+  const simple = () => h('label', {class: 'switch'}, h('input', {type: 'checkbox', checked: prefs.simple, onchange: e => { set('simple', e.target.checked); toast(e.target.checked ? 'Simple mode is on' : 'Simple mode is off'); }}), h('i'), h('b', null, 'Simple mode'));
+  root.append(h('div', {class: 'trio two'},
+    h('div', {class: 'stack'},
+      panel('Your first map', null, steps([
+        ['Add a song', 'Open the ', go('studio', 'Studio'), ' and drop in an MP3 or another audio file, or paste a YouTube link. The app finds the tempo by itself.'],
+        ['Choose the difficulties', 'Turn on the ones you want and press “All auto”, so the stars fit the song. More stars mean harder. If you’re new to the game, start with Easy and Normal.'],
+        ['Leave the settings', 'The defaults are a good start. Presets such as Tech or Dance change the style in one click.'],
+        ['Press “Make the map”', 'The time left is shown while it works. You can go to other pages, but keep the app open.'],
+        ['Watch it first', 'Press Play on the finished map to see it in the browser. This needs a current Chrome or Edge.'],
+        ['Play it', 'On a PC, press “Add to Beat Saber” on the map’s page. The first time, it asks for the game’s folder. For Quest, download the zip and add it with the tool you use for custom songs. The game needs mods for custom songs on both.']])),
+      panel('Train your own model', 'You don’t have to. The app makes maps without it.', steps([
+        ['Check your computer', 'The ', go('system', 'System'), ' page says if your graphics card can be used. Training without an NVIDIA card isn’t practical.'],
+        ['Choose how long', 'On the ', go('train', 'Train'), ' page, pick Evening for a first try or Night for a better one.'],
+        ['Press “Train everything”', 'It downloads maps by people and trains step by step. Leave the app open and the computer on. You can pause it to play.'],
+        ['See if it got better', 'Your model is tested on songs it hasn’t seen, and it’s only used if it did better than the original.']]))),
+    h('div', {class: 'stack'},
+      panel('If a map isn’t right', null, words([
+        ['Too hard or too easy', 'Turn Auto off for that difficulty and move its stars.'],
+        ['One part is bad', 'Open its report from the ', go('library', 'Library'), ', drag over that part of the song and press “Rewrite this part”. Undo brings the old one back.'],
+        ['Notes miss the beat', 'Type the song’s BPM under Timing in the studio and make it again.'],
+        ['Not your style', 'Try another preset, or raise “Drafts per phrase”. More drafts take longer.'],
+        ['You want it ranked', 'Use the BeatLeader or ScoreSaber preset. People still decide, so tell them it’s AI-made.']])),
+      panel('If something doesn’t work', null, words([
+        ['YouTube refuses', 'Open “YouTube login” under the link box, or add the audio file instead.'],
+        ['The preview stays empty', 'Open the app in Chrome or Edge at 127.0.0.1, with graphics acceleration on.'],
+        ['It’s very slow', 'It may be running on the processor. The ', go('system', 'System'), ' page shows why and how to fix it.'],
+        ['A word is unclear', 'The ', go('more/about', 'About'), ' page explains the words mappers use.']])),
+      panel('Simple mode', 'Not recommended: you have less control over the map and training.', h('p', {class: 'dim'}, 'The studio then only asks for a song and how hard it should be, and the Train page has one button. It’s fine for a first try. Your own settings are kept for when you turn it off.'), simple()))));
 }
 
 // about

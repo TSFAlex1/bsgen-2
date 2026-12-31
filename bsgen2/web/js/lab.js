@@ -1,4 +1,5 @@
-import {fill, $, h, api, oops, toast, clock, about, doneBy, count, bytes, fix, store, icon, I} from './lib.js';
+import {fill, $, h, api, oops, toast, clock, about, doneBy, count, bytes, fix, store, prefs, icon, I} from './lib.js';
+import {simpleBar} from './prefs.js';
 import {lines, legend, bars} from './charts.js';
 const head = (t, p, ...x) => h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, t), h('p', null, p)), x);
 const dl = rows => h('dl', {class: 'plan'}, rows.filter(r => r[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
@@ -60,11 +61,12 @@ export async function models(root, app) {
 }
 
 export async function train(root) {
-  const val = store.get('train', {}); let timer, stop = false, busy = false, D = null, P = null, shape = '', planWait, planTurn = 0;
+  const simple = prefs.simple, KEPT = simple ? 'trainSimple' : 'train', val = store.get(KEPT, {}); let timer, stop = false, busy = false, D = null, P = null, shape = '', planWait, planTurn = 0;
   const top = h('div'), rulesBox = h('div', {class: 'ruleset'}), whole = h('section', {class: 'panel whole'}, top, rulesBox), maps = h('section', {class: 'panel maps'}), plays = h('section', {class: 'panel maps'}), steps = h('section', {class: 'panel steps'}), curves = h('div', {class: 'trio two'}), dataset = h('section', {class: 'panel'}), playset = h('section', {class: 'panel'});
   const tail = h('pre', {id: 'log', class: 'tall'}), output = h('details', {class: 'panel output'}, h('summary', null, h('h2', null, 'Output')), tail);
-  root.append(head('Train', 'Teach the models from maps and replays by people, on your own graphics card.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, maps, plays, steps, curves), h('div', {class: 'stack'}, dataset, playset, output)));
-  const skip = () => val.skip ||= [], keep = () => store.set('train', val), given = () => Object.fromEntries(D.steps.map(s => [s.id, val[s.id] || {}])), filtersOf = i => (val[i] ||= {}).filters ||= {}, F = () => filtersOf('data'), step = i => D.steps.find(s => s.id === i);
+  root.append(head('Train', 'Teach the models from maps and replays by people, on your own graphics card.'), h('div', {class: 'desk'}, h('div', {class: 'stack'}, whole, ...(simple ? [simpleBar('You have less control over training: no filters, steps or rules.')] : [maps, plays, steps, curves])), h('div', {class: 'stack'}, dataset, playset, output)));
+  if (simple) rulesBox.hidden = true;
+  const skip = () => val.skip ||= [], keep = () => store.set(KEPT, val), given = () => Object.fromEntries(D.steps.map(s => [s.id, val[s.id] || {}])), filtersOf = i => (val[i] ||= {}).filters ||= {}, F = () => filtersOf('data'), step = i => D.steps.find(s => s.id === i);
   const halt = () => api('train-stop', undefined, 'POST').then(load).catch(oops);
   const live = (what, said) => api('train-live', {at: D.auto?.done.length, ...what}).then(() => said && toast(said)).catch(oops).then(load);
 
@@ -191,7 +193,7 @@ export async function train(root) {
     drawRules(); if (d.running && A) return drawRun();
     const use = p => { val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); drawWhole(); drawSteps(); plan(); };
     const more = P && todo.some(s => s.id === 'data') ? Math.max(Math.min(val.data?.maps ?? 1500, P.fit ?? 1e9) - (P.mine ?? d.maps), 0) * d.map_bytes : 0;
-    fill(top, h('header', null, h('h2', null, 'Train everything'), h('p', null, 'Gets the maps and replays, then runs every ticked step below by itself.')),
+    fill(top, h('header', null, h('h2', null, 'Train everything'), h('p', null, simple ? 'Choose how long it may take. It gets maps and replays by people, then trains every model by itself.' : 'Gets the maps and replays, then runs every ticked step below by itself.')),
       A && h('p', {class: 'note ' + (A.state === 'failed' ? 'bad' : '')}, A.state === 'done' ? `${A.ended_by === 'time' ? 'The last run reached the time you set and ended after' : A.ended_by ? 'The last run ended after the step you chose, after' : 'The last run finished in'} ${clock(A.ended - A.began)}.${A.missed.length ? ` This didn’t work: ${A.missed.map(k => named(A.steps[k])).join(', ')}. The output says why.` : ''}` : A.state === 'stopped' ? 'The last run was stopped. Finished steps are kept.' : `“${named(A.error)}” stopped with an error, so the rest didn’t run. ${A.why || 'The output says why.'}`),
       Object.keys(d.results).length > 0 && h('ul', {class: 'results'}, Object.entries(d.results).map(([k, x]) => h('li', null, h('b', null, x.name), h('span', {class: 'verdict ' + (x.verdict === 'better' ? 'better' : x.verdict === 'worse' ? 'worse' : 'same')}, {better: 'Better', same: 'Not clearly better', worse: 'Worse', unsure: 'Too few songs'}[x.verdict] || 'Not checked'), h('span', {class: 'dim'}, x.closer == null ? '' : k === 'player' ? `Loses ${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'more' : 'fewer'} points than bsgen 1.5’s` : `${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'further from' : 'closer to'} human maps than bsgen 1.5’s`, x.rules ? `. Patterns against the rules in 1,000 swings: ${fix(x.rules.old, 1)} before, ${fix(x.rules.new, 1)} now` : '', x.closer == null ? '' : x.used ? '. In use.' : '. Not in use.')))), advised(d),
       h('div', {class: 'plans', role: 'group', 'aria-label': 'How far to go'}, d.plans.map(p => h('button', {'aria-pressed': String(picked === p), onclick: () => use(p)}, h('b', null, p.name), planTimes[p.id] = h('span', null, P ? about(P.plans[p.id]) : '…'), h('small', null, p.note)))),
@@ -220,6 +222,7 @@ export async function train(root) {
       d.logs.critic && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Critic'), h('p', null, 'How often it tells a human phrase from the model’s, on unseen songs')), lines([{name: 'Right', color: 'var(--violet)', x: seen('critic').map(x => x.epoch), y: seen('critic').map(x => x.auc * 100)}], {yMin: 50, yMax: 100, yFmt: v => Math.round(v) + '%', xFmt: v => Math.round(v), xName: 'Round', height: 180})) || '');
   }
   function draw(d) {
+    if (simple && !val.plan) { const p = d.plans.find(x => x.id === 'night'); val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); }
     const first = !D, key = JSON.stringify([d.running, d.code, d.last, d.auto, d.phase, d.maps, d.once, d.results, d.running ? 0 : d.replays.count]); D = d;
     if (key !== shape) {
       const was = shape && JSON.parse(shape); shape = key;

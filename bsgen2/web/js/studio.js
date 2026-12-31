@@ -1,15 +1,22 @@
 import preview from './preview.js';
-import {fill, $, h, api, toast, oops, clock, about, fix, tempo, store, clamp, star, starHue, icon, I, tipOn, tipRows} from './lib.js';
+import {fill, $, h, api, toast, oops, clock, about, fix, tempo, store, clamp, star, starHue, icon, I, prefs} from './lib.js';
 import {wave} from './charts.js';
+import {simpleBar} from './prefs.js';
 import {app as _app, follow, forget} from './app.js';
 import * as many from './batch.js';
 
+// what simple mode asks instead of stars and settings
+const HARD = [['relaxed', 'Relaxed', ['Easy', 'Normal'], 'For your first weeks in the game.'], ['medium', 'Medium', ['Normal', 'Hard'], 'For players who know the basics.'], ['hard', 'Hard', ['Hard', 'Expert'], 'For players who finish most Hard maps.'],
+  ['veryhard', 'Very hard', ['Expert', 'ExpertPlus'], 'For players who are used to Expert.'], ['all', 'All five', ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus'], 'Something for everyone. Takes the longest.']];
 const AUDIO = '.mp3,.ogg,.egg,.wav,.flac,.m4a,.aac,.opus,.wma,.aiff,audio/*';
 export default async function studio(root, app) {
   const {meta} = app, defs = Object.fromEntries(meta.groups.flatMap(g => g.items).map(i => [i.key, i]));
   const S = {values: store.get('settings', {}), levels: store.get('levels', null), song: app.song || null, batch: app.batch || null, yt: app.yt || '', cover: null, preset: store.get('preset', 'balanced')};
   if (!S.levels) S.levels = meta.difficulties.map((d, i) => ({name: d.name, on: i > 1, stars: d.stars, auto: false, njs: null, offset: null}));
-  const save = () => { store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
+  const simple = prefs.simple, how = () => HARD.find(x => x[0] === store.get('howhard', 'hard')) || HARD[2];
+  const fromHow = () => { S.levels = meta.difficulties.map(d => ({name: d.name, on: how()[2].includes(d.name), stars: d.stars, auto: true, njs: null, offset: null})); };
+  if (simple) { S.values = {}; S.preset = 'balanced'; fromHow(); } // the settings of the full studio stay as they were left
+  const save = () => { if (simple) return; store.set('settings', S.values); store.set('levels', S.levels); store.set('preset', S.preset); };
   const value = k => S.values[k] ?? defs[k].default;
   // automatic stars are known once the song was heard, and keep in order around the ones set by hand (as songstars.fill does)
   const starsOf = l => {
@@ -83,7 +90,7 @@ export default async function studio(root, app) {
     if (!s) {
       const list = h('button', {class: 'big', hidden: !many.listOf(S.yt), onclick: readList}, 'Use the playlist'), yt = h('input', {id: 'yt', type: 'url', placeholder: 'or paste a YouTube link or playlist', value: S.yt, 'aria-label': 'YouTube link', oninput: e => { S.yt = app.yt = e.target.value.trim(); list.hidden = !many.listOf(S.yt); summary(); }});
       return fill(songBox, h('div', {class: 'drop'}, h('h1', null, 'Drop a song'), h('p', null, 'One, or many at once. MP3, OGG, WAV, FLAC or M4A. A map zip opens its report.'),
-        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose files'), yt, list), ytLogin('yt-file', false)));
+        h('div', {class: 'row'}, h('label', {class: 'button big', for: 'song-file'}, 'Choose files'), yt, list), ytLogin('yt-file', false), h('p', {class: 'dim'}, 'New here? ', h('a', {href: '#more/howto'}, 'How to use BSGen 2'))));
     }
     const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? tempo(s.bpm) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
@@ -94,13 +101,15 @@ export default async function studio(root, app) {
       s.error && h('p', {class: 'note bad'}, s.error, s.state === 'partly' ? ' You can still make a map; set the BPM by hand if you know it.' : ''),
       s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: tempo(t.bpm)})) : []}),
       s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),
-        h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.auto = true); save(); drawLevels(); summary(); toast('Stars set to auto'); }}, 'Use these')));
+        !simple && h('button', {class: 'quiet', onclick: () => { S.levels.forEach(l => l.auto = true); save(); drawLevels(); summary(); toast('Stars set to auto'); }}, 'Use these')));
   }
   for (const [ev, on] of [['dragover', 1], ['dragleave', 0], ['drop', 0]]) root.addEventListener(ev, e => { e.preventDefault(); root.classList.toggle('over', !!on); if (ev === 'drop' && e.dataTransfer.files[0]) loadAll([...e.dataTransfer.files]); });
 
   // difficulties
   const levelsBox = h('section', {class: 'panel levels'});
   function drawLevels() {
+    if (simple) return fill(levelsBox, h('header', null, h('h2', null, 'How hard?'), h('p', null, 'The exact stars come from the song.')),
+      h('div', {class: 'plans hows', role: 'group', 'aria-label': 'How hard'}, HARD.map(x => h('button', {'aria-pressed': String(x === how()), onclick: () => { store.set('howhard', x[0]); fromHow(); drawLevels(); summary(); $('[aria-pressed=true]', levelsBox)?.focus(); }}, h('b', null, x[1]), h('small', null, x[3])))));
     const shows = [];
     fill(levelsBox, h('header', null, h('div', {class: 'grow'}, h('h2', null, 'Difficulties'), h('p', null, 'Auto picks the stars people would map this song at. Note speed follows the stars until you set it.')),
       h('button', {class: 'quiet', onclick: () => { const on = !S.levels.every(l => l.auto); S.levels.forEach(l => l.auto = on); save(); drawLevels(); summary(); }}, S.levels.every(l => l.auto) ? 'Set all by hand' : 'All auto')),
@@ -164,12 +173,12 @@ export default async function studio(root, app) {
     const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[(value('replay') ? 'map_played' : 'map') + (cuda ? '' : '_cpu')], secs = B ? many.seconds(B) : S.song?.seconds, takes = pace && secs && on.length ? pace[0] * count + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
     fill(sum, h('h2', null, B && on.length ? `${count} ${count === 1 ? 'map' : 'maps'}, ${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'} each` : on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, starTag(l)))),
-      h('dl', {class: 'plan'}, [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], value('modes').length > 0 && ['Game modes', ['Standard', ...defs.modes.options.filter(o => value('modes').includes(o.value)).map(o => o.label)].join(', ')], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]].filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('dl', {class: 'plan'}, (simple ? [takes && ['Takes', about(takes)]] : [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], value('modes').length > 0 && ['Game modes', ['Standard', ...defs.modes.options.filter(o => value('modes').includes(o.value)).map(o => o.label)].join(', ')], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]]).filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('div', {class: 'what2'}, h('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'What to make'}, defs.replay.options.map(o => h('label', null, h('input', {type: 'radio', name: 'make-what', checked: value('replay') === o.value, onchange: () => { if (o.value) S.values.replay = true; else delete S.values.replay; save(); drawGroups(); summary(); $('.what2 input:checked', side)?.focus(); }}), h('span', null, o.label)))),
         h('p', {class: 'dim'}, value('replay') ? 'The bot plays every difficulty too, so it takes longer.' : 'You can still make replays afterwards, from the finished map.')),
       h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, B ? `Make ${count} ${count === 1 ? 'map' : 'maps'}` : value('replay') ? 'Make the map and replays' : 'Make the map'),
       !ready && h('p', {class: 'dim'}, B ? 'Reading the songs…' : S.song ? (S.song.state === 'failed' ? 'That song couldn’t be read.' : 'Reading the song…') : 'Add a song to begin.'),
-      h('div', {class: 'row small'}, !B && h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
+      !simple && h('div', {class: 'row small'}, !B && h('label', {class: 'quiet button', for: 'cover'}, S.cover ? `Cover: ${S.cover.name.slice(0, 22)}` : 'Use my own cover'), changed.length > 0 && h('button', {class: 'quiet', onclick: () => { S.values = {}; S.preset = 'balanced'; save(); drawGroups(); drawPresets(); summary(); }}, 'Reset all settings')));
     drawDock(_app.job);
   }
   function drawDock(j) {
@@ -231,7 +240,7 @@ export default async function studio(root, app) {
   app.listeners.add(drawJob);
 
   side.append(h('div', {class: 'panel'}, sum, live, upnext));
-  root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
+  root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, simple ? simpleBar('You have less control over the map: no stars, styles, rules or timing.') : h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
   drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
   if (app.job?.state === 'done') api('jobs/' + app.job.id).catch(e => { if (/isn't in the list/.test(e.message)) forget(app.job); }); // its map may be deleted by now
   api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});

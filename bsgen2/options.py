@@ -9,9 +9,11 @@ import time
 import zipfile
 from pathlib import Path
 
+from bsgen.bsor import OWNER
+
 from . import paths, shelf
 
-DEFAULTS = dict(game_folder="", game_copy=False, credit="", threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0)
+DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0)
 KEEP_DAYS = (0, 7, 30, 90)
 IN_GAME = {".dat", ".json", ".egg", ".ogg", ".wav", ".jpg", ".jpeg", ".png"}
 LEVELS = Path("Beat Saber_Data") / "CustomLevels"
@@ -44,6 +46,11 @@ def put(want):
             v = str(levels_folder(v))
         elif k == "credit":
             v = re.sub(r"[\x00-\x1f]", "", v).strip()[:60]
+        elif k == "bl_id":
+            m = re.fullmatch(r"(?:https?://)?(?:www\.)?(?:beatleader\.(?:com|xyz)/u/)?([1-9]\d{0,19})/?", v.strip())
+            if v.strip() and not m:
+                raise ValueError("Use the number in your BeatLeader profile's address, beatleader.com/u/…")
+            v = m[1] if m else OWNER
         elif k == "threads" and not 0 <= v <= (os.cpu_count() or 1):
             raise ValueError(f"This processor has {os.cpu_count()} threads.")
         elif k == "port" and not 1024 <= v <= 65000:
