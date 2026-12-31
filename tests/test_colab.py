@@ -19,6 +19,7 @@ paths.ensure()
 def test_notebook_fits_the_app():
     code = {c["metadata"]["id"]: "".join(c["source"]) for c in CELLS if c["cell_type"] == "code"}
     for i, src in code.items():
+        assert "from bsgen2 import colab\ncolab." + ("setup(" if i == "setup" else "ready()\n") in src, i  # any cell can be the first one run
         compile(src, i, "exec")
         assert src.startswith("#@title"), i
         for name in re.findall(r"colab\.(\w+)\(", src):
@@ -97,6 +98,19 @@ def test_ending_a_step_ends_its_helpers(monkeypatch):
         time.sleep(0.1)
     else:
         pytest.fail("the helper is still running")
+
+
+def test_any_cell_sets_up_once_and_remembers_the_drive(tmp_path, monkeypatch):
+    done = []
+    monkeypatch.setattr(colab, "CHOICE", tmp_path / "drive")
+    monkeypatch.setattr(colab, "setup", lambda drive=False: (done.append(drive), monkeypatch.setenv("BSGEN2_HOME", "x")))
+    monkeypatch.delenv("BSGEN2_HOME", raising=False)
+    colab.ready(), colab.ready()
+    assert done == [False]
+    colab.CHOICE.touch()
+    monkeypatch.delenv("BSGEN2_HOME")
+    colab.ready()
+    assert done == [False, True]
 
 
 @pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="Linux only")

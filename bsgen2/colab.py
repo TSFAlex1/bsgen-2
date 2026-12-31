@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PORT = 7860
 LEVELS = ("Easy", "Normal", "Hard", "Expert", "ExpertPlus")
+CHOICE = ROOT.parent / "bsgen2.drive"  # there if step 1 was told to use the Drive
 LOG, NOTE = ROOT.parent / "bsgen2.log", ROOT.parent / "bsgen2.app"  # NOTE: which process the app is and its folder, for when the notebook was restarted and the app was not
 
 
@@ -33,14 +34,27 @@ def home(drive=False):
     return place
 
 
+def ready():
+    """What every other cell does first: step 1, if it wasn't run or the notebook was restarted since."""
+    if "BSGEN2_HOME" not in os.environ:
+        print("Setting up first, as in step 1.", flush=True)
+        setup(CHOICE.exists())
+
+
 def setup(drive=False):
+    os.environ.pop("BSGEN2_HOME", None)  # not ready until this has worked
+    p = subprocess.Popen([sys.executable, "-u", "launch.py", "--setup-only"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    for line in p.stdout:
+        print(line, end="", flush=True)
+    if p.wait():
+        raise SystemExit("The setup didn't finish. The lines above say why. Run the cell again; it carries on from there.")
     place = home(drive)
-    subprocess.run([sys.executable, "launch.py", "--setup-only"], cwd=ROOT, check=True)
+    CHOICE.touch() if drive else CHOICE.unlink(missing_ok=True)
     card = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True) if gpu() else None
     print(f"\nGraphics card: {card.stdout.strip()}" if card else "\nThis runtime has no graphics card, so everything would take many times longer. "
           "Choose Runtime, Change runtime type, a GPU, and run this cell again.")
     print(f"Maps and models are kept in {place}" + ("" if drive else ", which is deleted when Colab ends the session. Download what you want to keep."))
-    print("Ready. Go on with step 2 or 3.")
+    print("Ready.")
 
 
 def gpu():
@@ -94,8 +108,7 @@ def start():
     """The app, in the background. It stays on between cells."""
     if alive():
         return
-    if "BSGEN2_HOME" not in os.environ:
-        raise SystemExit("Run step 1 first.")
+    ready()
     print("Starting the app...", flush=True)
     with open(LOG, "ab") as log:
         app = subprocess.Popen([sys.executable, "launch.py", "--colab", "--no-browser", "--port", str(PORT)], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log,

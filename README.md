@@ -22,7 +22,7 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TSFAlex1/bsgen-2/blob/claude/dazzling-babbage-2qdcn5/BSGen2.ipynb)
 
-`BSGen2.ipynb` runs it on one of Google's computers, for when yours has no NVIDIA card. Choose a GPU under Runtime, Change runtime type, then run the cells from the top:
+`BSGen2.ipynb` runs it on one of Google's computers, for when yours has no NVIDIA card. Choose a GPU under Runtime, Change runtime type, then run the cells from the top. A cell run before the first one does the setup itself:
 
 1. **Set up** adds what Colab doesn't have. Tick *keep_on_my_drive* to keep maps, models and settings in your Google Drive; otherwise they're deleted when Google ends the session.
 2. **Make a map** in the notebook itself: choose a song, a preset, difficulties and stars, and the zip downloads.
