@@ -39,6 +39,15 @@ queue = Queue()
 songs, reports, train = {}, {}, {}
 running = dict(id=uuid.uuid4().hex)  # this start of the app, and whether it was updated since
 hosts = {"127.0.0.1", "localhost", "[::1]", "testserver"}
+COLAB = re.compile(r"https://[\w.-]+\.(colab\.dev|googleusercontent\.com)")
+
+
+def same_page(request):
+    """Whether a request comes from the app's own page. On Colab, Google's address for the page isn't always the one the app is asked at."""
+    origin = request.headers.get("origin")
+    if not origin or re.sub(r"^https?://", "", origin) == request.headers.get("host"):
+        return True
+    return bool(running.get("colab") and request.headers.get("sec-fetch-site", "same-origin") == "same-origin" and COLAB.fullmatch(origin))
 
 
 @app.middleware("http")
@@ -47,14 +56,13 @@ async def only_this_page(request: Request, call_next):
     host = re.sub(r":\d+$", "", request.headers.get("host", ""))
     if hosts and host not in hosts:
         return JSONResponse({"detail": "Unknown host."}, 403)
-    origin = request.headers.get("origin")
     path = request.scope["path"]  # request.url cuts names at a "#"
-    if request.method not in ("GET", "HEAD") and origin and re.sub(r"^https?://", "", origin) != request.headers.get("host"):
+    if request.method not in ("GET", "HEAD") and not same_page(request):
         return JSONResponse({"detail": "Requests from other sites aren't allowed."}, 403)
     if (running.get("updated") or running.get("updating")) and request.method not in ("GET", "HEAD") and not path.startswith(("/api/restart", "/api/update", "/api/options")):
         return JSONResponse({"detail": "The app was updated. Restart it first, under More, About." if running.get("updated") else "The app is updating. Wait a moment."}, 409)  # new files and old ones don't mix
     r = await call_next(request)
-    if not path.startswith(("/api/library", "/api/replays")):
+    if not path.startswith(("/api/library", "/api/replays", "/player/")):
         r.headers["Cache-Control"] = "no-cache"
     return r
 
@@ -113,7 +121,7 @@ def mappers():
 def meta():
     from bsgen import export
     return dict(version=__version__, groups=settings.GROUPS, presets=settings.PRESETS, difficulties=settings.DIFFICULTIES,
-                njs=[export.typical_njs(x / 2) for x in range(0, 33)], device=device_info(), pace=pace.maps())
+                njs=[export.typical_njs(x / 2) for x in range(0, 33)], device=device_info(), pace=pace.maps(), colab=bool(running.get("colab")))
 
 
 @app.get("/api/mappers")
@@ -1400,11 +1408,21 @@ async def train_start(step: str, request: Request):
 
 def end_step():
     if step_running():
+        pid = train["proc"].pid
+        try:  # on Linux the helpers of a step that is ended would wait for it forever
+            helpers = [int(x) for x in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
+        except OSError:
+            helpers = []
         train["proc"].terminate()
         try:
             train["proc"].wait(10)
         except subprocess.TimeoutExpired:
             train["proc"].kill()
+        for x in helpers:
+            try:
+                os.kill(x, 15)
+            except OSError:
+                pass
 
 
 @app.post("/api/train-stop")
@@ -1432,6 +1450,8 @@ def system(sizes: bool = True):
 
 def at_home(request):
     """Folders and settings of this computer aren't for others in the network, when the app was opened to them."""
+    if running.get("colab"):  # only its owner gets there, and through Google's servers
+        return
     if request.client and request.client.host not in ("127.0.0.1", "::1", "testclient"):
         raise HTTPException(403, "Only the computer the app runs on can do this.")
 
@@ -1558,6 +1578,16 @@ def wait_for(host, port, seconds=20):
                 time.sleep(0.2)
 
 
+def on_colab():
+    """Google gives every port an address of its own there and lets only the notebook's owner in, so the preview moves into the app's own address."""
+    from starlette.routing import Mount
+    running["colab"] = True
+    hosts.clear()
+    if relay.HERE.exists():
+        app.router.routes.insert(0, Mount("/player", app=relay.make(None, on_shelf, readable, framed=False)))
+        relay.state["port"] = "player"
+
+
 def main():
     import argparse
     import webbrowser
@@ -1567,6 +1597,7 @@ def main():
     ap.add_argument("--port", type=int, help="7860, or the one chosen under More, Settings")
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 opens the app to everyone on your network")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--colab", action="store_true", help="for Google Colab, where the page is shown inside a notebook (launch.py adds this there)")
     a = ap.parse_args()
     paths.ensure()
     mine = options.get()
@@ -1579,8 +1610,11 @@ def main():
         hosts.clear()
     if os.environ.pop("BSGEN2_RESTARTED", None):
         wait_for(a.host, a.port)
-    relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
-    if not a.no_browser and mine["open_browser"]:
+    if a.colab:
+        on_colab()
+    else:
+        relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
+    if not a.no_browser and not a.colab and mine["open_browser"]:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")
     running["server"] = server = uvicorn.Server(uvicorn.Config(app, host=a.host, port=a.port, log_level="warning", timeout_graceful_shutdown=3))

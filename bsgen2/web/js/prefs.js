@@ -99,7 +99,7 @@ document.addEventListener('visibilitychange', () => awake());
 export const simpleBar = less => prefs.simple && h('div', {class: 'simplebar'}, h('p', null, h('b', null, 'Simple mode is on. '), less), h('button', {class: 'quiet', onclick: () => { set('simple', false); dispatchEvent(new Event('hashchange')); }}, 'Turn it off'));
 
 // unpacks a map into the game's folder
-export const toGame = (name, app) => h('button', {class: 'quiet', title: 'Unpacks it into Beat Saber’s CustomLevels', onclick: async e => {
+export const toGame = (name, app) => h('button', {class: 'quiet athome', title: 'Unpacks it into Beat Saber’s CustomLevels', onclick: async e => {
   const b = e.currentTarget; b.disabled = true;
   try {
     if (!(await api('options')).options.game_folder) { toast('Choose the game’s folder first, then come back.'); app.go('more/settings/maps'); return; }

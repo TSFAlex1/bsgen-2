@@ -1,4 +1,5 @@
 """Sets the app up the first time and starts it. Only needs Python itself; everything goes into .venv next to this file.
+Google Colab comes with Python, PyTorch and most packages ready, so there the few that are missing are added to those instead.
 
     python launch.py                  start the app
     python launch.py --setup-only     install and check, then stop
@@ -11,9 +12,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+COLAB = "COLAB_RELEASE_TAG" in os.environ
 VENV = ROOT / ".venv"
-PY = VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-STAMP = VENV / "ready.txt"
+PY = Path(sys.executable) if COLAB else VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+STAMP = ROOT / ".colab-ready" if COLAB else VENV / "ready.txt"
 # CUDA builds to try, the one with the widest driver support first
 CUDA = ("cu128", "cu126", "cu130", "cu132")
 STEPS = dict(data="bsgen2.data.prepare", replays="bsgen2.data.replays", rhythm="bsgen2.train.rhythm", map="bsgen2.train.map", phrases="bsgen2.train.phrases", player="bsgen2.train.player", check="bsgen2.check", fakes="bsgen2.data.fakes",
@@ -52,14 +54,14 @@ def setup():
         return
     if sys.version_info < (3, 10):
         sys.exit("Python 3.10 or newer is needed.")
-    print("Installing the packages this update needs." if STAMP.exists() else "First start: setting things up in .venv. This happens once.", flush=True)
+    print("Installing the packages this update needs." if STAMP.exists() else "Adding the packages Colab doesn't have." if COLAB else "First start: setting things up in .venv. This happens once.", flush=True)
     if not PY.exists():
         run(sys.executable, "-m", "venv", VENV)
         run(PY, "-m", "pip", "install", "--upgrade", "pip")
     has = subprocess.run([str(PY), "-c", "import torch"], capture_output=True).returncode == 0
     if not has or (nvidia() and not sees_card()):
         install_torch()
-    run(PY, "-m", "pip", "install", "-r", "requirements.txt")
+    run(PY, "-m", "pip", "install", *(["-q", "--disable-pip-version-check"] if COLAB else []), "-r", "requirements.txt")
     STAMP.write_text(want)
 
 
@@ -76,7 +78,7 @@ def main():
             sys.exit(f"Which step? One of: {', '.join(STEPS)}")
         cmd = ["-m", STEPS[args[1]], *args[2:]]
     else:
-        cmd = ["-m", "bsgen2", *args]
+        cmd = ["-m", "bsgen2", *args, *(["--colab"] if COLAB and "--colab" not in args else [])]
     try:
         sys.exit(subprocess.run([str(PY), *cmd], cwd=ROOT, env=dict(os.environ, PYTHONUTF8="1")).returncode)
     except KeyboardInterrupt:

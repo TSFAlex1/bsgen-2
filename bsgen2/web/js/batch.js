@@ -55,7 +55,7 @@ export async function save(path, body, name) {
 export function actions(names, title) {
   const go = f => async e => { const b = e.currentTarget; b.disabled = true; try { await f(); } catch (x) { oops(x); } finally { b.disabled = false; } };
   const body = () => ({names: names(), title: title()}), file = () => (title() || 'bsgen 2 maps').replace(/[<>:"/\\|?*]/g, '_') + '.bplist';
-  return [h('button', {title: 'The maps and a playlist of them, for the game’s playlist mod', onclick: go(async () => { await api('playlist/game', body()); toast('The maps and the playlist are in the game now. Refresh the song list there.'); })}, 'Add to Beat Saber'),
+  return [h('button', {class: 'athome', title: 'The maps and a playlist of them, for the game’s playlist mod', onclick: go(async () => { await api('playlist/game', body()); toast('The maps and the playlist are in the game now. Refresh the song list there.'); })}, 'Add to Beat Saber'),
     h('button', {class: 'quiet', title: 'A .bplist file. It works once the maps are in the game as well.', onclick: go(() => save('playlist', body(), file()))}, 'Playlist file'),
     h('button', {class: 'quiet', onclick: go(() => save('zips', body(), 'bsgen 2 maps.zip'))}, 'All zips')];
 }

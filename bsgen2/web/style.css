@@ -241,3 +241,5 @@ input[type=color]{width:64px!important;padding:3px!important;cursor:pointer}inpu
 @media(max-width:700px){.toggles{justify-content:flex-start}.rework .row>button:last-child{margin-left:0;width:100%}.pickbar{position:static}}
 .simplebar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 20px;border:1px solid var(--line);border-radius:12px;color:var(--soft);font-size:14px}.simplebar p{flex:1 1 280px}.simplebar b{color:var(--ink)}
 html[data-simple="1"] #nav a[href="#models"],html[data-simple="1"] #nav a[href="#system"]{display:none}.hows{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.steps8 a,.words a{color:var(--ink)}.whole-app .panel>p.dim+.switch{margin-top:14px}
+.colab .athome{display:none}.preview .loading{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:10px 16px;border-radius:8px;background:var(--panel);color:var(--soft);font-size:14px;pointer-events:none}
+.sure{margin:auto;width:min(440px,calc(100vw - 32px));padding:22px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);color:var(--ink)}.sure::backdrop{background:#000a}.sure .row{margin-top:18px;justify-content:flex-end}

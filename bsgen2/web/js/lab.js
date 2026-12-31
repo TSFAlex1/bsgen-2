@@ -1,4 +1,4 @@
-import {fill, $, h, api, oops, toast, clock, about, doneBy, count, bytes, fix, store, prefs, icon, I} from './lib.js';
+import {fill, $, h, api, oops, agree, toast, clock, about, doneBy, count, bytes, fix, store, prefs, icon, I} from './lib.js';
 import {simpleBar} from './prefs.js';
 import {lines, legend, bars} from './charts.js';
 const head = (t, p, ...x) => h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, t), h('p', null, p)), x);
@@ -43,7 +43,7 @@ export async function models(root, app) {
     return h('div', {class: 'saved'}, label, h('div', {class: 'acts'},
       h('button', {class: 'quiet', onclick: () => { renaming = o.saved; draw(D); }}, 'Rename'), h('a', {class: 'button quiet', href: `api/models/saved/${o.saved}/export`, download: ''}, 'Export'),
       m.checks && h('button', {class: 'quiet', title: 'Writes the same unseen songs with this model and the original', onclick: async () => { try { await api('train/check', {...(store.get('train', {}).check || {}), saved: o.saved}); app.go('train'); } catch (e) { oops(e); } }}, 'Check'),
-      h('button', {class: 'quiet danger', onclick: () => { if (confirm(`Delete “${o.label}”? This can’t be undone.`)) act(() => api('models/saved/' + o.saved, undefined, 'DELETE'), 'Deleted'); }}, 'Delete')));
+      h('button', {class: 'quiet danger', onclick: async () => { if (await agree(`Delete “${o.label}”? This can’t be undone.`)) act(() => api('models/saved/' + o.saved, undefined, 'DELETE'), 'Deleted'); }}, 'Delete')));
   }
   const draw = d => {
     D = d; chosen = Object.fromEntries(Object.entries(chosen).filter(([k, v]) => v === 'leave' || d.models.find(m => m.kind === k).options.some(o => o.value === v))); const b = d.benchmark;
@@ -182,7 +182,7 @@ export async function train(root) {
         h('div', null, h('span', null, 'This step'), h('div', {class: 'row'},
           timed && h('button', {class: 'quiet', disabled: !work, onclick: () => live({more: 15}, '15 minutes added')}, '+15 min'), timed && h('button', {class: 'quiet', disabled: !work, onclick: () => live({more: 60}, '1 hour added')}, '+1 hour'),
           S.ends && h('button', {class: 'quiet', disabled: !work, title: 'Ends it now and uses what it has so far', onclick: () => live({finish: true})}, 'Finish early'),
-          h('button', {class: 'quiet', title: 'Drops this step without testing it, and goes on with the next', onclick: () => confirm(`Skip “${named(A.now)}”? What it did so far isn’t tested or used.`) && live({next: true})}, 'Skip')),
+          h('button', {class: 'quiet', title: 'Drops this step without testing it, and goes on with the next', onclick: async () => { const at = A.done.length; if (await agree(`Skip “${named(A.now)}”? What it did so far isn’t tested or used.`)) live({next: true, at}); }}, 'Skip')),
           A.more > 0 && h('small', null, `${about(A.more * 60).slice(1)} added`))),
       (A.steps.length > 1 || A.then === 'again') && h('ol', {class: 'run'}, A.steps.map((i, k) => [h('li', {class: state(k)}, h('span', null, named(i)),
         k < at ? h('em', null, {left: 'Left out', missed: 'Didn’t work', done: 'Done'}[state(k)]) : k === at ? tick(() => D.step_left != null ? `${about(D.step_left)} left` : '', 'em') : h('em', null, state(k) ? 'Left out' : about(d.times?.[i])),
@@ -230,9 +230,9 @@ export async function train(root) {
       drawWhole(); drawSteps(); plan(); if (d.code > 0 && !d.running) output.open = true;
     } else if (d.running) { for (const [el, f] of ticks) el.textContent = f(); if (stepTimes[d.running] && d.step_left != null) stepTimes[d.running].textContent = `${about(d.step_left)} left`; }
     if (first && d.running) output.open = innerWidth > 900;
-    fill(dataset, h('header', null, h('h2', null, 'Downloaded maps')), d.maps ? [dl([['Maps', count(d.maps)], ['Difficulties', count(d.levels)], ['Music', `${fix(d.hours, 0)} hours`], ['Notes', count(d.notes)], ['Kept aside for testing', `${d.held} maps`]]), h('h3', null, 'Difficulties by stars'), bars(d.stars, d.stars.map((_, i) => i + '★'), {every: 3}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(d.maps)} downloaded maps? Trained models stay. Getting the maps again takes as long as the first time.`)) api('train-clear', undefined, 'POST').then(load).catch(oops); }}, 'Remove these maps'))] : h('p', {class: 'dim'}, 'None yet. The first step gets them.'));
+    fill(dataset, h('header', null, h('h2', null, 'Downloaded maps')), d.maps ? [dl([['Maps', count(d.maps)], ['Difficulties', count(d.levels)], ['Music', `${fix(d.hours, 0)} hours`], ['Notes', count(d.notes)], ['Kept aside for testing', `${d.held} maps`]]), h('h3', null, 'Difficulties by stars'), bars(d.stars, d.stars.map((_, i) => i + '★'), {every: 3}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: async () => { if (await agree(`Remove all ${count(d.maps)} downloaded maps? Trained models stay. Getting the maps again takes as long as the first time.`)) api('train-clear', undefined, 'POST').then(load).catch(oops); }}, 'Remove these maps'))] : h('p', {class: 'dim'}, 'None yet. The first step gets them.'));
     const R = d.replays;
-    fill(playset, h('header', null, h('h2', null, 'Downloaded replays')), R.count ? [dl([['Replays', count(R.count)], ['Difficulties', count(R.levels)], ['Movement', `${fix(R.hours, 1)} hours`], ['Full combos', count(R.fc)]]), h('h3', null, 'Replays by accuracy'), bars(R.accs, R.accs.map((_, i) => i ? `${89 + i}%` : '<90%'), {every: 2}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: () => { if (confirm(`Remove all ${count(R.count)} downloaded replays? Trained models and maps stay. Getting the replays again takes as long as the first time.`)) api('train-clear/replays', undefined, 'POST').then(load).catch(oops); }}, 'Remove these replays'))] : h('p', {class: 'dim'}, d.maps ? `None yet. The step “${step('replays').name}” gets them.` : 'None yet. Get maps first, then replays of them.'));
+    fill(playset, h('header', null, h('h2', null, 'Downloaded replays')), R.count ? [dl([['Replays', count(R.count)], ['Difficulties', count(R.levels)], ['Movement', `${fix(R.hours, 1)} hours`], ['Full combos', count(R.fc)]]), h('h3', null, 'Replays by accuracy'), bars(R.accs, R.accs.map((_, i) => i ? `${89 + i}%` : '<90%'), {every: 2}), h('div', {class: 'row clearset'}, h('button', {class: 'quiet danger', disabled: !!d.running, onclick: async () => { if (await agree(`Remove all ${count(R.count)} downloaded replays? Trained models and maps stay. Getting the replays again takes as long as the first time.`)) api('train-clear/replays', undefined, 'POST').then(load).catch(oops); }}, 'Remove these replays'))] : h('p', {class: 'dim'}, d.maps ? `None yet. The step “${step('replays').name}” gets them.` : 'None yet. Get maps first, then replays of them.'));
     tail.textContent = d.tail.join('\n') || 'Nothing has run yet.'; tail.scrollTop = tail.scrollHeight;
     drawCurves(); return d;
   }

@@ -56,7 +56,7 @@ thead th:nth-child(2),tbody td:nth-child(2){background:#1b2740;color:var(--ink)}
 .yes::before,.no::before{display:inline-block;width:1.4em;font-weight:600}.yes::before{content:"✓";color:#4fc79a}.no::before{content:"✕";color:#ff7088}
 
 .download .wrap,.experimental .wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:64px;align-items:start}.how>p{margin-top:16px;color:var(--soft);max-width:46ch}
-.needs{margin-top:28px}.needs>div{display:grid;grid-template-columns:120px 1fr;padding:11px 0;border-top:1px solid var(--line)}.needs dt{color:var(--dim)}.needs dd{color:var(--soft)}
+.how h3{margin-top:36px}.how .btn{margin-top:20px}.needs{margin-top:28px}.needs>div{display:grid;grid-template-columns:120px 1fr;padding:11px 0;border-top:1px solid var(--line)}.needs dt{color:var(--dim)}.needs dd{color:var(--soft)}
 .term{background:var(--panel);border-radius:12px;padding:10px 24px 26px;min-width:0}.tabs{display:flex;gap:4px;margin:0 -14px 18px}.tabs button{border:0;background:none;color:var(--dim);height:48px;padding:0 14px;font-weight:600;font-size:18px;border-bottom:3px solid transparent}.tabs button:hover{color:var(--ink)}.tabs button[aria-selected=true]{color:var(--ink);border-color:var(--ink)}
 .code{position:relative;background:#0b0c0f;border-radius:8px;margin:0 0 16px}.code pre{padding:18px 20px;overflow-x:auto;font:500 16px/1.75 var(--code)}.code pre code{font:inherit}
 .copy{position:absolute;bottom:12px;right:12px;height:38px;min-width:76px;border:0;border-radius:7px;background:var(--ink);color:#111216;font-weight:600;font-size:15px}.copy:hover{background:#d5d9e4}

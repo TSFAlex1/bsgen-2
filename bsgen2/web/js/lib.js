@@ -35,6 +35,11 @@ export function toast(text, bad) {
   t.textContent = text; t.className = 'on' + (bad ? ' bad' : '');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', prefs.toast * (bad ? 2000 : 1000));
 }
+// a question before something can't be undone. The browser's own box may be blocked where the app is shown inside another page, as on Colab
+export const agree = ask => new Promise(done => {
+  const box = h('dialog', {class: 'sure', onclose: () => { done(box.returnValue === 'yes'); box.remove(); }}, h('form', {method: 'dialog'}, h('p', null, ask), h('div', {class: 'row'}, h('button', {value: 'no', class: 'quiet', autofocus: true}, 'Cancel'), h('button', {value: 'yes', class: 'primary'}, 'Yes'))));
+  document.body.append(box); box.showModal();
+});
 export const oops = e => { console.error(e); toast(e.message, true); };
 
 export const clock = s => { s = Math.max(0, Math.round(s || 0)); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${m}:${String(s % 60).padStart(2, '0')}`; };

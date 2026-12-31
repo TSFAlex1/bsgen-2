@@ -77,6 +77,6 @@ addEventListener('keydown', e => {
 });
 (async () => {
   $('#chip').hidden = true;
-  try { app.meta = await api('meta'); } catch (e) { fill($('#page'), h('div', {class: 'empty'}, h('h2', null, 'Can’t reach the app'), h('p', null, e.message))); return; }
+  try { app.meta = await api('meta'); document.documentElement.classList.toggle('colab', !!app.meta.colab); } catch (e) { fill($('#page'), h('div', {class: 'empty'}, h('h2', null, 'Can’t reach the app'), h('p', null, e.message))); return; }
   addEventListener('hashchange', route); route(); const said = store.get('said', null); if (said) { localStorage.removeItem('bsgen2.said'); toast(said); } gpu(); next(); let beat = 0; setInterval(() => { const busy = $('#chip').dataset.training; if (busy || !document.hidden && ++beat % 3 === 0) gpu(); }, 5000);
 })().catch(oops);

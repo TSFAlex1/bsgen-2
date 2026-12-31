@@ -55,7 +55,8 @@ def stage(name):
     return p
 
 
-def make(hosts, find, readable):
+def make(hosts, find, readable, framed=True):
+    """`framed`: only the app may show it. Not on Colab, where the app is itself inside Google's pages."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -64,7 +65,7 @@ def make(hosts, find, readable):
         if hosts and host not in hosts or not re.fullmatch(r"[\w.:\[\]-]+", host):
             return JSONResponse({"detail": "Unknown host."}, 403)
         r = await call_next(request)
-        r.headers["Content-Security-Policy"] = LOCAL.format(host)
+        r.headers["Content-Security-Policy"] = LOCAL.format(host) if framed else LOCAL.split("; frame-ancestors")[0]
         r.headers["Referrer-Policy"] = "no-referrer"
         r.headers.setdefault("Cache-Control", "no-cache")
         return r

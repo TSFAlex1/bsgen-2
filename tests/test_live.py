@@ -14,6 +14,7 @@ TIMED = [dict(key="minutes", label="Minutes", default=60, min=1, max=100)]
 
 
 class Step:
+    pid = 0  # no process of its own
     """A step that runs until the test lets it end."""
     def __init__(self): self.code = None
     def poll(self): return self.code

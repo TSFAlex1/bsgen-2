@@ -7,17 +7,17 @@ export default function preview({cover, onstate, bot, onplay, modes = []} = {}) 
   let mode = 'Standard'; // another game mode is only shown cut perfectly, the bot plays Standard
   const screen = h('div', {class: 'screen'}), bar = h('div', {class: 'under'}), box = h('section', {class: 'preview', 'aria-label': 'Map preview'}, screen, bar), wait = ms => new Promise(r => setTimeout(r, ms));
   let W = {state: 'none'}, shelf = 'library', bar0 = '', name = null, level = null, turn = 0, frame = null, shown = null, played = false, loaded = false, go = null; // go: null waits for Play, 'play' starts, 'still' opens paused at a moment
-  const here = () => `${location.protocol}//${location.hostname}:${W.relay}`, at = p => `${here()}/bsgen/${shelf}/${encodeURIComponent(name)}/${p}`;
+  const colab = () => W.relay === 'player', here = () => colab() ? location.origin + '/player' : `${location.protocol}//${location.hostname}:${W.relay}`, at = p => `${here()}/bsgen/${shelf}/${encodeURIComponent(name)}/${p}`;
   const hasMode = () => modes.some(m => m.there && m.name === mode && m.levels.includes(level));
   const link = () => { const q = new URLSearchParams(played ? {map: at('map.zip'), bsor: at('replay/' + W.replay.split('/').pop())} : {mapLink: at('map.zip'), difficulty: level, mode: hasMode() ? mode : 'Standard'}); return `${here()}/?${q}`; };
   const curtain = (...kids) => { shown = frame = null; loaded = false; fill(screen, cover && h('img', {class: 'back', src: cover(name, shelf), alt: '', onerror: e => e.target.remove()}), h('div', {class: 'curtain'}, kids)); onstate?.(); };
-  const say = m => frame?.contentWindow.postMessage({version: 1, ...m}, here());
+  const say = m => frame?.contentWindow.postMessage({version: 1, ...m}, new URL(here()).origin);
   function under() {
     const pick = (on, text, title) => h('button', {'aria-pressed': String(played === on), title, onclick: () => { if (played !== on) { played = on; go = null; bot || store.set('played', on); run(); } }}, text);
     const key = [name, level, shelf, played, !!frame, W.state, W.replay, W.part, W.relay, mode].join('|'); if (key === bar0) return; bar0 = key; // drawn again only when something changed, so a button keeps its focus
     fill(bar, h('div', {class: 'seg2', role: 'group', 'aria-label': 'How it is played'}, pick(false, 'Perfect', 'Every note is cut at its best'), pick(true, 'AI bot', 'By a model of how people play, with their timing and misses')),
       !played && modes.some(m => m.there) && h('select', {'aria-label': 'Game mode', onchange: e => { mode = e.target.value; go = go && 'play'; draw(); }}, [['Standard', 'Standard'], ...modes.filter(m => m.there).map(m => [m.name, m.label])].map(([value, t]) => h('option', {value, selected: value === mode}, t))),
-      h('div', {class: 'row'}, frame && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'),
+      h('div', {class: 'row'}, frame && !colab() && h('a', {href: link(), target: '_blank', rel: 'noopener'}, 'Open in a tab'),
         W.state === 'ready' && !bot && h('a', {href: `#replays/${shelf}/${encodeURIComponent(name)}/${level}`}, 'Statistics and pp'),
         W.state === 'ready' ? h('a', {class: 'button', href: W.replay, download: '', title: 'The bot’s replay of this difficulty as a .bsor file'}, icon(I.down, 16), 'Download replay')
           : W.state === 'playing' ? !played && h('span', null, `Making the replay, ${Math.round((W.part || 0) * 100)}%`)
@@ -29,7 +29,7 @@ export default function preview({cover, onstate, bot, onplay, modes = []} = {}) 
     else if (!played || W.state === 'ready') {
       const to = link();
       if (!go) curtain(h('button', {class: 'playbig', 'aria-label': played ? 'Play the replay' : 'Play the map', onclick: () => { go = 'play'; draw(); }}, icon(I.play, 30)), h('p', null, played ? 'The replay is ready' : 'Every note cut at its best'));
-      else if (shown !== to) { shown = to; loaded = false; frame = h('iframe', {src: `${to}&autoplay=${go === 'play'}`, title: 'Map preview', allow: 'autoplay; fullscreen'}); fill(screen, frame); onstate?.(); }
+      else if (shown !== to) { shown = to; loaded = false; frame = h('iframe', {src: `${to}&autoplay=${go === 'play'}`, title: 'Map preview', allow: 'autoplay; fullscreen'}); fill(screen, frame, h('p', {class: 'loading', role: 'status'}, 'Loading the preview')); onstate?.(); }
     } else if (W.state === 'failed') curtain(h('b', null, 'The replay didn’t work'), h('p', null, W.error), h('button', {onclick: () => run(true)}, 'Try again'));
     else if (W.state === 'none') curtain(h('b', null, 'No replay yet'), h('p', null, 'The bot plays this difficulty once, the way people play. After that you can watch and download it.'), h('button', {onclick: () => run(true)}, 'Make the replay'));
     else curtain(h('b', null, W.waiting ? 'Waiting for the replay before it' : 'Playing the map'), h('p', null, W.left != null ? `${about(W.left)} left` : W.part ? `${Math.round(W.part * 100)}% done` : 'A model of how people play makes a replay of it once.'), h('div', {class: 'bar'}, h('i', {style: {width: (W.part || 0) * 100 + '%'}})));
@@ -55,6 +55,7 @@ export default function preview({cover, onstate, bot, onplay, modes = []} = {}) 
     if (!frame || e.source !== frame.contentWindow || !/^replayx:/.test(e.data?.type || '')) return;
     if (e.data.type !== 'replayx:state') return;
     const was = loaded; loaded = e.data.status === 'ready';
+    if (loaded || e.data.status === 'error') screen.querySelector('.loading')?.remove();
     if (loaded && next != null) { say({type: 'replayx:transport', transport: {time: next}}); next = null; }
     if (was !== loaded) { onstate?.(); if (loaded) reached(); }
   };

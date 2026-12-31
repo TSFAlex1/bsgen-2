@@ -1,4 +1,4 @@
-import {fill, $, h, api, oops, toast, bytes, count, fix, store, prefs, icon, I} from './lib.js';
+import {fill, $, h, api, oops, agree, toast, bytes, count, fix, store, prefs, icon, I} from './lib.js';
 import {GROUPS, DEFS, read, set, play, mayNotify, awake} from './prefs.js';
 
 const TABS = {howto: ['How to use', 'From a song to a map in your game, step by step.'], settings: ['Settings', 'For the whole app. Settings for a map are in the studio, and those for training on the Train page.'], about: ['About', 'What this is, how it works and what it sends where.']};
@@ -24,7 +24,7 @@ async function settings(root, app, at) {
   }
   const redraw = d => { const old = rows[d.key], n = control(d); old.replaceWith(n); return n; };
   function control(d) {
-    const id = 'app-' + d.key, v = value(d), row = h('div', {class: 'set is-' + d.type, 'data-find': `${d.label} ${d.help}`.toLowerCase()});
+    const id = 'app-' + d.key, v = value(d), row = h('div', {class: 'set is-' + d.type + (['game_folder', 'game_copy', 'open_browser', 'port'].includes(d.key) ? ' athome' : ''), 'data-find': `${d.label} ${d.help}`.toLowerCase()});
     const again = focus => { const n = redraw(d); if (focus) $('input:checked,input,select', n)?.focus(); };
     const save = async x => { try { await put(d, x); row.classList.toggle('changed', value(d) !== d.default); if (d.key === 'game_folder') { again(); redraw(DEFS.game_copy); } return true; } catch (e) { oops(e); again(true); } };
     const reset = h('button', {class: 'reset', title: 'Back to the default', 'aria-label': `Reset ${d.label}`, onclick: async () => { if (await save(d.default)) again(true); }}, icon(I.redo, 14));
@@ -48,7 +48,7 @@ async function settings(root, app, at) {
   const doing = (label, help, ...how) => h('div', {class: 'set', 'data-find': `${label} ${help}`.toLowerCase()}, h('div', {class: 'what'}, h('div', null, h('label', null, label)), h('p', null, help)), h('div', {class: 'how'}, how));
   const btn = (label, go, bad) => h('button', {class: 'quiet' + (bad ? ' danger' : ''), onclick: async () => { try { await go(); } catch (e) { oops(e); } }}, label);
   const sizes = api('system').catch(() => ({})), size = what => { const o = h('output', {class: 'waiting'}, '…'); sizes.then(s => { o.textContent = bytes(s[what]); }); return o; };
-  const place = (label, help, what) => doing(label, help, size(what), btn('Open folder', () => api('options/show/' + what, {})));
+  const place = (label, help, what) => doing(label, help, size(what), h('span', {class: 'athome'}, btn('Open folder', () => api('options/show/' + what, {}))));
   const reload = said => { store.set('said', said); location.reload(); };
 
   // everything one can set, as one file
@@ -63,9 +63,9 @@ async function settings(root, app, at) {
       reload('Settings loaded');
     } catch (x) { oops(x); } }});
   const save = () => { const d = {kind: 'bsgen2 settings', app: have, browser: Object.fromEntries(ALL.map(k => [k, store.get(k, null)]).filter(x => x[1] != null))}, a = h('a', {href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], {type: 'application/json'})), download: 'bsgen2-settings.json'}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
-  const forget = (keys, ask, said) => async () => { if (!confirm(ask)) return; if (keys.includes('prefs')) await api('options', O.defaults); keys.forEach(k => localStorage.removeItem('bsgen2.' + k)); reload(said); };
+  const forget = (keys, ask, said) => async () => { if (!await agree(ask)) return; if (keys.includes('prefs')) await api('options', O.defaults); keys.forEach(k => localStorage.removeItem('bsgen2.' + k)); reload(said); };
 
-  const uploads = doing('Songs you added', 'Copies the app works with. Maps you made keep their own.', size('uploads'), btn('Delete copies', async () => { if (!confirm('Delete the app’s copies of all songs you added? Your own files and finished maps stay.')) return; const r = await api('options/clear-songs', {}); app.song = null; $('output', uploads).textContent = 'None left'; toast(`Freed ${bytes(r.freed)}`); }, true));
+  const uploads = doing('Songs you added', 'Copies the app works with. Maps you made keep their own.', size('uploads'), btn('Delete copies', async () => { if (!await agree('Delete the app’s copies of all songs you added? Your own files and finished maps stay.')) return; const r = await api('options/clear-songs', {}); app.song = null; $('output', uploads).textContent = 'None left'; toast(`Freed ${bytes(r.freed)}`); }, true));
   const extra = [
     {id: 'disk', title: 'Disk space', note: `${bytes(S.disk_free)} free. Everything is in ${S.home}`, items: [place('Library', 'Your maps, with their replays and reports. Delete them one by one on the Library page.', 'library'), uploads, place('Trained models', 'Delete saved ones on the Models page.', 'runs'), place('Training set', 'Maps, prepared for training. Remove them on the Train page.', 'dataset')]},
     {id: 'backup', title: 'Back up and reset', items: [doing('Save all settings', 'The app’s, the studio’s and the training ones, in one file. Models are exported on the Models page.', btn('Save to a file', save), bring, h('label', {class: 'button quiet', for: 'bring'}, 'Load a file')),
@@ -143,7 +143,7 @@ async function about(root, app) {
   const ready = () => stage('Update', 'Updating. This can take a minute…', async () => { const r = await api('update', {}); listed(r.news); updated(); }, true);
   const updated = () => { said.textContent = 'Updated. Restart the app to use it. Until then, nothing new can be started.'; stage('Restart', 'Restarting…', async () => { const r = await api('restart', {}); await back(r); }, true); };
   async function back({id, port}) {
-    const to = new URL(location.href), same = String(port) === location.port, t0 = Date.now(); to.port = port;
+    const to = new URL(location.href), same = !!app.meta.colab || String(port) === location.port, t0 = Date.now(); to.port = port;
     for (;;) {
       await new Promise(f => setTimeout(f, 1000)); if (!said.isConnected) return;
       try { if (same) { if ((await (await fetch('api/alive', {cache: 'no-store'})).json()).id === id) continue; } else await fetch(new URL('/api/alive', to), {mode: 'no-cors', cache: 'no-store'});
@@ -165,7 +165,7 @@ async function about(root, app) {
       h('div', {class: 'stack'},
         panel('What patterns mean', 'Training teaches the map model these. While it writes, surprise resets are blocked, and every map is read again at the end. SS is ScoreSaber’s criteria, BL is BeatLeader’s.', table(['Not allowed', 'Where it says so'], A.patterns.map(p => [p.name, p.ref || 'Neither site; our own rule']))),
         panel('Models in use', null, table(['Model', 'Version', 'What it does'], M.models.map(m => [m.name, now(m), m.does])), h('p', {class: 'under-table'}, h('a', {href: '#models'}, 'Change them on the Models page'))))),
-    panel('What goes over the internet', 'Songs, maps, replays and models are never uploaded. There is no account and nothing is counted. As with any website, these see your IP address.', table(['Where', 'When', 'What it’s told'], SENT)),
+    panel('What goes over the internet', 'Songs, maps, replays and models are never uploaded. There is no account and nothing is counted. As with any website, these see your IP address.', app.meta.colab && h('p', null, 'You’re running it on Google Colab, so the songs you add and the maps you make are on Google’s computer, and in your Google Drive if you chose that.'), table(['Where', 'When', 'What it’s told'], SENT)),
     h('div', {class: 'trio two'}, A.sites.map(s => panel(`Left to ${s.name}’s judges`, 'What no program can check for you before a map is ranked.', h('ul', {class: 'plain'}, s.hand.map(x => h('li', null, x))), h('p', {class: 'under-table'}, away(s.url, `${s.name}’s criteria`))))),
     h('p', {class: 'dim'}, A.note),
     h('div', {class: 'trio two'}, h('div', {class: 'stack'}, panel('Words', null, words(WORDS)),

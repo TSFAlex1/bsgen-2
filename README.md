@@ -18,6 +18,22 @@ Windows: double-click `start.bat`. Linux:
 The first start installs everything into a `.venv` folder here and downloads the released bsgen 1.5 weights, then opens
 <http://127.0.0.1:7860>. It only listens on your own computer.
 
+## On Google Colab
+
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TSFAlex1/bsgen-2/blob/claude/dazzling-babbage-2qdcn5/BSGen2.ipynb)
+
+`BSGen2.ipynb` runs it on one of Google's computers, for when yours has no NVIDIA card. Choose a GPU under Runtime, Change runtime type, then run the cells from the top:
+
+1. **Set up** adds what Colab doesn't have. Tick *keep_on_my_drive* to keep maps, models and settings in your Google Drive; otherwise they're deleted when Google ends the session.
+2. **Make a map** in the notebook itself: choose a song, a preset, difficulties and stars, and the zip downloads.
+3. **Open the full app** below the cell, with everything it has here except what needs your own computer: adding maps to Beat Saber's folder and using your browser's YouTube login.
+
+Two more cells train the models and download all maps. On a free account without compute units use step 2: [Google's rules](https://research.google.com/colaboratory/faq.html) don't allow
+those to work mainly through a web page, which the full app is, and such a session can be ended without warning. How long a session lasts and which card you get is up to Google.
+YouTube often refuses Google's computers, so add the song as a file or add a `cookies.txt`. The songs you add are on Google's computer, and in your Drive if you chose that.
+
+The notebook only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch instead of a `.venv`, and `--colab` puts the preview at the app's own address, because Google gives every port a separate one.
+
 ## What the app does
 
 - **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
