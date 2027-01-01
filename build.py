@@ -14,7 +14,7 @@ import markdown
 ROOT = Path(__file__).parent
 PAGES, SITE = ROOT / "pages", ROOT / "site"
 HOME = "https://wiki.bsgen2.beatvault.co.uk/"
-NAV = [("Start", ["index", "install", "first-map", "colab"]),
+NAV = [("Start", ["index", "install", "first-map", "quest", "colab"]),
        ("Make maps", ["studio", "difficulties", "style", "follow", "practice", "modes", "queue", "youtube", "settings"]),
        ("After it's made", ["report", "change-a-map", "replays", "library", "publish"]),
        ("Train", ["models", "training", "training-data"]),

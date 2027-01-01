@@ -64,7 +64,7 @@ It only listens on your own computer. To use it from a phone, see [Phone and Que
 
 ## Google Colab
 
-No graphics card? See [Google Colab](colab).
+No graphics card? See [Google Colab](colab). For a Quest 3 or 3S there is [an app](quest).
 
 ## Update
 

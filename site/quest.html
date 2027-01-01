@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quest app · BSGen 2 wiki</title>
+<meta name="description" content="Run BSGen 2 inside a Quest 3 or 3S, without a PC.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/quest">
+<meta property="og:title" content="Quest app · BSGen 2 wiki">
+<meta property="og:description" content="Run BSGen 2 inside a Quest 3 or 3S, without a PC.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="quest" aria-current=page>Quest app</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Quest app</h1>
+<p>The Quest app is the full BSGen 2 in the headset itself. A small Linux with Python runs the same scripts as on a PC, and the window shows the same page.</p>
+<div class="admonition warning">
+<p class="admonition-title">This is a test version</p>
+<p>It was tested in an emulator with Android's restrictions, and <strong>not on a real headset yet</strong>. If something doesn't work, open the log on the loading screen and <a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2/issues">report it</a>.</p>
+</div>
+<h2 id="install-it">Install it</h2>
+<ol>
+<li>Turn on developer mode for your headset in the Meta Horizon app on your phone.</li>
+<li>Download <a rel="noopener" href="https://bsgen2.beatvault.co.uk/BSGen-2-Quest.apk">BSGen-2-Quest.apk</a>.</li>
+<li>Install it with <a rel="noopener" href="https://sidequestvr.com/">SideQuest</a>, or with <code>adb install BSGen-2-Quest.apk</code>.</li>
+<li>In the headset, open the app library, choose <strong>Unknown Sources</strong> and start <strong>BSGen 2</strong>.</li>
+<li>Allow it to save files. It needs that for Downloads and for the game's folder.</li>
+</ol>
+<p>The first start shows each step while it sets itself up: it unpacks Linux and Python, then downloads the app, PyTorch and the models, about 1.3 GB in total. Keep the headset on its charger and the window open. You need about 4.5 GB of free space. If a step fails, <strong>Try again</strong> goes on with that step.</p>
+<h2 id="starting-and-stopping">Starting and stopping</h2>
+<ul>
+<li>Closing the window stops the app and everything it started.</li>
+<li>Switching to another app doesn't stop it, so a map goes on. The headset may still end it when a game needs the memory.</li>
+<li>Updates are under <strong>More, About</strong>, as on a PC. A new APK is only needed when the page says so.</li>
+</ul>
+<h2 id="maps-in-the-game">Maps in the game</h2>
+<p>Maps you download land in the headset's <strong>Downloads</strong> folder. With a modded Beat Saber, the app finds SongCore's folder, so <strong>Add to Beat Saber</strong> on a map's page works. The game reads new maps when it starts.</p>
+<h2 id="the-graphics-chip">The graphics chip</h2>
+<p>PyTorch can't use a Quest's graphics chip. The map model's slowest part can: it was written again for Vulkan, and runs through Mesa's open driver. The first start tests both and keeps the chip only if its answers match PyTorch's and it's faster. <strong>More, System</strong> shows the result. Everything else runs on the processor. If the chip stops while a map is made, the processor goes on with that map.</p>
+<h2 id="what-is-different-there">What is different there</h2>
+<ul>
+<li>Maps take much longer than on a PC with an NVIDIA card. Start with one difficulty and a short song.</li>
+<li>Training isn't practical. Train on a PC, export the model and <a href="models">import it</a> in the headset.</li>
+<li>The app stays in the headset's memory while it's open, so close it before you play something heavy.</li>
+</ul>
+<h2 id="remove-it">Remove it</h2>
+<p>Uninstalling the app deletes everything in it: maps, models and settings. Save what you want to keep first.</p>
+<div class="near"><a class="prev" href="first-map"><span>Before</span>Your first map</a><a class="next" href="colab"><span>Next</span>Google Colab</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/quest.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#install-it">Install it</a></li><li><a href="#starting-and-stopping">Starting and stopping</a></li><li><a href="#maps-in-the-game">Maps in the game</a></li><li><a href="#the-graphics-chip">The graphics chip</a></li><li><a href="#what-is-different-there">What is different there</a></li><li><a href="#remove-it">Remove it</a></li></ul></nav>
+</div>
+</body>
+</html>
