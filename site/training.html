@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Train your own model · BSGen 2 wiki</title>
+<meta name="description" content="Train BSGen 2 on human maps with one button, and what to expect from it.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/training">
+<meta property="og:title" content="Train your own model · BSGen 2 wiki">
+<meta property="og:description" content="Train BSGen 2 on human maps with one button, and what to expect from it.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training" aria-current=page>Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Train your own model</h1>
+<p>You don't have to train. The app makes maps without it. Training teaches the models from maps by people that you choose, and it needs an NVIDIA card.</p>
+<p><img alt="The training page with its filters" src="shots/train.webp" loading="lazy" /></p>
+<h2 id="start">Start</h2>
+<ol>
+<li>Look at the <strong>System</strong> page to see whether your card can be used.</li>
+<li>On the <strong>Train</strong> page, choose which <a href="training-data">maps to learn from</a>. The defaults are good.</li>
+<li>Choose how long, and press <strong>Train everything</strong>.</li>
+</ol>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Plan</th>
+<th>Maps</th>
+<th>What it's for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Evening</td>
+<td>1,000</td>
+<td>A first try, about 6 hours on a laptop RTX 4060</td>
+</tr>
+<tr>
+<td>Night</td>
+<td>3,000</td>
+<td>A good balance</td>
+</tr>
+<tr>
+<td>Weekend</td>
+<td>8,000</td>
+<td>Many more maps</td>
+</tr>
+<tr>
+<td>All out</td>
+<td>12,000</td>
+<td>About five days on that card, before extra goes</td>
+</tr>
+</tbody>
+</table></div>
+<p>The time left is a guess at first. After one run it comes from your computer's own speed. The browser can be closed, but the app has to stay open. You can also <a href="queue">start it at night</a>, after your maps.</p>
+<h2 id="the-steps">The steps</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Get human maps</td>
+<td>Downloads the best-rated maps that pass the filters, reads them and deletes the zips</td>
+</tr>
+<tr>
+<td>Train the rhythm model</td>
+<td>Learns when notes come</td>
+</tr>
+<tr>
+<td>Train the map model</td>
+<td>Learns where notes go. The biggest model, so it takes the longest</td>
+</tr>
+<tr>
+<td>Train on whole phrases</td>
+<td>Learns to prefer the 32 beats a person mapped over the 32 it wrote itself. A round is only kept if it helped</td>
+</tr>
+<tr>
+<td>Get replays of people</td>
+<td>Downloads how people on BeatLeader played the maps you have</td>
+</tr>
+<tr>
+<td>Train the replay model</td>
+<td>Learns to play maps. Done once, unless you tick "Train again"</td>
+</tr>
+<tr>
+<td>Check the trained models</td>
+<td>Only needed if you stopped a step early</td>
+</tr>
+<tr>
+<td>Write drafts for the critic, train the critic</td>
+<td>Only for the critic, which is off</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="while-it-runs">While it runs</h2>
+<ul>
+<li><strong>After this step</strong>: go on, train this model once more, or stop.</li>
+<li><strong>This step</strong>: pause and resume, add 15 minutes or an hour, finish early, or skip it.</li>
+<li><strong>Rules</strong>: how many extra goes a model gets, when to end a step that no longer gets better, the most time for everything, and what happens when a step fails.</li>
+</ul>
+<p>A pause frees the graphics card's processor, but not its memory. If you close the app, the step ends. The rhythm and map models can go on from their last save with <strong>Carry on</strong>.</p>
+<h2 id="is-it-better-than-bsgen-153">Is it better than bsgen 1.5.3?</h2>
+<p>The app tests that for you, and it's strict:</p>
+<ul>
+<li>Your model and the original both write <strong>new songs</strong> that neither training nor picking has seen. Whoever ends up closer to what people mapped wins, and only a clear win counts.</li>
+<li>Weights part of the way between the original and your model are tried too, because training makes a model better at some things and worse at others.</li>
+<li>If it isn't clearly better, it's trained again, up to twice. Each extra test has to clear a higher bar, since more tests are more chances to be lucky.</li>
+<li>When training is over, the page says how close each model came and how many more tries are worth it.</li>
+</ul>
+<p>Until a model wins, the app keeps using the original. <strong>Nobody can promise that yours will win.</strong> More varied maps and more time help most; more of the same maps help least.</p>
+<div class="admonition note">
+<p class="admonition-title">Has it been done?</p>
+<p>The map model hasn't been retrained by the makers of this app, because that needs a graphics card they didn't have. A retrained rhythm model wasn't better, so it isn't included.</p>
+</div>
+<h2 id="less-memory">Less memory</h2>
+<p>The defaults are meant for 8 GB. If memory runs out, a batch that doesn't fit is split by itself. Close games while training.</p>
+<div class="near"><a class="prev" href="models"><span>Before</span>Models</a><a class="next" href="training-data"><span>Next</span>Maps to learn from</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/training.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#start">Start</a></li><li><a href="#the-steps">The steps</a></li><li><a href="#while-it-runs">While it runs</a></li><li><a href="#is-it-better-than-bsgen-153">Is it better than bsgen 1.5.3?</a></li><li><a href="#less-memory">Less memory</a></li></ul></nav>
+</div>
+</body>
+</html>

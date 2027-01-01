@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preview and replays · BSGen 2 wiki</title>
+<meta name="description" content="Watch a map in the browser, and let the bot play it.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/replays">
+<meta property="og:title" content="Preview and replays · BSGen 2 wiki">
+<meta property="og:description" content="Watch a map in the browser, and let the bot play it.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays" aria-current=page>Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Preview and replays</h1>
+<h2 id="the-preview">The preview</h2>
+<p>A finished map plays in the Studio and at the top of its report, in <a rel="noopener" href="https://github.com/BeatLeader/BeatLeader-Replayer">BeatLeader's replayer</a>. The app has its own copy, so maps open straight from your computer and nothing is looked up on BeatSaver.</p>
+<ul>
+<li><strong>Perfect</strong> cuts every note at its best.</li>
+<li><strong>AI bot</strong> plays it the way people do, mistakes included.</li>
+<li>Nothing starts before you press Play.</li>
+</ul>
+<p>It needs a browser with WebGPU: a current Chrome or Edge, with graphics acceleration on. The game's stages come from BeatLeader the first time one is needed and are then kept.</p>
+<h2 id="the-replays-page">The Replays page</h2>
+<p>For letting the bot play any map. Type a BeatSaver key (<code>25f</code>, <code>!bsr 25f</code> or the map's address) or upload zips, then pick a difficulty. Maps added here stay out of your library.</p>
+<p><img alt="Statistics of a replay: accuracy, combo and accuracy through the song" src="shots/stats.webp" loading="lazy" /></p>
+<p><strong>Download replay</strong> saves a <code>.bsor</code> file, which BeatLeader's site can open.</p>
+<h2 id="statistics">Statistics</h2>
+<p>Score, accuracy, combo and mistakes, what each hand earned before, after and at the centre of its cuts, timing, accuracy through the song, cuts by place and direction, and how the body moved. Click a mistake to jump to it.</p>
+<h2 id="if-a-person-had-set-this-score">If a person had set this score</h2>
+<p>The pp it would earn on BeatLeader and ScoreSaber: as it is, as a full combo, and at any other accuracy.</p>
+<p>This is only shown for difficulties that are <strong>ranked</strong> on that site. The ratings come from both sites, asked for by the map's hash and at most six hours old. Nothing is estimated, so maps you made show no pp.</p>
+<div class="admonition warning">
+<p class="admonition-title">The bot's replays aren't scores</p>
+<p>Don't submit them. In the app the player is always "BSGen bot". A downloaded file also names a BeatLeader profile, which BeatLeader's own site shows. You choose it under More → Settings → Maps.</p>
+</div>
+<h2 id="the-bot">The bot</h2>
+<p>It is a model trained on replays of real people from BeatLeader. <a href="training">Training</a> can make a new one on your computer.</p>
+<div class="near"><a class="prev" href="change-a-map"><span>Before</span>Change a map</a><a class="next" href="library"><span>Next</span>Library and the game</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/replays.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#the-preview">The preview</a></li><li><a href="#the-replays-page">The Replays page</a></li><li><a href="#statistics">Statistics</a></li><li><a href="#if-a-person-had-set-this-score">If a person had set this score</a></li><li><a href="#the-bot">The bot</a></li></ul></nav>
+</div>
+</body>
+</html>

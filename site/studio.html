@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Studio · BSGen 2 wiki</title>
+<meta name="description" content="Where maps are made: songs, difficulties, presets and the queue.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/studio">
+<meta property="og:title" content="The Studio · BSGen 2 wiki">
+<meta property="og:description" content="Where maps are made: songs, difficulties, presets and the queue.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio" aria-current=page>The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>The Studio</h1>
+<p>The Studio has three parts: the song at the top, the difficulties and settings below it, and the order with the big button at the side.</p>
+<p><img alt="The studio with a song, five difficulties on automatic stars and the settings" src="shots/studio.webp" loading="lazy" /></p>
+<h2 id="add-a-song">Add a song</h2>
+<ul>
+<li><strong>A file</strong>: MP3, OGG, WAV, FLAC or M4A. Drop it anywhere on the page.</li>
+<li><strong>A YouTube link</strong>: the app gets the audio. See <a href="youtube">YouTube</a> if it refuses.</li>
+<li><strong>Several files or a playlist link</strong>: they're made one after another with the same settings. See <a href="queue">Many songs</a>.</li>
+<li><strong>A map zip</strong> opens its <a href="report">report</a> instead.</li>
+</ul>
+<p>The app reads title, artist and cover from the file, finds the <a href="tempo">tempo</a>, and guesses the stars the song suits. All of it can be changed.</p>
+<h2 id="presets">Presets</h2>
+<p>A preset sets a handful of settings at once. You can still change any of them afterwards.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Preset</th>
+<th>For</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Balanced</td>
+<td>A bit of everything. The default</td>
+</tr>
+<tr>
+<td>ScoreSaber, BeatLeader</td>
+<td>Following that site's <a href="ranked">ranking criteria</a> as far as a program can</td>
+</tr>
+<tr>
+<td>Tech</td>
+<td>Angles and crossovers</td>
+</tr>
+<tr>
+<td>Speed</td>
+<td>Streams and fast swings</td>
+</tr>
+<tr>
+<td>Accuracy</td>
+<td>Slow, centred, precise</td>
+</tr>
+<tr>
+<td>Dance</td>
+<td>Flow, walls and movement</td>
+</tr>
+<tr>
+<td>Wild</td>
+<td>Surprising and risky</td>
+</tr>
+<tr>
+<td>Quick draft</td>
+<td>A first look in the least time: one draft, one try, simple lights</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="the-order-at-the-side">The order at the side</h2>
+<p>It sums up what will be made and how long it should take. The estimate learns from the maps your computer already made.</p>
+<p><strong>Only the map</strong> or <strong>Map and replays</strong> decides whether the bot also plays each difficulty right away. Without replays the map is done sooner, and the bot can play it any time later.</p>
+<p>Below the button are your own cover, resetting all settings, the songs that wait, and <a href="queue">starting later</a>.</p>
+<h2 id="while-it-works">While it works</h2>
+<p>The page shows the stage and the time left, and <strong>Stop</strong> ends it. You can add more songs: they wait in line. Maps are made one song at a time, and not while a model is training.</p>
+<p>When it's done, the map plays right there, and its <a href="report">report</a> is one click away.</p>
+<div class="near"><a class="prev" href="colab"><span>Before</span>Google Colab</a><a class="next" href="difficulties"><span>Next</span>Difficulties and your level</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/studio.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#add-a-song">Add a song</a></li><li><a href="#presets">Presets</a></li><li><a href="#the-order-at-the-side">The order at the side</a></li><li><a href="#while-it-works">While it works</a></li></ul></nav>
+</div>
+</body>
+</html>

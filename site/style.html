@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Style, mappers and your taste · BSGen 2 wiki</title>
+<meta name="description" content="Steer maps towards a style, a mapper from BeatSaver, a mix of mappers, or your own edits.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/style">
+<meta property="og:title" content="Style, mappers and your taste · BSGen 2 wiki">
+<meta property="og:description" content="Steer maps towards a style, a mapper from BeatSaver, a mix of mappers, or your own edits.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style" aria-current=page>Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Style, mappers and your taste</h1>
+<h2 id="the-four-styles">The four styles</h2>
+<p><strong>Acc</strong>, <strong>Tech</strong>, <strong>Midspeed</strong> and <strong>Speed</strong> are sliders. You can mix them. Tech leans on angles and crossovers, Speed on streams, Acc on slow centred cuts, Midspeed on flow.</p>
+<p>They also settle songs that can be counted at two tempos: Tech takes the slower count, Speed the faster one.</p>
+<h2 id="map-like-somebody">Map like somebody</h2>
+<p>Press <strong>Pick a mapper</strong> under <strong>Map like</strong> and search for anybody on BeatSaver with at least a few maps.</p>
+<p>The app reads up to 20 of their best liked maps in a few seconds: where they put notes and how one leads to the next, how dense and technical they map, and how many walls and bombs they use. That steers the map model.</p>
+<p><strong>How much like them</strong> says how far. Above 100% the habits get stronger, and the patterns more often odd.</p>
+<p>It borrows habits. It doesn't copy maps, and it doesn't put their name on yours.</p>
+<div class="admonition note">
+<p class="admonition-title">How well it works</p>
+<p>On six songs, the map's mix of places and cuts came closer to the chosen mapper's in 6 of 6 for one mapper and 5 of 6 for another. Whether a player would recognise them hasn't been tested.</p>
+</div>
+<h2 id="mix-mappers">Mix mappers</h2>
+<p>Press <strong>Mix in another</strong> to add up to four. Each has a slider, and together they always make 100%. Moving one takes from the others.</p>
+<p>To keep a mix, type a name and press <strong>Save this mix</strong>. It then shows up under <strong>Your mixes</strong>.</p>
+<p>A mix takes the shared habits of everyone in it, weighted by their percentages. A pattern one of them never uses becomes rarer, even if the others like it. So mixing two very different mappers gives something in between rather than parts by each of them.</p>
+<p>On the command line, a mix looks like this:</p>
+<pre><code class="language-bash">python -m bsgen.generate --audio song.mp3 --stars 8 --mapper &quot;First #123 @60 + Second #456 @40&quot;
+</code></pre>
+<h2 id="your-own-taste">Your own taste</h2>
+<p>Whenever you change notes in the <a href="change-a-map">editor</a>, have a part written again, or undo one of these, the app compares the map before and after. It counts which moves of each hand went away and which took their place. Later maps then use less of what you removed and more of what you put in.</p>
+<ul>
+<li><strong>Your own taste</strong> in the studio sets how much this counts. At 0%, maps are made as if you had never changed one.</li>
+<li>The <strong>Models</strong> page shows what was learned, in words, with a button to forget it all.</li>
+<li>A single edit says little. It takes the same change several times before a pattern gets clearly rarer.</li>
+<li>Only maps made by the app count, and <strong>Fix weak spots</strong> doesn't, because that isn't your choice.</li>
+<li>It stays on your computer, in <code>workspace/taste.json</code>.</li>
+</ul>
+<div class="admonition note">
+<p class="admonition-title">How well it works</p>
+<p>Somebody who moves every top-row note down was simulated. After learning from three of their maps, notes in the top row of the other songs fell from 14-26% to 5-8%, in every song tried. Moving crossed notes back worked less well: from 18-25% to 14-26%. Such a strong, one-sided taste also cost some quality: the weighted flaws in 100 swings rose from 0.5 to 3.7, before weak spots are written again. Maps by people have 6.1. If maps get strange, lower the setting or forget what was learned.</p>
+</div>
+<div class="near"><a class="prev" href="difficulties"><span>Before</span>Difficulties and your level</a><a class="next" href="follow"><span>Next</span>Follow one sound</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/style.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#the-four-styles">The four styles</a></li><li><a href="#map-like-somebody">Map like somebody</a></li><li><a href="#mix-mappers">Mix mappers</a></li><li><a href="#your-own-taste">Your own taste</a></li></ul></nav>
+</div>
+</body>
+</html>

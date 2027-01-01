@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ranked rules · BSGen 2 wiki</title>
+<meta name="description" content="Making a map by BeatLeader&#x27;s or ScoreSaber&#x27;s ranking criteria.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/ranked">
+<meta property="og:title" content="Ranked rules · BSGen 2 wiki">
+<meta property="og:description" content="Making a map by BeatLeader&#x27;s or ScoreSaber&#x27;s ranking criteria.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked" aria-current=page>Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Ranked rules</h1>
+<p>Set <strong>Make it by the rules of</strong> to BeatLeader or ScoreSaber, or use one of the two presets. Then the app:</p>
+<ul>
+<li>keeps 1.5 s free at the start and 2 s at the end, adding silence to the song if needed</li>
+<li>moves or turns notes that clash with the other hand, sit parallel in one swing or ask for two angles at once</li>
+<li>removes bombs in a swing's way, bad walls, bad arcs, and chains (all of them for ScoreSaber, badly placed ones for BeatLeader)</li>
+<li>keeps the names plain, moves remix and cover tags to the sub name, and makes sure there are enough lights</li>
+<li>for ScoreSaber, adds the easier difficulties the song's length calls for</li>
+</ul>
+<p>The <a href="report">report</a> then shows every rule as broken, worth a look or fine, with its place in the criteria.</p>
+<div class="admonition warning">
+<p class="admonition-title">Passing is not a promise</p>
+<p>People decide what gets ranked. They judge how the map fits the music, its emphasis, its variety and its metadata.</p>
+</div>
+<h2 id="maps-made-by-ai">Maps made by AI</h2>
+<p>No rule about maps made by a model was found on either site. Ask the staff before you submit one, and say how it was made. BeatLeader doesn't rank songs that are AI-generated themselves.</p>
+<h2 id="what-only-people-can-check">What only people can check</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>BeatLeader</th>
+<th>ScoreSaber</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Every note is within 12 ms of a sound chosen for good reason (R2)</td>
+<td>Every note sits on a clear sound, with no made-up rhythms (R.3.B, R.3.D)</td>
+</tr>
+<tr>
+<td>BPM and grid match the song (R1.A)</td>
+<td>BPM and offset match the song (R.3.A)</td>
+</tr>
+<tr>
+<td>Names follow the official metadata (R11)</td>
+<td>Names follow the official metadata (R.4)</td>
+</tr>
+<tr>
+<td>Resets fit something in the music (R5.C)</td>
+<td>Patterns fit the music's strength and stay consistent (G.1.E)</td>
+</tr>
+<tr>
+<td>Nothing obscene in the cover, text or objects (R11)</td>
+<td>Nothing explicit in the cover or text (R.6.D)</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="where-the-rules-come-from">Where the rules come from</h2>
+<p>ScoreSaber's are from its <a rel="noopener" href="https://wiki.scoresaber.com/ranking/criteria/mapping-criteria.html">wiki</a>, read in December 2026. <a rel="noopener" href="https://beatleader.wiki/en/ranking/rules/criteria">BeatLeader's current page</a> could only be read through search excerpts, with gaps filled from its <a rel="noopener" href="https://github.com/BeatLeader/Ranking-Criteria/wiki">2022 wiki</a>. Rules marked "(2022)" are from there, so check those against the site.</p>
+<div class="near"><a class="prev" href="tempo"><span>Before</span>Tempo and timing</a><a class="next" href="results"><span>Next</span>Is it better than the others?</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/ranked.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#maps-made-by-ai">Maps made by AI</a></li><li><a href="#what-only-people-can-check">What only people can check</a></li><li><a href="#where-the-rules-come-from">Where the rules come from</a></li></ul></nav>
+</div>
+</body>
+</html>

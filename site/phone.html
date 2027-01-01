@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phone and Quest · BSGen 2 wiki</title>
+<meta name="description" content="Add songs and download maps from a phone, tablet or Quest while your computer does the work.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/phone">
+<meta property="og:title" content="Phone and Quest · BSGen 2 wiki">
+<meta property="og:description" content="Add songs and download maps from a phone, tablet or Quest while your computer does the work.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone" aria-current=page>Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Phone and Quest</h1>
+<p>Your computer can let other devices in the same Wi-Fi add songs, watch them being made and download the maps. It's off until you turn it on.</p>
+<h2 id="turn-it-on">Turn it on</h2>
+<ol>
+<li>On the computer, open <strong>More → Settings → Phone and Quest</strong> and turn on <strong>Let other devices in</strong>.</li>
+<li>If Windows asks about its firewall, allow <strong>private networks</strong>.</li>
+<li>Scan the code with the phone's camera. In the Quest's browser, type the address and then the six digits.</li>
+</ol>
+<p>The device stays let in for 90 days after you last used it. <strong>Remove</strong> next to its name ends that.</p>
+<p><img alt="The setting with a QR code, an address and a six-digit code" src="shots/phone-on.webp" loading="lazy" /></p>
+<h2 id="what-a-device-can-do">What a device can do</h2>
+<p>It can add a song or a YouTube link, choose how hard the map should be and which preset to use, follow the progress, stop a map, and download any map in your library.</p>
+<p>It can't reach anything else: no settings, no training, no folders, no deleting. The 3D preview isn't part of it either, because that needs the computer.</p>
+<div class="narrow">
+<p><img alt="The page on a phone: a song, how hard, and the maps" src="shots/phone.webp" loading="lazy" /></p>
+</div>
+<h2 id="on-quest">On Quest</h2>
+<p>Maps are downloaded as zips by the Quest's browser. Putting them in the game still needs the mod or tool you use for custom songs; the app can't do that from outside.</p>
+<h2 id="how-safe-is-it">How safe is it?</h2>
+<ul>
+<li>Every device needs the code once. A code works for one device, and after eight wrong tries there is a new one and a minute's wait.</li>
+<li>Only addresses inside your own network get an answer, and websites can't send requests to it.</li>
+<li>The connection isn't encrypted. Use it in networks you trust, such as at home, and not in a café.</li>
+<li>It runs as a server of its own beside the app, so the app itself still only listens on your computer.</li>
+</ul>
+<h2 id="it-doesnt-open">It doesn't open</h2>
+<ul>
+<li>Both devices have to be in the same network. Guest networks often keep devices apart.</li>
+<li>Try the other addresses, if the page lists more than one. A VPN on either device can be in the way.</li>
+<li>On Windows, look under <strong>Allow an app through the firewall</strong> whether Python is allowed for private networks.</li>
+<li>The app has to be running on the computer, and the computer has to be awake.</li>
+</ul>
+<div class="near"><a class="prev" href="training-data"><span>Before</span>Maps to learn from</a><a class="next" href="app-settings"><span>Next</span>App settings</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/phone.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#turn-it-on">Turn it on</a></li><li><a href="#what-a-device-can-do">What a device can do</a></li><li><a href="#on-quest">On Quest</a></li><li><a href="#how-safe-is-it">How safe is it?</a></li><li><a href="#it-doesnt-open">It doesn't open</a></li></ul></nav>
+</div>
+</body>
+</html>

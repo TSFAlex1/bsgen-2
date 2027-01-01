@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Follow one sound · BSGen 2 wiki</title>
+<meta name="description" content="Put the notes on the vocals, drums, bass or melody, for the whole song or parts of it.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/follow">
+<meta property="og:title" content="Follow one sound · BSGen 2 wiki">
+<meta property="og:description" content="Put the notes on the vocals, drums, bass or melody, for the whole song or parts of it.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow" aria-current=page>Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Follow one sound</h1>
+<p>Usually the rhythm follows whatever stands out in the music. With <strong>Notes follow</strong>, under <strong>Rhythm</strong>, you choose what it listens to: <strong>Vocals</strong>, <strong>Drums</strong>, <strong>Bass</strong> or <strong>Melody</strong>.</p>
+<p><strong>In parts of the song</strong> changes it from one time to another, such as the vocals in the verse and the drums in the drop. Parts belong to one song, so they're cleared when you add another.</p>
+<p><img alt="The Rhythm settings with drums for the song and vocals in one part" src="shots/follow.webp" loading="lazy" /></p>
+<h2 id="what-happens">What happens</h2>
+<ol>
+<li>The song is split into four sounds by <a rel="noopener" href="https://github.com/facebookresearch/demucs">Hybrid Demucs</a>. Its 335 MB model is downloaded the first time.</li>
+<li>The rhythm model hears the chosen sound, with everything else turned down a lot.</li>
+<li>Where that sound is silent for more than two seconds, it hears the whole song, so there are no empty minutes.</li>
+<li>The notes are then placed as always.</li>
+</ol>
+<p>Splitting takes seconds on a graphics card. Without one, count on about half the length of the song. The result is kept for the last twelve songs, so a second map of the same song starts at once.</p>
+<h2 id="how-well-it-works">How well it works</h2>
+<p>It works best for drums, which have clear hits. Share of notes that land on a sound of the chosen kind, in short clips:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>Whole song</th>
+<th>Following it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Drums, three songs</td>
+<td>59%, 54%, 49%</td>
+<td>99%, 69%, 81%</td>
+</tr>
+<tr>
+<td>Vocals, two songs that have them</td>
+<td>62%, 54%</td>
+<td>70%, 57%</td>
+</tr>
+<tr>
+<td>Bass, two songs</td>
+<td>8%, 30%</td>
+<td>19%, 34%</td>
+</tr>
+</tbody>
+</table></div>
+<p>Vocals glide into notes, so there are fewer exact moments to hit. The bass is the hardest. If there's hardly any of the sound in a song, the log says so.</p>
+<h2 id="rewriting-a-part">Rewriting a part</h2>
+<p>On a map's report, <strong>New rhythm</strong> can follow one sound as well. See <a href="change-a-map">Change a map</a>.</p>
+<div class="near"><a class="prev" href="style"><span>Before</span>Style, mappers and your taste</a><a class="next" href="practice"><span>Next</span>Practice maps</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/follow.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#what-happens">What happens</a></li><li><a href="#how-well-it-works">How well it works</a></li><li><a href="#rewriting-a-part">Rewriting a part</a></li></ul></nav>
+</div>
+</body>
+</html>

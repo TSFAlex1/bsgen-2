@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy · BSGen 2 wiki</title>
+<meta name="description" content="Everything BSGen 2 sends over the internet.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/privacy">
+<meta property="og:title" content="Privacy · BSGen 2 wiki">
+<meta property="og:description" content="Everything BSGen 2 sends over the internet.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy" aria-current=page>Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Privacy</h1>
+<p>Songs, maps, replays and models are never uploaded. There is no account, and nothing is counted. This is all the app contacts:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Where</th>
+<th>When</th>
+<th>What it's told</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PyPI and pytorch.org</td>
+<td>First start, and the first time notes follow one sound</td>
+<td>Nothing. Packages and a model are downloaded</td>
+</tr>
+<tr>
+<td>Hugging Face</td>
+<td>First start, and the first step of training</td>
+<td>Nothing. Models and a list of maps are downloaded</td>
+</tr>
+<tr>
+<td>Deezer, Apple Music, MusicBrainz, Cover Art Archive</td>
+<td>Making a map, unless <strong>Find cover art online</strong> is off</td>
+<td>Title and artist</td>
+</tr>
+<tr>
+<td>YouTube</td>
+<td>Making a map from a link</td>
+<td>The link, with your browser's login if you chose one</td>
+</tr>
+<tr>
+<td>BeatLeader</td>
+<td>The first previews, replay statistics, training the replay model</td>
+<td>Which difficulty of which map you look at</td>
+</tr>
+<tr>
+<td>BeatLeader</td>
+<td><strong>Maps at your level</strong></td>
+<td>The profile you typed</td>
+</tr>
+<tr>
+<td>ScoreSaber</td>
+<td>Replay statistics</td>
+<td>Which difficulty of which map you look at</td>
+</tr>
+<tr>
+<td>BeatSaver</td>
+<td>Adding a map by its key, downloading maps to train on, picking a mapper</td>
+<td>The keys of those maps, and what you search for</td>
+</tr>
+<tr>
+<td>GitHub</td>
+<td>Only for updates</td>
+<td>Nothing about you</td>
+</tr>
+</tbody>
+</table></div>
+<p>As with any website, these see your IP address.</p>
+<h2 id="on-your-computer">On your computer</h2>
+<ul>
+<li>The app only listens on <code>127.0.0.1</code>, which other devices can't reach. Websites you visit can't send it requests either.</li>
+<li><a href="phone">Phone and Quest</a> opens a second, much smaller page to your own network. It's off until you turn it on.</li>
+<li>Your <a href="style">taste</a>, your saved mixes and the profile for your level are files in <code>workspace/</code>.</li>
+</ul>
+<h2 id="on-google-colab">On Google Colab</h2>
+<p>There the songs you add and the maps you make are on Google's computer, and in your Google Drive if you chose that.</p>
+<h2 id="the-source">The source</h2>
+<p>All of it is <a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2">on GitHub</a>, so you can check.</p>
+<div class="near"><a class="prev" href="system"><span>Before</span>System and speed</a><a class="next" href="files"><span>Next</span>Files and folders</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/privacy.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#on-your-computer">On your computer</a></li><li><a href="#on-google-colab">On Google Colab</a></li><li><a href="#the-source">The source</a></li></ul></nav>
+</div>
+</body>
+</html>

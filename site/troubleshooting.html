@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Troubleshooting · BSGen 2 wiki</title>
+<meta name="description" content="Fixes for common problems with BSGen 2.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/troubleshooting">
+<meta property="og:title" content="Troubleshooting · BSGen 2 wiki">
+<meta property="og:description" content="Fixes for common problems with BSGen 2.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting" aria-current=page>Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Troubleshooting</h1>
+<h2 id="starting">Starting</h2>
+<h3 id="windows-says-it-protected-your-pc">Windows says it protected your PC</h3>
+<p>The installer isn't signed. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+<h3 id="the-window-closes-at-once-or-an-error-about-a-dll">The window closes at once, or an error about a DLL</h3>
+<p>Run the <a rel="noopener" href="https://bsgen2.beatvault.co.uk/BSGen-2-Setup.exe">installer</a> again. It repairs the app and adds Microsoft's runtime if it's missing. Your maps stay.</p>
+<h3 id="startbat-isnt-found-in-powershell"><code>start.bat</code> isn't found in PowerShell</h3>
+<p>Type <code>.\start.bat</code>.</p>
+<h3 id="the-page-doesnt-open">The page doesn't open</h3>
+<p>Open <code>http://127.0.0.1:7860</code> yourself. If another program uses that port, start the app with another one: <code>python launch.py --port 7900</code>. You can also set it under <strong>More → Settings → This computer</strong>.</p>
+<h2 id="making-maps">Making maps</h2>
+<h3 id="youtube-says-sign-in-to-confirm-youre-not-a-bot">YouTube says "Sign in to confirm you're not a bot"</h3>
+<p>See <a href="youtube">YouTube</a>. Adding the audio file always works.</p>
+<h3 id="its-very-slow">It's very slow</h3>
+<p>It may be running on the processor. See <a href="system">System and speed</a>.</p>
+<h3 id="the-map-has-fewer-stars-than-i-asked-for">The map has fewer stars than I asked for</h3>
+<p>Some songs can't carry more. Raise <strong>Star overshoot</strong> or <strong>Maps per difficulty</strong> under Quality, or add Speed or Tech. For <a href="practice">practice maps</a> it's meant to be so.</p>
+<h3 id="notes-miss-the-beat">Notes miss the beat</h3>
+<p>Type the BPM under Timing. See <a href="tempo">Tempo</a>.</p>
+<h3 id="training-is-using-the-graphics-card">"Training is using the graphics card"</h3>
+<p>Maps can't be made while a model trains. Pause doesn't free the memory, so finish or stop the training first, or <a href="queue">plan it for the night</a>.</p>
+<h2 id="watching">Watching</h2>
+<h3 id="the-preview-stays-empty-or-black">The preview stays empty or black</h3>
+<p>It needs WebGPU. Use a current Chrome or Edge, open the app at <code>127.0.0.1</code>, and turn on graphics acceleration in the browser's settings under System.</p>
+<h3 id="a-replay-on-beatleaders-site-shows-somebody-elses-name">A replay on BeatLeader's site shows somebody else's name</h3>
+<p>A downloaded replay names the profile set under <strong>More → Settings → Maps</strong>. In the app it's always "BSGen bot".</p>
+<h2 id="in-the-game">In the game</h2>
+<h3 id="the-map-doesnt-show-up">The map doesn't show up</h3>
+<p>Custom songs need mods. On PC, the folder has to be inside <code>Beat Saber_Data/CustomLevels</code>, which <strong>Add to Beat Saber</strong> does for you. Then restart the game or refresh the songs.</p>
+<h3 id="the-map-doesnt-load">The map doesn't load</h3>
+<p>Set <strong>Map format</strong> to v2 under Output and make it again. Old game versions can't read v3.</p>
+<h2 id="phone-and-quest">Phone and Quest</h2>
+<p>See <a href="phone">It doesn't open</a>.</p>
+<h2 id="updating">Updating</h2>
+<h3 id="the-update-says-that-files-were-changed">The update says that files were changed</h3>
+<p>The app was changed by hand, so the update stops before touching anything. Put your changes away with <code>git stash</code>, update, then bring them back with <code>git stash pop</code>.</p>
+<h2 id="still-stuck">Still stuck?</h2>
+<p>On <strong>More → About</strong>, press <strong>Copy details for a bug report</strong> and paste them into a <a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2/issues">new issue</a> with what you did and what happened. The details hold versions and hardware, no names or folders.</p>
+<div class="near"><a class="prev" href="blood"><span>Before</span>The Blood version</a><a class="next" href="faq"><span>Next</span>Questions</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/troubleshooting.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#starting">Starting</a></li><li><a href="#making-maps">Making maps</a></li><li><a href="#watching">Watching</a></li><li><a href="#in-the-game">In the game</a></li><li><a href="#phone-and-quest">Phone and Quest</a></li><li><a href="#updating">Updating</a></li><li><a href="#still-stuck">Still stuck?</a></li></ul></nav>
+</div>
+</body>
+</html>

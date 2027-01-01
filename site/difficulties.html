@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Difficulties and your level · BSGen 2 wiki</title>
+<meta name="description" content="Stars, note speed, jump offset, and stars that suit your own scores.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/difficulties">
+<meta property="og:title" content="Difficulties and your level · BSGen 2 wiki">
+<meta property="og:description" content="Stars, note speed, jump offset, and stars that suit your own scores.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties" aria-current=page>Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Difficulties and your level</h1>
+<h2 id="stars">Stars</h2>
+<p>Turn on any of the five difficulties and set how many stars each should have. The stars are the app's own estimate of how hard a map is on BeatLeader. They come close but aren't a rating by the site, and ScoreSaber's numbers differ.</p>
+<p><strong>Auto</strong> takes the stars people would map this song at. Calm songs get easier maps, dense ones harder. <strong>All auto</strong> does it for all difficulties.</p>
+<p>After a map is written, a star model rates it. If it is far from what you asked for, it is made again, up to <strong>Maps per difficulty</strong> times, and the closest is kept. Some songs can't carry very high stars; then the map stays below.</p>
+<h2 id="note-speed-and-jump-offset">Note speed and jump offset</h2>
+<p>Left empty, both follow the stars, as in ranked maps.</p>
+<ul>
+<li><strong>Note speed</strong> (NJS) is how fast notes come at you, in meters a second.</li>
+<li><strong>Jump offset</strong> is how much earlier or later notes appear. Together they set your reaction time, which the report shows in milliseconds.</li>
+</ul>
+<h2 id="maps-at-your-level">Maps at your level</h2>
+<p>Under the difficulties, open <strong>Maps at your level</strong> and paste the address of your <a rel="noopener" href="https://beatleader.com">BeatLeader</a> profile. The app reads the ranked scores and suggests three sets of stars:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Comfortable</strong></td>
+<td>Between the stars you score best at and the ones that earn you the most</td>
+</tr>
+<tr>
+<td><strong>Challenging</strong></td>
+<td>The middle of the plays that earn you the most</td>
+</tr>
+<tr>
+<td><strong>Practice</strong></td>
+<td>A little over the hardest maps you still finish</td>
+</tr>
+</tbody>
+</table></div>
+<p>Each shows the accuracy you have around those stars now. Click one for a single difficulty, or <strong>All three</strong> for a map with all of them.</p>
+<p>It needs at least eight ranked scores. The profile's number is the only thing that's sent, and only to BeatLeader. It's remembered for next time, on your computer.</p>
+<div class="admonition note">
+<p class="admonition-title">It's a rule of thumb</p>
+<p>It knows your scores, not what you find fun. People who rarely play ranked maps get numbers that are too low.</p>
+</div>
+<div class="near"><a class="prev" href="studio"><span>Before</span>The Studio</a><a class="next" href="style"><span>Next</span>Style, mappers and your taste</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/difficulties.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#stars">Stars</a></li><li><a href="#note-speed-and-jump-offset">Note speed and jump offset</a></li><li><a href="#maps-at-your-level">Maps at your level</a></li></ul></nav>
+</div>
+</body>
+</html>

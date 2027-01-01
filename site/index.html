@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BSGen 2 wiki</title>
+<meta name="description" content="Everything about BSGen 2, the AI that makes Beat Saber maps from any song on your own computer.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/">
+<meta property="og:title" content="BSGen 2 wiki">
+<meta property="og:description" content="Everything about BSGen 2, the AI that makes Beat Saber maps from any song on your own computer.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame home">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./" aria-current=page>Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>BSGen 2 wiki</h1>
+<p>BSGen 2 makes Beat Saber maps from any song, on your own computer. You drop in a song, choose how hard it should be, and get a zip for the game, with a preview, a report and tools to change what you don't like.</p>
+<p>This wiki explains every page, every setting and how it works underneath. You don't have to read it in order.</p>
+<div class="cards">
+<a href="install"><b>Install it</b><span>Windows, Linux or Google Colab</span></a>
+<a href="first-map"><b>Make your first map</b><span>From a song to the game in six steps</span></a>
+<a href="settings"><b>Every setting</b><span>What each one does and when to touch it</span></a>
+<a href="training"><b>Train your own model</b><span>On the maps and mappers you like</span></a>
+<a href="troubleshooting"><b>Something's wrong</b><span>Errors, slow maps, empty previews</span></a>
+<a href="blood"><b>Experimental: Blood</b><span>The rewritten version, and its limits</span></a>
+</div>
+
+<h2 id="what-you-should-know-first">What you should know first</h2>
+<ul>
+<li><strong>It's AI, and AI makes mistakes.</strong> A part can feel repetitive or miss what the music does. Watch a map before you play it, and <a href="change-a-map">change what you don't like</a>.</li>
+<li><strong>It's free and open source</strong>, under the AGPL-3.0. It is an independent fork of <a rel="noopener" href="https://github.com/cata02222/bsgen">cata02222/bsgen</a> 1.5.3, whose released models it builds on.</li>
+<li><strong>Songs and maps stay on your computer.</strong> There's no account. <a href="privacy">What goes over the internet</a> is a short list.</li>
+<li><strong>It runs best with an NVIDIA card.</strong> An 8 GB laptop card is enough. Without one, maps take much longer and training isn't practical.</li>
+</ul>
+<h2 id="which-version-is-which">Which version is which</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Version</th>
+<th>What it is</th>
+<th>For</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>BSGen 2</strong></td>
+<td>The normal app, in Python. This wiki is about it.</td>
+<td>Everybody</td>
+</tr>
+<tr>
+<td><strong>BSGen 2 on Colab</strong></td>
+<td>The same app on one of Google's computers</td>
+<td>No graphics card of your own</td>
+</tr>
+<tr>
+<td><strong>BSGen in Blood</strong></td>
+<td>An experimental rewrite and a past version of the app</td>
+<td>Trying it out. <a href="blood">More about it</a></td>
+</tr>
+<tr>
+<td><strong>bsgen 1.5.3</strong></td>
+<td>The original by cata02222 that this grew out of</td>
+<td><a href="results">How they compare</a></td>
+</tr>
+</tbody>
+</table></div>
+<div class="near"><span></span><a class="next" href="install"><span>Next</span>Install BSGen 2</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/index.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#what-you-should-know-first">What you should know first</a></li><li><a href="#which-version-is-which">Which version is which</a></li></ul></nav>
+</div>
+</body>
+</html>

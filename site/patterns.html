@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Resets and pattern rules · BSGen 2 wiki</title>
+<meta name="description" content="What bombs mean, and which patterns are not allowed.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/patterns">
+<meta property="og:title" content="Resets and pattern rules · BSGen 2 wiki">
+<meta property="og:description" content="What bombs mean, and which patterns are not allowed.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns" aria-current=page>Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Resets and pattern rules</h1>
+<h2 id="resets">Resets</h2>
+<p>Hands swing down, then up, then down again. A <strong>reset</strong> is swinging the same way twice, with the saber brought back in between. That's fine when the map shows it, and annoying when it doesn't.</p>
+<p>Bombs where a saber rests, on the bottom row after a down swing, tell that hand to reset. In 361 human difficulties the hand did so 94 times in 100 when bombs covered both of its lanes, and less than once in 100 when they were only elsewhere.</p>
+<p>So the app does this:</p>
+<ul>
+<li><strong>While a map is written</strong>, a hand can only reset once bombs have shown it, or after a pause of two seconds or more. Once they have, it does.</li>
+<li><strong>At the end</strong>, every difficulty is read again. A surprise reset that is left gets bombs or loses one note. Bombs that ask for a reset nobody makes are removed.</li>
+<li><strong>In training</strong>, the map model is marked down for believing in moves that are against the rules. Where a mapper breaks one, that note isn't learned from.</li>
+<li><strong>On the map's page</strong>, what's left is listed under "Worth a look".</li>
+</ul>
+<p><strong>Only reset where bombs show it</strong>, under Patterns, turns the first two off.</p>
+<h2 id="patterns-that-arent-allowed">Patterns that aren't allowed</h2>
+<p>SS is ScoreSaber's criteria, BL is BeatLeader's.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Pattern</th>
+<th>Where it says so</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Resets without bombs</td>
+<td>SS G.1.A, BL R5.C</td>
+</tr>
+<tr>
+<td>Bombs that ask for a reset nobody makes</td>
+<td>Our own rule</td>
+</tr>
+<tr>
+<td>Handclaps and swings through the other hand's note</td>
+<td>SS R.2.B and G.1.C, BL R3.B and R3.D</td>
+</tr>
+<tr>
+<td>Notes right behind the other hand's</td>
+<td>SS R.2.B, BL R3.G</td>
+</tr>
+<tr>
+<td>One swing with cuts that don't fit together</td>
+<td>SS R.2.B, BL R4.B</td>
+</tr>
+<tr>
+<td>Notes hidden at eye height</td>
+<td>SS G.1.D, BL R5.A</td>
+</tr>
+<tr>
+<td>Bombs in the way of a swing</td>
+<td>SS R.2.D, BL R7</td>
+</tr>
+</tbody>
+</table></div>
+<div class="near"><a class="prev" href="how-it-works"><span>Before</span>How a map is made</a><a class="next" href="tempo"><span>Next</span>Tempo and timing</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/patterns.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#resets">Resets</a></li><li><a href="#patterns-that-arent-allowed">Patterns that aren't allowed</a></li></ul></nav>
+</div>
+</body>
+</html>

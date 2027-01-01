@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How a map is made · BSGen 2 wiki</title>
+<meta name="description" content="The steps from a song to a finished map.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/how-it-works">
+<meta property="og:title" content="How a map is made · BSGen 2 wiki">
+<meta property="og:description" content="The steps from a song to a finished map.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works" aria-current=page>How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>How a map is made</h1>
+<ol>
+<li><strong>Listening.</strong> The song becomes a picture of its sound, 80 bands from low to high. From it come the <a href="tempo">tempo</a>, the beat grid, how loud and busy each part is, and the stars the song suits. If notes should <a href="follow">follow one sound</a>, the song is split first.</li>
+<li><strong>Rhythm.</strong> The rhythm model hears the whole song and writes when notes come, several times over. The version that fits the song and the stars best goes on.</li>
+<li><strong>Plan.</strong> A pattern plan says what each part should feel like: how wide, how technical, how dense. It comes from human maps of parts that sound alike, and from the style you chose.</li>
+<li><strong>Notes.</strong> The map model places notes, bombs, walls and arcs, 32 beats at a time. Moves nobody can play are never on offer, and a hand only resets where bombs show it. Mappers, mixes, your own taste and practice steps nudge it here.</li>
+<li><strong>Playtest.</strong> Several drafts are written for each 32 beats. A playtester made of plain rules keeps the one with the fewest surprise resets, twisted wrists, tangled hands and moves people don't map.</li>
+<li><strong>Stars.</strong> A star model rates the result. If it's far from what you asked for, the map is made again.</li>
+<li><strong>Repairs.</strong> Spots that still play badly are written once more. What is left is fixed by rules, and with <a href="ranked">ranked rules</a> on, everything those forbid.</li>
+<li><strong>Lights.</strong> The lighting model hears the song and writes the show. Then the map is packed as a zip.</li>
+</ol>
+<h2 id="what-nudging-means">What nudging means</h2>
+<p>The map model gives every possible next note a likelihood. A style, a mapper or your taste raises some of these and lowers others a little. So the model still decides, and the nudge only tips the balance. That's why a strong setting can make odd patterns: it pushes the model away from what it thinks is right.</p>
+<h2 id="parts-that-return">Parts that return</h2>
+<p>When a chorus comes back, people map it like the first one, the same way round or mirrored, about half the time each. The app finds such parts by their sound and leans on the earlier notes. <strong>Reuse repeated parts</strong> and <strong>Mirror returning parts</strong> control it.</p>
+<div class="near"><a class="prev" href="files"><span>Before</span>Files and folders</a><a class="next" href="patterns"><span>Next</span>Resets and pattern rules</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/how-it-works.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#what-nudging-means">What nudging means</a></li><li><a href="#parts-that-return">Parts that return</a></li></ul></nav>
+</div>
+</body>
+</html>

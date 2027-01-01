@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YouTube · BSGen 2 wiki</title>
+<meta name="description" content="Songs from YouTube links, and what to do when YouTube refuses.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/youtube">
+<meta property="og:title" content="YouTube · BSGen 2 wiki">
+<meta property="og:description" content="Songs from YouTube links, and what to do when YouTube refuses.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube" aria-current=page>YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>YouTube</h1>
+<p>Paste a link to a video or a playlist. The app gets the audio with <a rel="noopener" href="https://github.com/yt-dlp/yt-dlp">yt-dlp</a>.</p>
+<h2 id="confirm-youre-not-a-bot">"Confirm you're not a bot"</h2>
+<p>YouTube refuses some downloads with "Sign in to confirm you're not a bot". The app then looks for a browser on your computer that's signed in to YouTube and uses that login. <strong>YouTube login</strong> under the link box shows what it found, lets you choose another one, and turns it off.</p>
+<ul>
+<li><strong>Windows blocks this for Chrome and Edge.</strong> Sign in to YouTube in Firefox and choose that, or export a <code>cookies.txt</code> while on youtube.com and add it there.</li>
+<li>The login is only used when YouTube asks for one.</li>
+<li>A cookies file stays in <code>workspace/</code>, with everything but its YouTube lines removed.</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Use a spare account</p>
+<p>YouTube can suspend accounts that are used for downloads.</p>
+</div>
+<p>The simplest way around all of it is to add the audio file instead.</p>
+<p>On the command line:</p>
+<pre><code class="language-bash">python -m bsgen.generate --youtube &quot;https://www.youtube.com/watch?v=...&quot; --stars 7 --cookies-from-browser firefox
+</code></pre>
+<p>Only publish maps of songs you're allowed to share.</p>
+<div class="near"><a class="prev" href="queue"><span>Before</span>Many songs and overnight</a><a class="next" href="settings"><span>Next</span>Every setting</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/youtube.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+
+</div>
+</body>
+</html>

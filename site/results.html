@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Is it better than the others? · BSGen 2 wiki</title>
+<meta name="description" content="Measurements of BSGen 2 next to bsgen 1.5.3 and maps by people.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/results">
+<meta property="og:title" content="Is it better than the others? · BSGen 2 wiki">
+<meta property="og:description" content="Measurements of BSGen 2 next to bsgen 1.5.3 and maps by people.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results" aria-current=page>Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Is it better than the others?</h1>
+<p><strong>Better than bsgen 1.5.3, by a little so far.</strong> The notes still come from the released 1.5 models. What's new is how they're used. These are the measurements, with what they don't show.</p>
+<h2 id="next-to-bsgen-153">Next to bsgen 1.5.3</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>bsgen 1.5.3</th>
+<th>BSGen 2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tempo found exactly, 130 songs</td>
+<td>33%</td>
+<td>89%</td>
+</tr>
+<tr>
+<td>Maps with a reset in them, 40 songs</td>
+<td>22%</td>
+<td>10%</td>
+</tr>
+<tr>
+<td>Pattern flaws in 100 swings, weighted, 40 songs</td>
+<td>1.7</td>
+<td>0.8</td>
+</tr>
+<tr>
+<td>Returning parts that come back unchanged / mirrored, 5 songs</td>
+<td>38% / 0%</td>
+<td>18% / 23%</td>
+</tr>
+</tbody>
+</table></div>
+<p>People return to a part unchanged and mirrored about equally often, 23% each.</p>
+<h2 id="the-playtester-in-detail">The playtester in detail</h2>
+<p>A half-minute from each of 40 songs held back from training, with four drafts:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Per 100 swings</th>
+<th>bsgen 1.5</th>
+<th>With the playtester</th>
+<th>Change, 95% interval</th>
+<th>Human maps</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Resets</td>
+<td>0.19</td>
+<td>0.05</td>
+<td>-0.14 (-0.29 to -0.01)</td>
+<td>0.14</td>
+</tr>
+<tr>
+<td>Moves people almost never map</td>
+<td>0.41</td>
+<td>0.23</td>
+<td>-0.18 (-0.37 to 0.00)</td>
+<td>0.64</td>
+</tr>
+<tr>
+<td>Notes hidden behind others</td>
+<td>0.24</td>
+<td>0.10</td>
+<td>-0.14 (-0.31 to 0.00)</td>
+<td>0.04</td>
+</tr>
+<tr>
+<td>Odd pairs for the two hands</td>
+<td>0.29</td>
+<td>0.30</td>
+<td>+0.01 (-0.17 to 0.20)</td>
+<td>0.17</td>
+</tr>
+<tr>
+<td>All flaws, weighted</td>
+<td>1.7</td>
+<td>0.8</td>
+<td>-0.9 (-1.7 to -0.2)</td>
+<td>6.1</td>
+</tr>
+</tbody>
+</table></div>
+<p>Human maps have more of most of these on purpose. So fewer isn't the same as more human: by the shapes and places of their notes, the maps were as close to the human's as before. The playtester picks by these same rules, so this shows that it works, not how a map feels.</p>
+<p>On finished maps the effect is smaller. In a minute each of 16 unseen songs, maps came closer to the human's own, but resets were not clearly fewer. That test was stopped early.</p>
+<p><strong>No players have compared the maps side by side yet.</strong></p>
+<h2 id="what-was-tried-and-is-off">What was tried and is off</h2>
+<ul>
+<li><strong>A critic that picks between drafts.</strong> Good phrase by phrase, no better on whole maps.</li>
+<li><strong>A retrained rhythm model.</strong> It guesses a mapper's next beat much better, but the rhythms it writes by itself were no closer to people's.</li>
+</ul>
+<h2 id="and-beat-sage">And Beat Sage?</h2>
+<p>The <a rel="noopener" href="https://bsgen2.beatvault.co.uk/#compare">download site</a> has one song mapped by all three at the same moment, and a table of features. It ranks Beat Sage last, bsgen 1.5.3 second and BSGen 2 first. That's the makers' own ranking, from one song. Beat Sage is the easiest to use: it's a website with nothing to install.</p>
+<div class="near"><a class="prev" href="ranked"><span>Before</span>Ranked rules</a><a class="next" href="command-line"><span>Next</span>Command line</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/results.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#next-to-bsgen-153">Next to bsgen 1.5.3</a></li><li><a href="#the-playtester-in-detail">The playtester in detail</a></li><li><a href="#what-was-tried-and-is-off">What was tried and is off</a></li><li><a href="#and-beat-sage">And Beat Sage?</a></li></ul></nav>
+</div>
+</body>
+</html>

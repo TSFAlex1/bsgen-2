@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Experimental: BSGen in Blood · BSGen 2 wiki</title>
+<meta name="description" content="The experimental rewrite of BSGen 2 in Blood: what it is, how to install it and what it can&#x27;t do.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/blood">
+<meta property="og:title" content="Experimental: BSGen in Blood · BSGen 2 wiki">
+<meta property="og:description" content="The experimental rewrite of BSGen 2 in Blood: what it is, how to install it and what it can&#x27;t do.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood" aria-current=page>The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Experimental: BSGen in Blood</h1>
+<div class="admonition danger">
+<p class="admonition-title">Experimental, and a past version</p>
+<p>This is BSGen 2 as it was before the newer features, rewritten in another language. It can break. To make maps, use the <a href="install">normal version</a>.</p>
+</div>
+<p><a rel="noopener" href="https://github.com/anomalyco/blood">Blood</a> is a framework made for AI and optimised for speed. In the branch <code>blood</code>, all of BSGen 2 is written in it: the app, the models and their training. The normal version is written in Python, with a little Rust.</p>
+<h2 id="should-you-use-it">Should you use it?</h2>
+<p>Only if you're curious about it or want to work on it. Its speed hasn't been measured against the normal version, so don't expect faster maps.</p>
+<h2 id="what-it-has">What it has</h2>
+<p>The studio with its presets and about 50 settings, YouTube links, automatic stars, the map report, the preview, the bot and its replays with statistics and pp, ranked rules, the library, models with import and export, and training.</p>
+<h2 id="what-it-doesnt-have">What it doesn't have</h2>
+<p>Everything that came later:</p>
+<div class="table" tabindex="0"><table>
+
+<tbody>
+<tr>
+<td><strong>Making maps</strong></td>
+<td>One Saber, No Arrows, 90° and 360°; many songs at once; mapping like anyone on BeatSaver (it only leans on mappers its model knows), mixes and your own taste; following one sound; practice maps; maps at your level; starting overnight</td>
+</tr>
+<tr>
+<td><strong>Changing maps</strong></td>
+<td>Rewriting a part, fixing weak spots, the note editor</td>
+</tr>
+<tr>
+<td><strong>The app</strong></td>
+<td>Simple mode, the beginner's guide, access from a phone, help with publishing, the Windows installer, Google Colab</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="install-it">Install it</h2>
+<p>It gets a folder of its own, so your normal BSGen 2 stays as it is. Both use the address <code>http://127.0.0.1:7860</code>, so don't run them at the same time.</p>
+<h3 id="windows-10-and-11">Windows 10 and 11</h3>
+<pre><code class="language-bash">git clone -b blood https://github.com/TSFAlex1/bsgen-2.git bsgen-blood
+cd bsgen-blood
+start.bat
+</code></pre>
+<p>In PowerShell the last line is <code>.\start.bat</code>.</p>
+<p>The first start sets up what's missing. Blood comes from its own installer, for your user only. For the rest it asks first and uses <code>winget</code>:</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>What</th>
+<th>Why</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Git</td>
+<td>Blood gets its libraries with it</td>
+<td>about 70 MB</td>
+</tr>
+<tr>
+<td>LLVM</td>
+<td>Blood builds with its compiler and linker</td>
+<td>about 400 MB</td>
+</tr>
+<tr>
+<td>Visual Studio Build Tools, with "Desktop development with C++"</td>
+<td>Windows' own libraries</td>
+<td>several GB</td>
+</tr>
+<tr>
+<td>ffmpeg</td>
+<td>Reads the songs</td>
+<td>about 200 MB</td>
+</tr>
+<tr>
+<td>yt-dlp and Deno</td>
+<td>Only for YouTube links</td>
+<td>about 60 MB</td>
+</tr>
+<tr>
+<td>PyTorch with CUDA</td>
+<td>Only with an NVIDIA card, to run the models on it. Needs driver 528 or newer</td>
+<td>2.6 GB to download, 4.5 GB on the disk</td>
+</tr>
+</tbody>
+</table></div>
+<p>Blood calls its own Windows version experimental too. The app was tested under Wine, without a graphics card.</p>
+<h3 id="linux-and-macos">Linux and macOS</h3>
+<p>You need Blood 0.0.28, <code>git</code>, <code>ffmpeg</code> and <code>curl</code>, and <code>yt-dlp</code> for YouTube links. If Blood is missing, the start script says how to get it.</p>
+<pre><code class="language-bash">git clone -b blood https://github.com/TSFAlex1/bsgen-2.git bsgen-blood
+cd bsgen-blood
+./start.sh
+</code></pre>
+<p>With an NVIDIA card (GTX 900 series or newer) the script gets PyTorch's libraries by itself, for which it needs <code>python3</code> with <code>venv</code>. Without one everything runs on the processor, which takes many times longer.</p>
+<h2 id="the-graphics-card-isnt-used">The graphics card isn't used</h2>
+<p>The window says why. To check by hand:</p>
+<pre><code class="language-bash">build\bsgen.exe device
+</code></pre>
+<p>On Linux that's <code>build/bsgen device</code>. It's tried again after a new driver, or when you delete the folder <code>torch</code>. To do without the card, set <code>BSGEN_TORCH</code> to <code>none</code>.</p>
+<h2 id="without-the-browser">Without the browser</h2>
+<pre><code class="language-bash">./start.sh make song.mp3 --levels Hard=4,Expert=auto --out maps
+</code></pre>
+<p><code>start.bat</code> takes the same words. Settings go in one option, such as <code>--set style_tech=100,candidates=4</code>. Training works like in the normal version: <code>./start.sh train data --maps 3000</code>, and so on.</p>
+<h2 id="moving-between-the-two">Moving between the two</h2>
+<div class="table" tabindex="0"><table>
+
+<tbody>
+<tr>
+<td>Maps, replays, settings and <code>.bsmodel</code> files</td>
+<td>Carry over, by copying <code>workspace/</code></td>
+</tr>
+<tr>
+<td><code>.pt</code> files of trained models</td>
+<td>Can't be used. Export them as <code>.bsmodel</code> first</td>
+</tr>
+<tr>
+<td>The training set</td>
+<td>Has to be downloaded again</td>
+</tr>
+<tr>
+<td>The same seed</td>
+<td>Gives another map, because chance is drawn differently</td>
+</tr>
+</tbody>
+</table></div>
+<p>Copy <code>workspace/</code>, don't share it between both, since the normal version keeps newer files in it.</p>
+<h2 id="quality">Quality</h2>
+<p>The measurements under <a href="results">Is it better</a> were made with the Python version. Tests hold the rewrite to what that one gave, but they haven't been repeated on finished maps.</p>
+<h2 id="for-developers">For developers</h2>
+<pre><code class="language-bash">blood check
+</code></pre>
+<pre><code class="language-bash">blood test --release
+</code></pre>
+<p><code>src/</code> holds the engine, with the models in <code>src/nn</code>, the app in <code>src/app</code>, playing and scoring in <code>src/play</code>, the training set in <code>src/data</code> and the trainers in <code>src/train</code>. <code>tests/golden</code> holds small models, maps and songs with the answers the Python version gave for them.</p>
+<div class="near"><a class="prev" href="developers"><span>Before</span>For developers</a><a class="next" href="troubleshooting"><span>Next</span>Troubleshooting</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/blood.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#should-you-use-it">Should you use it?</a></li><li><a href="#what-it-has">What it has</a></li><li><a href="#what-it-doesnt-have">What it doesn't have</a></li><li><a href="#install-it">Install it</a></li><li><a href="#the-graphics-card-isnt-used">The graphics card isn't used</a></li><li><a href="#without-the-browser">Without the browser</a></li><li><a href="#moving-between-the-two">Moving between the two</a></li><li><a href="#quality">Quality</a></li><li><a href="#for-developers">For developers</a></li></ul></nav>
+</div>
+</body>
+</html>

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Files and folders · BSGen 2 wiki</title>
+<meta name="description" content="Where BSGen 2 keeps maps, models and settings.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/files">
+<meta property="og:title" content="Files and folders · BSGen 2 wiki">
+<meta property="og:description" content="Where BSGen 2 keeps maps, models and settings.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files" aria-current=page>Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Files and folders</h1>
+<p>Everything you make is in one folder: <code>workspace</code>, inside the app's folder. <strong>More → Settings → Disk space</strong> shows how big each part is and opens it.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>In <code>workspace</code></th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>library/</code></td>
+<td>Your maps. Next to each zip, a folder with its replays and its details</td>
+</tr>
+<tr>
+<td><code>replays/</code></td>
+<td>Maps you added on the Replays page</td>
+</tr>
+<tr>
+<td><code>uploads/</code></td>
+<td>Copies of songs you added. Safe to delete in Settings</td>
+</tr>
+<tr>
+<td><code>dataset/</code></td>
+<td>Maps prepared for training</td>
+</tr>
+<tr>
+<td><code>runs/</code></td>
+<td>Trained models and the logs of their training</td>
+</tr>
+<tr>
+<td><code>mappers/</code></td>
+<td>What was learned from mappers you picked, and your saved mixes</td>
+</tr>
+<tr>
+<td><code>separate/</code></td>
+<td>The model that splits songs, and the last twelve songs it split</td>
+</tr>
+<tr>
+<td><code>taste.json</code></td>
+<td>What was learned from your edits</td>
+</tr>
+<tr>
+<td><code>devices.json</code></td>
+<td>Devices you let in, without their keys</td>
+</tr>
+</tbody>
+</table></div>
+<p>To move to another computer, copy the whole folder. To move only the models, <a href="models">export them</a>.</p>
+<p>To keep it somewhere else, set <code>BSGEN2_HOME</code> to a folder before you start the app.</p>
+<h2 id="kinds-of-files">Kinds of files</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Ending</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.zip</code></td>
+<td>A map, as the game and BeatSaver use it</td>
+</tr>
+<tr>
+<td><code>.bsor</code></td>
+<td>A replay, as BeatLeader uses it</td>
+</tr>
+<tr>
+<td><code>.bsmodel</code></td>
+<td>One or more models exported from this app</td>
+</tr>
+<tr>
+<td><code>.bplist</code></td>
+<td>A playlist for the game</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="settings">Settings</h2>
+<p><strong>More → Settings → Back up and reset</strong> saves all settings to a file: the app's, the studio's and the training ones.</p>
+<div class="near"><a class="prev" href="privacy"><span>Before</span>Privacy</a><a class="next" href="how-it-works"><span>Next</span>How a map is made</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/files.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#kinds-of-files">Kinds of files</a></li><li><a href="#settings">Settings</a></li></ul></nav>
+</div>
+</body>
+</html>

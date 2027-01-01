@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Change a map · BSGen 2 wiki</title>
+<meta name="description" content="Rewrite a part, fix weak spots, or edit single notes.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/change-a-map">
+<meta property="og:title" content="Change a map · BSGen 2 wiki">
+<meta property="og:description" content="Rewrite a part, fix weak spots, or edit single notes.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map" aria-current=page>Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Change a map</h1>
+<p>Every change can be taken back with <strong>Undo</strong>, and the other game modes in the zip follow.</p>
+<h2 id="write-one-part-again">Write one part again</h2>
+<p>On the map's page, drag over the song or type the seconds, and press <strong>Rewrite this part</strong>.</p>
+<p><img alt="A stretch of the song selected on the waveform" src="shots/rewrite.webp" loading="lazy" /></p>
+<ul>
+<li><strong>Same rhythm</strong> keeps the times and places the notes anew. <strong>New rhythm</strong> writes other times as well.</li>
+<li>With a new rhythm you can choose what it follows: the whole song, the vocals, the drums, the bass or the melody.</li>
+<li><strong>Safe</strong>, <strong>Normal</strong> and <strong>Wild</strong> say how much it may surprise.</li>
+</ul>
+<p>The rest of the map stays as it is, and the hands still meet the old notes without a surprise reset.</p>
+<h2 id="fix-weak-spots">Fix weak spots</h2>
+<p>The button under <strong>Worth a look</strong> finds the places that play badly and writes only those beats again. New maps already went through this once; it's turned off with <strong>Fix weak spots at the end</strong> under Patterns.</p>
+<p>It keeps a new version only if it plays better, so some spots can stay.</p>
+<h2 id="edit-single-notes">Edit single notes</h2>
+<p><strong>Edit</strong> opens <a rel="noopener" href="https://replayer.beatleader.com/editor">BeatLeader's map editor</a> inside the app, at the place you were looking at. Press <strong>Save</strong> to put the map back in your library.</p>
+<p><img alt="BeatLeader's editor inside the app" src="shots/editor.webp" loading="lazy" /></p>
+<p>It needs Chrome or Edge, like the preview. The app has its own copy of the editor, so nothing is uploaded.</p>
+<h2 id="it-learns-from-this">It learns from this</h2>
+<p>Edits, rewritten parts and undos teach the app <a href="style">your taste</a>, and the next maps lean that way. If you don't want that, set <strong>Your own taste</strong> to 0% in the studio.</p>
+<div class="near"><a class="prev" href="report"><span>Before</span>The map report</a><a class="next" href="replays"><span>Next</span>Preview and replays</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/change-a-map.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#write-one-part-again">Write one part again</a></li><li><a href="#fix-weak-spots">Fix weak spots</a></li><li><a href="#edit-single-notes">Edit single notes</a></li><li><a href="#it-learns-from-this">It learns from this</a></li></ul></nav>
+</div>
+</body>
+</html>

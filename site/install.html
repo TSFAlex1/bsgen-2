@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Install BSGen 2 · BSGen 2 wiki</title>
+<meta name="description" content="Install BSGen 2 on Windows or Linux, and what it needs.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/install">
+<meta property="og:title" content="Install BSGen 2 · BSGen 2 wiki">
+<meta property="og:description" content="Install BSGen 2 on Windows or Linux, and what it needs.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install" aria-current=page>Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Install BSGen 2</h1>
+<h2 id="what-it-needs">What it needs</h2>
+<div class="table" tabindex="0"><table>
+
+<tbody>
+<tr>
+<td>System</td>
+<td>Windows 10 or 11, or Linux. It hasn't been tested on a Mac.</td>
+</tr>
+<tr>
+<td>Disk</td>
+<td>About 10 GB, more if you download maps to train on</td>
+</tr>
+<tr>
+<td>Graphics card</td>
+<td>NVIDIA, used by itself. 8 GB of memory is enough for maps and training. It works without one, only slower.</td>
+</tr>
+<tr>
+<td>Browser</td>
+<td>Any current one. The 3D preview needs WebGPU, so use Chrome or Edge for that.</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="windows-the-easy-way">Windows, the easy way</h2>
+<ol>
+<li>Download <a rel="noopener" href="https://bsgen2.beatvault.co.uk/BSGen-2-Setup.exe">BSGen-2-Setup.exe</a> (13 MB).</li>
+<li>Double-click it. It isn't signed, so Windows may say it protected your PC. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+<li>Start <strong>BSGen 2</strong> from the desktop or the Start menu.</li>
+</ol>
+<p>It brings its own Python and needs no Git, no terminal and no administrator rights. The first start downloads what the app needs, mostly PyTorch for your graphics card, which takes a while. Then the app opens in your browser.</p>
+<p>Running the installer again repairs and updates the app. Your maps, models and settings stay.</p>
+<h2 id="windows-with-the-terminal">Windows, with the terminal</h2>
+<p>You need <a rel="noopener" href="https://git-scm.com/downloads">Git</a> and <a rel="noopener" href="https://www.python.org/downloads/">Python 3.10 or newer</a>. If you have neither, run these and open a new terminal afterwards:</p>
+<pre><code class="language-bash">winget install Git.Git
+</code></pre>
+<pre><code class="language-bash">winget install Python.Python.3.12
+</code></pre>
+<p>Then, where the app should live:</p>
+<pre><code class="language-bash">git clone https://github.com/TSFAlex1/bsgen-2.git
+cd bsgen-2
+start.bat
+</code></pre>
+<p>In PowerShell the last line is <code>.\start.bat</code>. Next time, double-click <code>start.bat</code>.</p>
+<h2 id="linux">Linux</h2>
+<pre><code class="language-bash">git clone https://github.com/TSFAlex1/bsgen-2.git
+cd bsgen-2
+./start.sh
+</code></pre>
+<p>On Ubuntu and Debian, Git and Python come with:</p>
+<pre><code class="language-bash">sudo apt install git python3 python3-venv
+</code></pre>
+<h2 id="what-happens-at-the-first-start">What happens at the first start</h2>
+<p>The app sets up a private Python environment in the folder <code>.venv</code>, installs PyTorch (the build for your card, if there is one) and a few packages, and then opens <code>http://127.0.0.1:7860</code>. The released bsgen 1.5 models are downloaded from Hugging Face when they are first needed. After that it starts in seconds and makes maps without the internet, apart from <a href="privacy">looking up covers</a>.</p>
+<p>It only listens on your own computer. To use it from a phone, see <a href="phone">Phone and Quest</a>.</p>
+<h2 id="google-colab">Google Colab</h2>
+<p>No graphics card? See <a href="colab">Google Colab</a>.</p>
+<h2 id="update">Update</h2>
+<p>Open <strong>More</strong>, then <strong>About</strong>. The app looks for a newer version there; press <strong>Update</strong>, then <strong>Restart</strong>. The page opens again by itself. An update waits until nothing is being made or trained, and never touches files you changed yourself.</p>
+<h2 id="remove">Remove</h2>
+<ul>
+<li><strong>Installed with the setup file</strong>: remove BSGen 2 under Apps in Windows' settings. It asks before it deletes your maps and models.</li>
+<li><strong>From the repository</strong>: delete the <code>bsgen-2</code> folder. Keep the <code>workspace</code> folder in it first if you want your maps, models and settings.</li>
+</ul>
+<div class="near"><a class="prev" href="./"><span>Before</span>Home</a><a class="next" href="first-map"><span>Next</span>Your first map</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/install.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#what-it-needs">What it needs</a></li><li><a href="#windows-the-easy-way">Windows, the easy way</a></li><li><a href="#windows-with-the-terminal">Windows, with the terminal</a></li><li><a href="#linux">Linux</a></li><li><a href="#what-happens-at-the-first-start">What happens at the first start</a></li><li><a href="#google-colab">Google Colab</a></li><li><a href="#update">Update</a></li><li><a href="#remove">Remove</a></li></ul></nav>
+</div>
+</body>
+</html>

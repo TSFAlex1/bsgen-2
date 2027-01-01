@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Many songs and overnight · BSGen 2 wiki</title>
+<meta name="description" content="Map a whole playlist, start at a set time, and let the computer sleep when it&#x27;s done.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/queue">
+<meta property="og:title" content="Many songs and overnight · BSGen 2 wiki">
+<meta property="og:description" content="Map a whole playlist, start at a set time, and let the computer sleep when it&#x27;s done.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue" aria-current=page>Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Many songs and overnight</h1>
+<h2 id="many-songs">Many songs</h2>
+<p>Drop several files or a YouTube playlist link in the studio. Every song gets the same settings, and stars on Auto are chosen for each one. Title, artist, BPM and parts of the song are left out, because they belong to a single song.</p>
+<p>At the end you can take all maps as zips or as a playlist for the game.</p>
+<p>Songs that wait are listed at the side, where you can take any of them out.</p>
+<h2 id="start-later-overnight">Start later, overnight</h2>
+<p><strong>Start later, overnight</strong> is at the bottom of the studio's side panel.</p>
+<ol>
+<li>Set when to begin, or clear the time to begin now.</li>
+<li>Choose whether training should follow. <strong>As set on the Train page</strong> uses your own numbers there.</li>
+<li>Choose what happens at the end: leave the computer on, <strong>Sleep</strong> or <strong>Turn off</strong>.</li>
+<li>Press <strong>Plan it</strong>, then add songs. They wait for the time.</li>
+</ol>
+<div class="narrow">
+<p><img alt="A plan: waiting to begin at one o'clock, then the computer sleeps" src="shots/night.webp" loading="lazy" /></p>
+</div>
+<p>Before the computer sleeps or turns off there is a minute with a <strong>Keep it on</strong> button. If you started something else meanwhile, it waits for that as well.</p>
+<ul>
+<li><strong>The app has to stay open.</strong> The browser can be closed. If you close the app, the plan is gone.</li>
+<li>The computer doesn't fall asleep by itself before or during the work. That part is for Windows; on Linux, your system's own settings decide.</li>
+<li>If training can't start, for example because there's no graphics card, the plan goes on and says so in the morning.</li>
+<li>It isn't offered on Google Colab.</li>
+</ul>
+<div class="near"><a class="prev" href="modes"><span>Before</span>Game modes</a><a class="next" href="youtube"><span>Next</span>YouTube</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/queue.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#many-songs">Many songs</a></li><li><a href="#start-later-overnight">Start later, overnight</a></li></ul></nav>
+</div>
+</body>
+</html>

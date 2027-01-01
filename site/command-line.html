@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Command line · BSGen 2 wiki</title>
+<meta name="description" content="Make maps and train models without the browser.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/command-line">
+<meta property="og:title" content="Command line · BSGen 2 wiki">
+<meta property="og:description" content="Make maps and train models without the browser.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line" aria-current=page>Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Command line</h1>
+<p>Run these in the app's folder, with its own Python: <code>.venv\Scripts\python</code> on Windows, <code>.venv/bin/python</code> on Linux.</p>
+<h2 id="start-the-app">Start the app</h2>
+<pre><code class="language-bash">python launch.py
+</code></pre>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--port 7900</code></td>
+<td>Another port</td>
+</tr>
+<tr>
+<td><code>--no-browser</code></td>
+<td>Don't open the browser</td>
+</tr>
+<tr>
+<td><code>--setup-only</code></td>
+<td>Install and check, then stop</td>
+</tr>
+</tbody>
+</table></div>
+<div class="admonition warning">
+<p class="admonition-title">--host 0.0.0.0</p>
+<p>This opens the whole app, settings and all, to everybody in your network, without a code. Use <a href="phone">Phone and Quest</a> instead.</p>
+</div>
+<h2 id="make-a-map">Make a map</h2>
+<pre><code class="language-bash">python -m bsgen.generate --audio song.mp3 --stars 4.5 7.5 10 --out maps
+</code></pre>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--youtube URL</code></td>
+<td>Instead of <code>--audio</code></td>
+</tr>
+<tr>
+<td><code>--difficulty Hard Expert --stars auto 8</code></td>
+<td>Name the difficulties. <code>auto</code> takes the stars from the song</td>
+</tr>
+<tr>
+<td><code>--title</code>, <code>--artist</code>, <code>--cover</code></td>
+<td>Instead of looking them up. <code>--no-lookup</code> never asks online</td>
+</tr>
+<tr>
+<td><code>--bpm 174 --offset-ms 120</code></td>
+<td>Instead of finding them</td>
+</tr>
+<tr>
+<td><code>--style</code>, <code>--mapper</code>, <code>--mapper-strength</code>, <code>--taste</code></td>
+<td>See <a href="style">Style</a></td>
+</tr>
+<tr>
+<td><code>--follow "vocals; 0:30-1:00=drums"</code></td>
+<td>See <a href="follow">Follow one sound</a></td>
+</tr>
+<tr>
+<td><code>--practice streams</code></td>
+<td><code>streams</code>, <code>crossovers</code>, <code>jumps</code> or <code>angles</code></td>
+</tr>
+<tr>
+<td><code>--modes OneSaber,NoArrows,90Degree,360Degree</code></td>
+<td>Other <a href="modes">game modes</a></td>
+</tr>
+<tr>
+<td><code>--ranked beatleader</code></td>
+<td>Or <code>scoresaber</code>, with <code>--ranked-spread</code></td>
+</tr>
+<tr>
+<td><code>--candidates 4 --star-tries 2 --rhythm-tries 16</code></td>
+<td>Time against polish</td>
+</tr>
+<tr>
+<td><code>--playtest 0</code>, <code>--no-mend</code>, <code>--surprise-resets</code></td>
+<td>Turn the new checks off, to get closer to bsgen 1.5.3</td>
+</tr>
+<tr>
+<td><code>--wall-amount rare</code></td>
+<td>The same for <code>--bomb-amount</code>, <code>--arc-amount</code>, <code>--chain-amount</code>: none, rare, normal or lots</td>
+</tr>
+<tr>
+<td><code>--replay</code></td>
+<td>Let the bot play it as well</td>
+</tr>
+<tr>
+<td><code>--seed 7</code></td>
+<td>The same seed and settings make the same map</td>
+</tr>
+<tr>
+<td><code>--device cpu</code></td>
+<td>Don't use the graphics card</td>
+</tr>
+</tbody>
+</table></div>
+<p>All of them, with their defaults:</p>
+<pre><code class="language-bash">python -m bsgen.generate --help
+</code></pre>
+<h2 id="train">Train</h2>
+<p>In this order:</p>
+<pre><code class="language-bash">python launch.py train data --maps 3000
+python launch.py train rhythm --minutes 90
+python launch.py train map --minutes 180
+python launch.py train phrases --minutes 240 --rounds 3
+python launch.py train replays --replays 800
+python launch.py train player --minutes 60
+</code></pre>
+<p><code>python launch.py train check</code> tests a model whose training you stopped early. For the critic, which is off by default: <code>train fakes --songs 400</code>, then <code>train critic --epochs 30</code>.</p>
+<div class="near"><a class="prev" href="results"><span>Before</span>Is it better than the others?</a><a class="next" href="developers"><span>Next</span>For developers</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/command-line.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#start-the-app">Start the app</a></li><li><a href="#make-a-map">Make a map</a></li><li><a href="#train">Train</a></li></ul></nav>
+</div>
+</body>
+</html>

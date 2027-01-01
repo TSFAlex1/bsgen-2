@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>For developers · BSGen 2 wiki</title>
+<meta name="description" content="How the code is laid out, and how to run the tests.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/developers">
+<meta property="og:title" content="For developers · BSGen 2 wiki">
+<meta property="og:description" content="How the code is laid out, and how to run the tests.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers" aria-current=page>For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>For developers</h1>
+<p>The source is <a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2">on GitHub</a>, under the AGPL-3.0-or-later.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Folder</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bsgen/</code></td>
+<td>The engine: timing, rhythm, notes, stars, lights, reading and writing maps. Grown from bsgen 1.5.3</td>
+</tr>
+<tr>
+<td><code>bsgen2/</code></td>
+<td>The app: server, library, playtester, repairs, ranking checks, replays and statistics</td>
+</tr>
+<tr>
+<td><code>bsgen2/data/</code>, <code>bsgen2/train/</code></td>
+<td>The training set and the trainers</td>
+</tr>
+<tr>
+<td><code>bsgen2/web/</code></td>
+<td>The pages. Plain JavaScript modules, nothing to build</td>
+</tr>
+<tr>
+<td><code>bsgen2/web_replayer/</code></td>
+<td>The app's copy of BeatLeader's replayer and editor</td>
+</tr>
+<tr>
+<td><code>native/</code></td>
+<td>The placement rules in Rust</td>
+</tr>
+<tr>
+<td><code>installer/</code></td>
+<td>The Windows installer</td>
+</tr>
+<tr>
+<td><code>site/</code></td>
+<td>The download site</td>
+</tr>
+<tr>
+<td><code>tests/</code></td>
+<td>The tests</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="tests">Tests</h2>
+<pre><code class="language-bash">python -m pytest
+</code></pre>
+<h2 id="build-parts-of-it">Build parts of it</h2>
+<ul>
+<li><code>python scripts/build_native.py</code> rebuilds the Rust rules. Without them the app uses a slower Python version.</li>
+<li><code>sh installer/build.sh</code> builds the installer on Linux, with NSIS.</li>
+<li><code>scripts/bundle_replayer.py</code> says how to update the preview and the editor.</li>
+</ul>
+<h2 id="branches">Branches</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Branch</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The default one</td>
+<td>The app and the download site</td>
+</tr>
+<tr>
+<td><a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2/tree/blood"><code>blood</code></a></td>
+<td>The <a href="blood">experimental version</a></td>
+</tr>
+<tr>
+<td><a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2/tree/wiki"><code>wiki</code></a></td>
+<td>This wiki</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="change-this-wiki">Change this wiki</h2>
+<p>The pages are Markdown files in <code>pages/</code> on the <code>wiki</code> branch. After a change:</p>
+<pre><code class="language-bash">pip install markdown
+python build.py
+</code></pre>
+<p><code>python build.py --serve</code> shows it at <code>http://localhost:8000</code>.</p>
+<p>Found a mistake? <a rel="noopener" href="https://github.com/TSFAlex1/bsgen-2/issues">Open an issue</a>.</p>
+<div class="near"><a class="prev" href="command-line"><span>Before</span>Command line</a><a class="next" href="blood"><span>Next</span>The Blood version</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/developers.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#tests">Tests</a></li><li><a href="#build-parts-of-it">Build parts of it</a></li><li><a href="#branches">Branches</a></li><li><a href="#change-this-wiki">Change this wiki</a></li></ul></nav>
+</div>
+</body>
+</html>

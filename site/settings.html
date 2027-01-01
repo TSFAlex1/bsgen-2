@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Every setting · BSGen 2 wiki</title>
+<meta name="description" content="All settings for a map in BSGen 2, what they do and their usual values.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/settings">
+<meta property="og:title" content="Every setting · BSGen 2 wiki">
+<meta property="og:description" content="All settings for a map in BSGen 2, what they do and their usual values.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings" aria-current=page>Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Every setting</h1>
+<p>All 63 settings of the Studio, in the order they're shown there. The defaults are a good start: change one thing at a time and make the same song again with the same <strong>seed</strong>, so you see what it did.</p>
+<div class="admonition note">
+<p class="admonition-title">Where to begin</p>
+<p>The ones that change a map the most are the stars, the <a href="style">style and mapper</a>, <a href="follow">what the notes follow</a>, and <strong>Pattern variety</strong>. Most of the others are for fine-tuning.</p>
+</div>
+<h2 id="ranked-rules">Ranked rules</h2>
+<p>Follow a site's ranking criteria.</p>
+<div class="setting" id="ranked"><h3>Make it by the rules of</h3><p>Repairs notes, bombs, walls, arcs, start, end, names and lights to follow the site&#x27;s criteria. The map page then lists every rule it checked. People still decide what gets ranked.</p><dl><div><dt>Choices</dt><dd>Off, BeatLeader, ScoreSaber</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<div class="setting" id="ranked_spread"><h3>Add the easier difficulties ScoreSaber asks for</h3><p>Songs under 6 minutes need lower difficulties in even steps. Only used with ScoreSaber.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>On</dd></div></dl></div>
+
+<h2 id="style">Style</h2>
+<p>What kind of map this is.</p>
+<div class="setting" id="style_acc"><h3>Acc</h3><p>Slower, precise patterns that reward clean, centred cuts.</p><dl><div><dt>Choices</dt><dd>0 to 100%</dd></div><div><dt>Usually</dt><dd>0%</dd></div></dl></div>
+
+<div class="setting" id="style_tech"><h3>Tech</h3><p>Angles, crossovers and awkward shapes. Songs that can be counted two ways use the slower count.</p><dl><div><dt>Choices</dt><dd>0 to 100%</dd></div><div><dt>Usually</dt><dd>0%</dd></div></dl></div>
+
+<div class="setting" id="style_midspeed"><h3>Midspeed</h3><p>Flowing dance-like maps at medium pace.</p><dl><div><dt>Choices</dt><dd>0 to 100%</dd></div><div><dt>Usually</dt><dd>0%</dd></div></dl></div>
+
+<div class="setting" id="style_speed"><h3>Speed</h3><p>Streams and fast swings. Songs that can be counted two ways use the faster count.</p><dl><div><dt>Choices</dt><dd>0 to 100%</dd></div><div><dt>Usually</dt><dd>0%</dd></div></dl></div>
+
+<div class="setting" id="mapper"><h3>Map like</h3><p>Anyone on BeatSaver, or a mix of up to four. Their best liked maps are read first, which takes a few seconds: where they put notes, how dense and technical they map, how many walls and bombs they use. It borrows habits, it doesn&#x27;t copy maps.</p><dl><div><dt>Choices</dt><dd>Anyone on BeatSaver, up to four</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="mapper_strength"><h3>How much like them</h3><p>Above 100% the habits get stronger and the patterns more often odd. Only for mappers picked from the list.</p><dl><div><dt>Choices</dt><dd>0 to 200%</dd></div><div><dt>Usually</dt><dd>100%</dd></div></dl></div>
+
+<div class="setting" id="taste"><h3>Your own taste</h3><p>When you change notes in the editor, rewrite a part or undo that, the app remembers which patterns you didn&#x27;t want and uses them less. 0% makes maps as if you had never changed one. What it learned is on the Models page.</p><dl><div><dt>Choices</dt><dd>0 to 200%</dd></div><div><dt>Usually</dt><dd>100%</dd></div></dl></div>
+
+<h2 id="practice">Practice</h2>
+<p>A map that trains one thing.</p>
+<div class="setting" id="practice"><h3>Practise</h3><p>The song becomes 3 to 7 steps with a short rest between them, each with more of it than the one before. The stars you set are for the last step, so the whole map rates lower. Streams: steady runs, hand after hand. They start short and end up as long as half a minute. Crossovers: more and more notes on the other hand&#x27;s side. Wide jumps: notes further and further from where the saber was. Wrist angles: from straight cuts to diagonal and sideways ones.</p><dl><div><dt>Choices</dt><dd>Off, Streams, Crossovers, Wide jumps, Wrist angles</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<h2 id="game-modes">Game modes</h2>
+<p>One Saber, No Arrows, 90° and 360°.</p>
+<div class="setting" id="modes"><h3>Also make</h3><p>Each difficulty in more ways to play, in the same zip. They are made from the finished Standard map in a second, and can be added or taken away later on the map&#x27;s page. The site&#x27;s ranking rules are only applied to Standard.</p><dl><div><dt>Choices</dt><dd>One Saber, No Arrows, 90°, 360°</dd></div><div><dt>Usually</dt><dd>None</dd></div></dl></div>
+
+<h2 id="objects">Objects</h2>
+<p>What goes in besides notes.</p>
+<div class="setting" id="bomb_amount"><h3>Bombs</h3><p>How many bombs for the star level, next to human maps.</p><dl><div><dt>Choices</dt><dd>Auto, Off, Rare, Normal, Lots</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="wall_amount"><h3>Walls</h3><p>How many walls for the star level.</p><dl><div><dt>Choices</dt><dd>Auto, Off, Rare, Normal, Lots</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="arc_amount"><h3>Arcs</h3><p>Curved trails that join two notes.</p><dl><div><dt>Choices</dt><dd>Auto, Off, Rare, Normal, Lots</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="chain_amount"><h3>Chains</h3><p>Notes with links to slice through. Needs the v3 map format, which is used by itself when there are any.</p><dl><div><dt>Choices</dt><dd>Auto, Off, Rare, Normal, Lots</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="walls"><h3>Walls a minute</h3><p>Steers toward this many walls instead of the usual rate for the stars.</p><dl><div><dt>Choices</dt><dd>Auto, or 0 to 120</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="arc_boost"><h3>Arc push</h3><p>Makes arcs more likely wherever one is allowed.</p><dl><div><dt>Choices</dt><dd>-3 to 6</dd></div><div><dt>Usually</dt><dd>0</dd></div></dl></div>
+
+<h2 id="quality">Quality</h2>
+<p>Time spent against polish.</p>
+<div class="setting" id="candidates"><h3>Drafts per phrase</h3><p>Ways to map each 32 beats that get written before one is kept. Auto writes 4 on a graphics card and 2 without one. More take longer and use more video memory.</p><dl><div><dt>Choices</dt><dd>Auto, or 1 to 16</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="playtest"><h3>Playtester</h3><p>Keeps the draft that plays best: fewest resets, twisted wrists, tangled hands and moves people don&#x27;t map. 0 turns it off.</p><dl><div><dt>Choices</dt><dd>0 to 3</dd></div><div><dt>Usually</dt><dd>1</dd></div></dl></div>
+
+<div class="setting" id="critic"><h3>Critic strength</h3><p>An experiment: a second model picks between drafts. In tests it made whole maps no better, so it is off. 1 is what was tested.</p><dl><div><dt>Choices</dt><dd>0 to 3</dd></div><div><dt>Usually</dt><dd>0</dd></div></dl></div>
+
+<div class="setting" id="star_tries"><h3>Maps per difficulty</h3><p>Whole maps made for each difficulty. The one closest to the stars you asked for is kept.</p><dl><div><dt>Choices</dt><dd>Auto, or 1 to 5</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="star_climb"><h3>Star overshoot</h3><p>How far above the asked stars a retry may aim to land on them.</p><dl><div><dt>Choices</dt><dd>0 to 5</dd></div><div><dt>Usually</dt><dd>2.5</dd></div></dl></div>
+
+<div class="setting" id="rhythm_tries"><h3>Rhythm drafts</h3><p>Rhythms written for each difficulty before one is picked.</p><dl><div><dt>Choices</dt><dd>1 to 64</dd></div><div><dt>Usually</dt><dd>16</dd></div></dl></div>
+
+<h2 id="rhythm">Rhythm</h2>
+<p>When the notes come, and what they follow.</p>
+<div class="setting" id="follow"><h3>Notes follow</h3><p>Splits the song into its sounds first and writes the rhythm on the one you choose. It needs a 335 MB model, downloaded once, and some time for each new song: seconds on a graphics card, a few minutes without one.</p><dl><div><dt>Choices</dt><dd>The whole song, Vocals, Drums, Bass, Melody</dd></div><div><dt>Usually</dt><dd>The whole song</dd></div></dl></div>
+
+<div class="setting" id="follow_parts"><h3>In parts of the song</h3><p>Another sound from one time to another, such as the drums in the drop. Only for one song at a time.</p><dl><div><dt>Choices</dt><dd>The whole song, Vocals, Drums, Bass, Melody</dd></div><div><dt>Usually</dt><dd>None</dd></div></dl></div>
+
+<div class="setting" id="nps"><h3>Notes per second</h3><p>Steers the density of the whole map. Auto takes it from the stars.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.5 to 15</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="song_aim"><h3>Fit density to the song</h3><p>Sets hits per second, tech and speed from how people map songs like this one.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<div class="setting" id="rhythm_temp"><h3>Rhythm variety</h3><p>Low repeats the safest rhythm, high takes more chances.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.4 to 1.4</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="rhythm_top_p"><h3>Rhythm cut-off</h3><p>Rules out the least likely rhythms below this share.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.5 to 1</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="rhythm_cfg"><h3>Push toward the stars</h3><p>Above 1 exaggerates what sets this star level apart.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.5 to 3</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="no_rhythm"><h3>Skip the rhythm model</h3><p>Lets the map model time notes by itself. Usually worse.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<div class="setting" id="off_grid"><h3>Avoid odd timings</h3><p>Holds back triplets and other off-grid notes where the music has no hit.</p><dl><div><dt>Choices</dt><dd>0 to 8</dd></div><div><dt>Usually</dt><dd>0</dd></div></dl></div>
+
+<h2 id="patterns">Patterns</h2>
+<p>How the notes are laid out.</p>
+<div class="setting" id="bomb_resets"><h3>Only reset where bombs show it</h3><p>A hand never has to reset by surprise. Bombs where the saber rests mean a reset, and nothing else does, except a pause of 2 seconds or more.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>On</dd></div></dl></div>
+
+<div class="setting" id="cfg"><h3>Push toward the settings</h3><p>How strongly the map model follows stars, style and mapper over its own habits.</p><dl><div><dt>Choices</dt><dd>1 to 3</dd></div><div><dt>Usually</dt><dd>1.5</dd></div></dl></div>
+
+<div class="setting" id="temp"><h3>Pattern variety</h3><p>Low is safe and repetitive, high is surprising and riskier.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.4 to 1.4</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="top_p"><h3>Pattern cut-off</h3><p>Rules out the least likely placements below this share.</p><dl><div><dt>Choices</dt><dd>Auto, or 0.5 to 1</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="min_p"><h3>Minimum likelihood</h3><p>Keeps only placements at least this likely next to the best one. 0 uses the cut-off instead.</p><dl><div><dt>Choices</dt><dd>0 to 0.3</dd></div><div><dt>Usually</dt><dd>0</dd></div></dl></div>
+
+<div class="setting" id="xtc"><h3>Skip the obvious</h3><p>How often the most predictable choice is passed over.</p><dl><div><dt>Choices</dt><dd>0 to 1</dd></div><div><dt>Usually</dt><dd>0.3</dd></div></dl></div>
+
+<div class="setting" id="mend"><h3>Fix weak spots at the end</h3><p>Writes a few beats again wherever a hand resets by surprise, hands meet or a note is hidden, and keeps what plays better.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>On</dd></div></dl></div>
+
+<div class="setting" id="copy"><h3>Reuse repeated parts</h3><p>Maps a returning chorus like the first one, as people do.</p><dl><div><dt>Choices</dt><dd>0 to 10</dd></div><div><dt>Usually</dt><dd>4</dd></div></dl></div>
+
+<div class="setting" id="mirrored"><h3>Mirror returning parts</h3><p>How many of them come back with left and right swapped instead of the same. People do that about half the time.</p><dl><div><dt>Choices</dt><dd>0 to 100%</dd></div><div><dt>Usually</dt><dd>50%</dd></div></dl></div>
+
+<div class="setting" id="repeat"><h3>Keep the groove</h3><p>Keeps a returning part in the same feel, straight or triplet.</p><dl><div><dt>Choices</dt><dd>0 to 10</dd></div><div><dt>Usually</dt><dd>4</dd></div></dl></div>
+
+<div class="setting" id="dry"><h3>Avoid recycling</h3><p>Holds back note runs already used in parts that sound different.</p><dl><div><dt>Choices</dt><dd>0 to 4</dd></div><div><dt>Usually</dt><dd>1</dd></div></dl></div>
+
+<div class="setting" id="max_loop"><h3>Longest loop</h3><p>Beats a pattern may repeat back to back. 0 lifts the limit.</p><dl><div><dt>Choices</dt><dd>0 to 64 beats</dd></div><div><dt>Usually</dt><dd>16 beats</dd></div></dl></div>
+
+<div class="setting" id="turn"><h3>Smooth flow</h3><p>Holds back swings that turn far from the natural way back.</p><dl><div><dt>Choices</dt><dd>0 to 8</dd></div><div><dt>Usually</dt><dd>2.5</dd></div></dl></div>
+
+<div class="setting" id="hold"><h3>Break up long streams</h3><p>Holds back one steady gap between hits going on too long.</p><dl><div><dt>Choices</dt><dd>0 to 8</dd></div><div><dt>Usually</dt><dd>0</dd></div></dl></div>
+
+<div class="setting" id="music_fit"><h3>Pick drafts by the music</h3><p>Also prefers drafts whose biggest patterns land on the strongest hits.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<h2 id="rating-targets">Rating targets</h2>
+<p>For ranked-style control.</p>
+<div class="setting" id="pass_rating"><h3>Pass rating</h3><p>How hard the map is to get through.</p><dl><div><dt>Choices</dt><dd>Auto, or 0 to 16</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="acc_rating"><h3>Acc rating</h3><p>How hard it is to score well on.</p><dl><div><dt>Choices</dt><dd>Auto, or 0 to 16</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="tech_rating"><h3>Tech rating</h3><p>How much it leans on technical patterns.</p><dl><div><dt>Choices</dt><dd>Auto, or 0 to 16</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<h2 id="timing">Timing</h2>
+<p>Tempo and beat grid.</p>
+<div class="setting" id="bpm"><h3>BPM</h3><p>Leave empty to detect it from the song.</p><dl><div><dt>Choices</dt><dd>A number</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="offset_ms"><h3>First beat (ms)</h3><p>Song time of the first beat. Only used together with a BPM.</p><dl><div><dt>Choices</dt><dd>A number</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="no_follow"><h3>Fixed tempo</h3><p>One steady tempo per section, for music made on a computer. Off follows live playing that drifts.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>Off</dd></div></dl></div>
+
+<h2 id="lights-and-scene">Lights and scene</h2>
+<p>The show around the map.</p>
+<div class="setting" id="lights"><h3>Light show</h3><p>The lighting model hears the whole song and writes one show for all difficulties.</p><dl><div><dt>Choices</dt><dd>Lighting model, Earlier model, Simple rules, None</dd></div><div><dt>Usually</dt><dd>Lighting model</dd></div></dl></div>
+
+<div class="setting" id="environment"><h3>Scene</h3><p>The in-game stage. Paid scenes only show if you own them.</p><dl><div><dt>Choices</dt><dd>Auto, The First, Origins, Triangle, Nice, Big Mirror, Dragons, K/DA, Monstercat, Crab Rave, Panic, Rocket League and 12 more</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<h2 id="output">Output</h2>
+<p>Files and repeatability.</p>
+<div class="setting" id="title"><h3>Song title</h3><p>Leave empty to read it from the file.</p><dl><div><dt>Choices</dt><dd>Text</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="artist"><h3>Artist</h3><p>Leave empty to read it from the file.</p><dl><div><dt>Choices</dt><dd>Text</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="format"><h3>Map format</h3><p>v3 keeps exact wall shapes. v2 opens everywhere.</p><dl><div><dt>Choices</dt><dd>v3 (current game), v2 (every viewer and old game versions)</dd></div><div><dt>Usually</dt><dd>v3 (current game)</dd></div></dl></div>
+
+<div class="setting" id="replay"><h3>Make</h3><p>A replay is the bot playing the map, as a .bsor file. With only the map, you can make one later wherever the map is shown.</p><dl><div><dt>Choices</dt><dd>Only the map, Map and replays</dd></div><div><dt>Usually</dt><dd>Only the map</dd></div></dl></div>
+
+<div class="setting" id="lookup"><h3>Find cover art online</h3><p>Sends the song title and artist to Deezer, Apple and MusicBrainz to find the cover. Off keeps everything on this computer.</p><dl><div><dt>Choices</dt><dd>On or off</dd></div><div><dt>Usually</dt><dd>On</dd></div></dl></div>
+
+<div class="setting" id="seed"><h3>Seed</h3><p>The same seed and settings make the same map. Empty picks a new one every time.</p><dl><div><dt>Choices</dt><dd>A number</dd></div><div><dt>Usually</dt><dd>Empty</dd></div></dl></div>
+
+<div class="setting" id="device"><h3>Run on</h3><p>Auto uses the graphics card when there is one.</p><dl><div><dt>Choices</dt><dd>Auto, Graphics card, Processor</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+
+<div class="setting" id="parallel"><h3>Maps at the same time</h3><p>How many are written side by side. Lower it if video memory runs out.</p><dl><div><dt>Choices</dt><dd>Auto, or 1 to 5</dd></div><div><dt>Usually</dt><dd>Auto</dd></div></dl></div>
+<div class="near"><a class="prev" href="youtube"><span>Before</span>YouTube</a><a class="next" href="report"><span>Next</span>The map report</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/settings.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#ranked-rules">Ranked rules</a></li><li><a href="#style">Style</a></li><li><a href="#practice">Practice</a></li><li><a href="#game-modes">Game modes</a></li><li><a href="#objects">Objects</a></li><li><a href="#quality">Quality</a></li><li><a href="#rhythm">Rhythm</a></li><li><a href="#patterns">Patterns</a></li><li><a href="#rating-targets">Rating targets</a></li><li><a href="#timing">Timing</a></li><li><a href="#lights-and-scene">Lights and scene</a></li><li><a href="#output">Output</a></li></ul></nav>
+</div>
+</body>
+</html>

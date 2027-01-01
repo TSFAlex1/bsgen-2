@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Models · BSGen 2 wiki</title>
+<meta name="description" content="The models that make a map, and how to choose, save and share them.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/models">
+<meta property="og:title" content="Models · BSGen 2 wiki">
+<meta property="og:description" content="The models that make a map, and how to choose, save and share them.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report">The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models" aria-current=page>Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>Models</h1>
+<p>The <strong>Models</strong> page shows four models, which version of each is in use, and lets you switch.</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th>Model</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Rhythm</strong></td>
+<td>Hears the whole song and decides when notes come</td>
+</tr>
+<tr>
+<td><strong>Map</strong></td>
+<td>Places notes, bombs, walls and arcs, 32 beats at a time</td>
+</tr>
+<tr>
+<td><strong>Critic</strong></td>
+<td>An experiment that picks between drafts. Off, because whole maps got no better with it</td>
+</tr>
+<tr>
+<td><strong>Replay</strong></td>
+<td>Plays finished maps the way people do</td>
+</tr>
+</tbody>
+</table></div>
+<p>Rhythm and map start out as the released bsgen 1.5 models. The models for tempo, stars and lights come with them too. They aren't on the page because they aren't trained here.</p>
+<h2 id="choosing-a-version">Choosing a version</h2>
+<ul>
+<li><strong>Best available</strong> uses your trained model only if it clearly beat the original in the <a href="training">test</a>.</li>
+<li><strong>bsgen 1.5</strong> is always the original.</li>
+<li><strong>Trained here</strong> is the last one you trained, tested or not.</li>
+<li><strong>Saved copies</strong> are ones you kept.</li>
+</ul>
+<h2 id="save-rename-export-import">Save, rename, export, import</h2>
+<p><strong>Save a copy</strong> keeps a trained model, so later training can't replace it. You can rename a copy, export it as a <code>.bsmodel</code> file, and import that on another computer.</p>
+<p><strong>All models as one file</strong> puts every model you use into a single file, with one button to use them all after importing. Models that come with the app are only noted in it.</p>
+<div class="admonition note">
+<p class="admonition-title">Importing is safe</p>
+<p>Opening a <code>.bsmodel</code> file can't run code. That isn't true of a PyTorch <code>.pt</code> file, so only open one of those if you trust where it came from.</p>
+</div>
+<h2 id="your-own-taste">Your own taste</h2>
+<p>The same page shows what the app <a href="style">learned from your edits</a>.</p>
+<p>Updates and <code>git push</code> never touch your models. They're in <code>workspace/</code>, which Git ignores.</p>
+<div class="near"><a class="prev" href="publish"><span>Before</span>Publish on BeatSaver</a><a class="next" href="training"><span>Next</span>Train your own model</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/models.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#choosing-a-version">Choosing a version</a></li><li><a href="#save-rename-export-import">Save, rename, export, import</a></li><li><a href="#your-own-taste">Your own taste</a></li></ul></nav>
+</div>
+</body>
+</html>

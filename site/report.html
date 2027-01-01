@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The map report · BSGen 2 wiki</title>
+<meta name="description" content="What the numbers on a map&#x27;s page mean.">
+<link rel="canonical" href="https://wiki.bsgen2.beatvault.co.uk/report">
+<meta property="og:title" content="The map report · BSGen 2 wiki">
+<meta property="og:description" content="What the numbers on a map&#x27;s page mean.">
+<meta property="og:type" content="article">
+<meta name="theme-color" content="#101115">
+<link rel="icon" href="icon.svg">
+<link rel="preload" href="fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="wiki.css">
+<script src="wiki.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top">
+  <button class="menu" aria-expanded="false" aria-controls="side">Pages</button>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"><b>BSGen 2</b><span>wiki</span></a>
+  <div class="find" role="search"><input type="search" id="q" placeholder="Search the wiki" aria-label="Search the wiki" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="hits"><kbd>/</kbd><ol id="hits" role="listbox" aria-label="Results" hidden></ol></div>
+  <nav aria-label="Elsewhere"><a href="https://bsgen2.beatvault.co.uk/">Download</a><a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a></nav>
+</header>
+<div class="frame">
+<nav class="side" id="side" aria-label="Pages"><h2>Start</h2><ul><li><a href="./">Home</a></li><li><a href="install">Install BSGen 2</a></li><li><a href="first-map">Your first map</a></li><li><a href="colab">Google Colab</a></li></ul><h2>Make maps</h2><ul><li><a href="studio">The Studio</a></li><li><a href="difficulties">Difficulties and your level</a></li><li><a href="style">Style, mappers and your taste</a></li><li><a href="follow">Follow one sound</a></li><li><a href="practice">Practice maps</a></li><li><a href="modes">Game modes</a></li><li><a href="queue">Many songs and overnight</a></li><li><a href="youtube">YouTube</a></li><li><a href="settings">Every setting</a></li></ul><h2>After it&#x27;s made</h2><ul><li><a href="report" aria-current=page>The map report</a></li><li><a href="change-a-map">Change a map</a></li><li><a href="replays">Preview and replays</a></li><li><a href="library">Library and the game</a></li><li><a href="publish">Publish on BeatSaver</a></li></ul><h2>Train</h2><ul><li><a href="models">Models</a></li><li><a href="training">Train your own model</a></li><li><a href="training-data">Maps to learn from</a></li></ul><h2>The app</h2><ul><li><a href="phone">Phone and Quest</a></li><li><a href="app-settings">App settings</a></li><li><a href="system">System and speed</a></li><li><a href="privacy">Privacy</a></li><li><a href="files">Files and folders</a></li></ul><h2>How it works</h2><ul><li><a href="how-it-works">How a map is made</a></li><li><a href="patterns">Resets and pattern rules</a></li><li><a href="tempo">Tempo and timing</a></li><li><a href="ranked">Ranked rules</a></li><li><a href="results">Is it better than the others?</a></li></ul><h2>For experts</h2><ul><li><a href="command-line">Command line</a></li><li><a href="developers">For developers</a></li><li><a href="blood">The Blood version</a></li></ul><h2>Help</h2><ul><li><a href="troubleshooting">Troubleshooting</a></li><li><a href="faq">Questions</a></li><li><a href="glossary">Words</a></li></ul></nav>
+<main id="main">
+<h1>The map report</h1>
+<p>Every map has a report, and you can open one for any map zip, not only for maps made here: drop it on the <strong>Map report</strong> page or in the studio.</p>
+<p><img alt="Measurements of a map on top of the range of human maps, and the density of each hand" src="shots/people.webp" loading="lazy" /></p>
+<h2 id="at-the-top">At the top</h2>
+<p>The preview, the difficulties, and buttons to <strong>Edit</strong>, <strong>Publish</strong>, <strong>Add to Beat Saber</strong> and download the <strong>Zip</strong>. The waveform below it is for jumping through the song and for choosing a part to <a href="change-a-map">write again</a>.</p>
+<h2 id="the-numbers">The numbers</h2>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th></th>
+<th>What it means</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stars, estimated</td>
+<td>How hard the star model thinks it is, next to what you asked for</td>
+</tr>
+<tr>
+<td>Notes a second</td>
+<td>On average and at the busiest moment</td>
+</tr>
+<tr>
+<td>Note speed, reaction time</td>
+<td>How fast notes come, and how long you see them</td>
+</tr>
+<tr>
+<td>Swings</td>
+<td>Notes of one hand that are cut in one motion count as one</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="next-to-maps-by-people">Next to maps by people</h2>
+<p>Each line is one measurement. The bar is where the middle 80% of human maps of the same stars are, the tick is the typical map, and the dot is yours. A dot outside the bar isn't a mistake by itself. Several in a row say that the map is unusual.</p>
+<h2 id="ranking-criteria">Ranking criteria</h2>
+<p>Every rule of BeatLeader or ScoreSaber that a program can check, as broken, worth a look or fine, with its place in the criteria. Next to it is what only people can judge. See <a href="ranked">Ranked rules</a>.</p>
+<h2 id="worth-a-look">Worth a look</h2>
+<p>Places a playtester would point at: surprise resets, bombs that mislead, notes hidden behind others, hands in each other's way. Click one to see it in the preview. <strong>Fix weak spots</strong> writes just those beats again.</p>
+<h2 id="charts">Charts</h2>
+<p>Density of each hand over the song, where notes sit, cut directions, swing speed, and how far each swing strays from straight back and forth.</p>
+<h2 id="how-it-was-made">How it was made</h2>
+<p>The models, the seed, the settings that matter and the changes since. With the same seed and settings, the same computer makes the same map.</p>
+<div class="near"><a class="prev" href="settings"><span>Before</span>Every setting</a><a class="next" href="change-a-map"><span>Next</span>Change a map</a></div>
+<footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/report.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
+</main>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#at-the-top">At the top</a></li><li><a href="#the-numbers">The numbers</a></li><li><a href="#next-to-maps-by-people">Next to maps by people</a></li><li><a href="#ranking-criteria">Ranking criteria</a></li><li><a href="#worth-a-look">Worth a look</a></li><li><a href="#charts">Charts</a></li><li><a href="#how-it-was-made">How it was made</a></li></ul></nav>
+</div>
+</body>
+</html>
