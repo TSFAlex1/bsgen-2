@@ -1,0 +1,88 @@
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -47,6 +47,85 @@
+    return ret;
+ }
+ 
++/* BSGen 2: a headset can refuse the older memory calls to apps and allow the newer ones, which do the same. Every other call that is refused is named on
++ * stderr with its reason, because the results Vulkan has for it all look alike.
++ */
++static void
++quest_say(unsigned long request)
++{
++   static int said;
++   const int error = errno;
++   /* 0x02 asks what the chip can do, and not every kernel knows every question */
++   if ((request & 0xff) != 0x02 && error != ETIMEDOUT && p_atomic_inc_return(&said) <= 40)
++      mesa_loge("kgsl call 0x%02lx refused: %s", request & 0xff, strerror(error));
++   errno = error;
++}
++
++static int
++quest_alloc(int fd, struct kgsl_gpumem_alloc_id *req)
++{
++   struct kgsl_gpuobj_alloc alloc = { .size = req->size, .flags = req->flags };
++   if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_ALLOC, &alloc)) {
++      quest_say(IOCTL_KGSL_GPUOBJ_ALLOC);
++      return -1;
++   }
++   struct kgsl_gpuobj_info info = { .id = alloc.id };
++   if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_INFO, &info)) {
++      quest_say(IOCTL_KGSL_GPUOBJ_INFO);
++      const int error = errno;
++      struct kgsl_gpuobj_free done = { .id = alloc.id };
++      safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_FREE, &done);
++      errno = error;
++      return -1;
++   }
++   req->id = alloc.id;
++   req->flags = alloc.flags;
++   req->size = alloc.size;
++   req->mmapsize = alloc.mmapsize;
++   req->gpuaddr = info.gpuaddr;
++   return 0;
++}
++
++static int
++quest_ioctl(int fd, unsigned long request, void *arg)
++{
++   static bool newer;
++   int ret = -1;
++
++   if (!newer || (request != IOCTL_KGSL_GPUMEM_ALLOC_ID && request != IOCTL_KGSL_GPUMEM_FREE_ID && request != IOCTL_KGSL_GPUMEM_GET_INFO)) {
++      ret = safe_ioctl(fd, request, arg);
++      if (!ret)
++         return 0;
++      /* A look at whether the kernel knows buffers without memory is no problem either */
++      if (request != IOCTL_KGSL_GPUMEM_ALLOC_ID && request != IOCTL_KGSL_GPUMEM_FREE_ID && request != IOCTL_KGSL_GPUMEM_GET_INFO &&
++          !(request == IOCTL_KGSL_GPUOBJ_ALLOC && (((struct kgsl_gpuobj_alloc *) arg)->flags & KGSL_MEMFLAGS_VBO)))
++         quest_say(request);
++   }
++
++   if (request == IOCTL_KGSL_GPUMEM_ALLOC_ID) {
++      const int older = errno;
++      ret = quest_alloc(fd, (struct kgsl_gpumem_alloc_id *) arg);
++      if (!ret && !newer) {
++         newer = true;
++         mesa_logi("kgsl: the older memory call gave \"%s\", using the newer ones", strerror(older));
++      }
++   } else if (request == IOCTL_KGSL_GPUMEM_FREE_ID) {
++      struct kgsl_gpuobj_free done = { .id = ((struct kgsl_gpumem_free_id *) arg)->id };
++      ret = safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_FREE, &done);
++   } else if (request == IOCTL_KGSL_GPUMEM_GET_INFO) {
++      struct kgsl_gpumem_get_info *want = (struct kgsl_gpumem_get_info *) arg;
++      struct kgsl_gpuobj_info info = { .id = want->id };
++      ret = safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_INFO, &info);
++      if (!ret) {
++         want->gpuaddr = info.gpuaddr;
++         want->flags = info.flags;
++         want->size = info.size;
++      }
++   }
++   return ret;
++}
++#define safe_ioctl quest_ioctl
++
+ static int
+ kgsl_submitqueue_new(struct tu_device *dev, struct tu_queue *queue)
+ {

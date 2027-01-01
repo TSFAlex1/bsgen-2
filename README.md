@@ -23,7 +23,7 @@ Either way you need about 10 GB of disk, and an NVIDIA card is used by itself wh
 ## On a Quest 3 or 3S
 
 [BSGen-2-Quest.apk](https://bsgen2.beatvault.co.uk/BSGen-2-Quest.apk) is the same app inside the headset: a small Linux with Python runs the scripts, and the window shows the page. It's a test version that
-**hasn't been tried on a real headset yet**. Turn on developer mode, install the file with [SideQuest](https://sidequestvr.com/) or `adb install BSGen-2-Quest.apk`, and open it under Unknown Sources.
+**opens on a real Quest, but its use of the headset's GPU is still being worked out there**. Turn on developer mode, install the file with [SideQuest](https://sidequestvr.com/) or `adb install BSGen-2-Quest.apk`, and open it under Unknown Sources.
 
 - The first start shows a loading screen while it downloads about 1.3 GB: this repository's newest version, PyTorch and the models. It needs about 4.5 GB of free space. Later starts only load the app.
 - Closing the window stops everything. Switching to another app doesn't, so a map goes on, unless the headset needs the memory for a game.

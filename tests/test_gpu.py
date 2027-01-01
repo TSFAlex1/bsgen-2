@@ -146,3 +146,30 @@ def test_a_missing_model_isnt_held_against_the_chip(quest_app, monkeypatch):
     (quest_app / "kgsl").write_text("")
     monkeypatch.setattr(gpu.subprocess, "run", lambda cmd, **k: gpu.subprocess.CompletedProcess(cmd, 1, "at loading the model\n", "no internet"))
     assert not gpu.found()["use"] and not gpu.said()["tested"]
+
+
+def test_newer_driver_and_what_was_refused(tmp_path, monkeypatch):
+    """An update can bring a better driver than the app has, and a refusal by the headset is named instead of Vulkan's own words."""
+    import lzma
+    from bsgen2 import paths
+    assert lzma.decompress(gpu.HERE.joinpath("arm64/driver.xz").read_bytes())[:20] == b"\x7fELF\2\1\1" + bytes(9) + b"\3\0\xb7\0"  # a library for ARM
+    monkeypatch.delenv("BSGEN2_GPU_DRIVER", raising=False)
+    monkeypatch.delenv("BSGEN2_GPU_SOFTWARE", raising=False)
+    monkeypatch.setattr(paths, "HOME", tmp_path / "home")
+    for k, v in dict(LIB=tmp_path / "x", DRIVER=tmp_path / "x", NEWER=tmp_path / "new.xz", CHIP=str(tmp_path / "x"), _note=lambda: tmp_path / "gpu.json").items():
+        monkeypatch.setattr(gpu, k, v)
+    (tmp_path / "x").write_bytes(b"old")
+    assert gpu._driver() == tmp_path / "x"
+    key = gpu._key()
+    for what in (b"better", b"best"):
+        gpu.NEWER.write_bytes(lzma.compress(what))
+        assert gpu._driver().read_bytes() == what and gpu._driver() == gpu._driver() and len(list((tmp_path / "home/driver").iterdir())) == 1
+    assert gpu._key() != key
+    gpu.NEWER.write_bytes(b"half a download")
+    assert gpu._driver() == tmp_path / "x"
+    said = "TU: error: kgsl call 0x45 refused: Permission denied\nTU: error: BO init"
+    monkeypatch.setattr(gpu.subprocess, "run", lambda cmd, **k: gpu.subprocess.CompletedProcess(cmd, 0, json.dumps(dict(why="CreateDevice(phys: -2")), said))
+    gpu.found.cache_clear()
+    got = gpu.found()
+    assert got["why"] == "the headset refused the driver something it needs (call 0x45: Permission denied)" and got["log"] == said and not gpu.usable()
+    gpu.found.cache_clear()

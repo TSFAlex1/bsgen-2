@@ -5,8 +5,11 @@ faster than the processor here. That test runs in a program of its own, so that 
 """
 import ctypes
 import functools
+import hashlib
 import json
+import lzma
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -19,18 +22,41 @@ import torch
 HERE = Path(__file__).resolve().parent
 LIB = Path(os.environ.get("BSGEN2_GPU_LIB", HERE / "arm64/_gpu.so"))
 DRIVER = Path(os.environ.get("BSGEN2_GPU_DRIVER", "/opt/bsgen/libvulkan_freedreno.so"))
+NEWER = HERE / "arm64/driver.xz"  # the same driver as the app's updates bring it, so that a better one needs no new app
 FASTER = 1.1  # by how much the chip has to win
 NEAR = 0.06  # how far its answers may be from PyTorch's, as a typical difference in logits
 WAIT = 300  # seconds for the test, most of which Python needs to start
 CHIP = "/dev/kgsl-3d0"
 OFF, SLOWER = "its numbers were off", "the processor was faster"
-VERSION = 2
+VERSION = 3
 _lock = threading.Lock()
 _broken = False
 
 
 class Unusable(Exception):
     pass
+
+
+def _driver():
+    """The driver to use: the one that came with the last update, unpacked once, else the app's own."""
+    if os.environ.get("BSGEN2_GPU_DRIVER") or not NEWER.is_file():
+        return DRIVER
+    from bsgen2 import paths
+    data = NEWER.read_bytes()
+    to = paths.HOME / "driver" / f"{hashlib.sha256(data).hexdigest()[:16]}.so"
+    if not to.is_file():
+        try:
+            to.parent.mkdir(parents=True, exist_ok=True)
+            part = to.with_suffix(f".{os.getpid()}")
+            part.write_bytes(lzma.decompress(data))
+            os.replace(part, to)
+            for old in to.parent.iterdir():
+                if old != to:
+                    old.unlink(missing_ok=True)
+        except (OSError, lzma.LZMAError) as e:
+            print(f"The newer driver couldn't be unpacked: {e}", file=sys.stderr, flush=True)
+            return DRIVER
+    return to
 
 
 @functools.lru_cache(1)
@@ -41,7 +67,7 @@ def _open():
                              ("gpu_steps_free", (ctypes.c_void_p,), None), ("gpu_part", (ctypes.c_void_p, ctypes.c_int), ctypes.c_void_p), ("gpu_run", (ctypes.c_void_p, ctypes.c_uint32), ctypes.c_int)):
         f = getattr(lib, name)
         f.argtypes, f.restype = args, back
-    name = lib.gpu_open(str(DRIVER).encode(), int(bool(os.environ.get("BSGEN2_GPU_SOFTWARE"))))
+    name = lib.gpu_open(str(_driver()).encode(), int(bool(os.environ.get("BSGEN2_GPU_SOFTWARE"))))
     if not name:
         raise Unusable(lib.gpu_why().decode(errors="replace"))
     return lib, name.decode(errors="replace")
@@ -168,7 +194,7 @@ def _note():
 
 
 def _key():
-    return [VERSION, *(f"{p.stat().st_size}" for p in (LIB, DRIVER)), str(torch.__version__)]
+    return [VERSION, *(f"{p.stat().st_size}" for p in (LIB, DRIVER, NEWER) if p.is_file()), str(torch.__version__)]
 
 
 def here():
@@ -216,6 +242,8 @@ def _try():
         if code is not None and at in ("starting", "loading the model"):
             got["later"] = True  # nothing to do with the chip, a model that isn't there yet for example
         got.update(why=f"the test took longer than {WAIT} seconds while {at}" if code is None else f"the test stopped ({code}) while {at}")
+    if got.get("why") and (no := re.findall(r"kgsl call (0x\w+) refused: (.+)", err)):
+        got["why"] = f"the headset refused the driver something it needs (call {no[-1][0]}: {no[-1][1].strip()})"
     return dict(got, log=err.strip()[-1500:])
 
 
