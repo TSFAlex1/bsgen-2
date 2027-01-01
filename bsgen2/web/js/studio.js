@@ -6,6 +6,7 @@ import {app as _app, follow, forget} from './app.js';
 import * as many from './batch.js';
 import mapperPick from './mappers.js';
 import night from './night.js';
+import names, {line} from './names.js';
 import myLevel from './level.js';
 
 // what simple mode asks instead of stars and settings
@@ -39,21 +40,25 @@ export default async function studio(root, app) {
   function loadAll(files) {
     const songs = files.filter(f => !/\.zip$/i.test(f.name)); if (files.length === 1) return load(files[0]); if (!songs.length) return;
     if (songs.length > 100) { toast('100 songs at a time are the most.', true); songs.length = 100; }
-    const B = many.fromFiles(songs, () => redrawBatch()); batchOn(B);
+    const B = many.fromFiles(songs, () => redrawBatch(), value('lookup')); batchOn(B);
   }
   async function readList(e) {
     const b = e.currentTarget; b.disabled = true; b.textContent = 'Reading…'; try { batchOn(await many.fromList(S.yt)); } catch (x) { oops(x); b.disabled = false; b.textContent = 'Use the playlist'; }
   }
+  // these belonged to the last song
+  function nextSong() {
+    const old = ['title', 'artist', 'bpm', 'offset_ms', 'follow_parts'].filter(k => S.values[k] != null); S.cover = null; coverIn.value = '';
+    if (old.length) { old.forEach(k => delete S.values[k]); save(); drawGroups(); }
+  }
   async function load(file) {
     if (/\.zip$/i.test(file.name)) { const f = new FormData(); f.append('file', file); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (e) { oops(e); } return; }
-    const f = new FormData(); f.append('file', file);
-    if (S.values.follow_parts) { delete S.values.follow_parts; save(); drawGroups(); } // they belonged to the last song
+    const f = new FormData(); f.append('file', file); nextSong();
     S.song = {name: file.name, state: 'sending'}; S.yt = app.yt = ''; drawSong();
-    try { S.song = app.song = await api('songs', f); drawSong(); listen(); } catch (e) { S.song = app.song = null; drawSong(); oops(e); }
+    try { S.song = app.song = await api(`songs?look=${value('lookup')}`, f); drawSong(); listen(); } catch (e) { S.song = app.song = null; drawSong(); oops(e); }
   }
   async function listen() {
     const id = S.song.id;
-    while (S.song?.id === id && ['reading', 'timing'].includes(S.song.state) && root.isConnected) {
+    while (S.song?.id === id && (['reading', 'timing'].includes(S.song.state) || S.song.names === 'looking') && root.isConnected) {
       await new Promise(r => setTimeout(r, 600));
       try { S.song = app.song = await api('songs/' + id); } catch (e) { S.song = app.song = null; oops(e); }
       drawSong(); drawLevels(); summary();
@@ -98,10 +103,11 @@ export default async function studio(root, app) {
     }
     const facts = [['Length', s.seconds ? clock(s.seconds) : '…'], ['Tempo', s.bpm ? tempo(s.bpm) + ' BPM' : s.state === 'partly' ? '–' : '…'],
       ['First beat', s.first_beat != null ? s.first_beat + ' ms' : '…'], ['Sounds', s.sounds ? fix(s.sounds) + ' / s' : '…'], ['Loudness', s.loud != null ? fix(s.loud) + ' dB' : '…']];
-    fill(songBox, h('div', {class: 'songhead'}, s.cover ? h('img', {src: `api/songs/${s.id}/cover`, alt: ''}) : h('div', {class: 'nocover'}),
-      h('div', {class: 'grow'}, h('h1', null, s.title || s.name), h('p', null, s.artist || (s.state === 'sending' ? 'Loading…' : s.state === 'failed' ? '' : 'Unknown artist'))),
+    fill(songBox, h('div', {class: 'songhead'}, s.cover ? h('img', {src: `api/songs/${s.id}/cover?${s.cover}`, alt: ''}) : h('div', {class: 'nocover'}),
+      h('div', {class: 'grow'}, h('h1', null, s.title || s.name), h('p', null, s.artist || (s.state === 'sending' ? 'Loading…' : s.state === 'failed' ? '' : 'Unknown artist')),
+        s.names && h('p', {class: 'isline'}, line(s) && h('span', null, line(s)), s.names !== 'looking' && h('button', {onclick: () => names(s, got => { if (S.song?.id === got.id) { S.song = app.song = got; drawSong(); summary(); } })}, s.names === 'guess' ? 'Check it' : 'Wrong song or cover?'))),
       h('dl', {class: 'facts'}, facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v)))),
-      h('button', {class: 'quiet', onclick: () => { S.song = app.song = null; drawSong(); drawLevels(); summary(); }}, 'Change song')),
+      h('button', {class: 'quiet', onclick: () => { nextSong(); S.song = app.song = null; drawSong(); drawLevels(); summary(); }}, 'Change song')),
       s.error && h('p', {class: 'note bad'}, s.error, s.state === 'partly' ? ' You can still make a map; set the BPM by hand if you know it.' : ''),
       s.wave && wave(s.wave, {energy: s.energy, seconds: s.seconds, height: 92, marks: (s.tempos || []).length > 1 ? s.tempos.map(t => ({at: t.at / s.seconds, text: tempo(t.bpm)})) : []}),
       s.stars && h('div', {class: 'suits'}, h('span', null, 'People would map this song at about'), Object.entries(s.stars).map(([n, v]) => h('span', null, n.replace('Plus', '+'), ' ', star(v))),

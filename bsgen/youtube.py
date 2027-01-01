@@ -182,29 +182,17 @@ def thumbnail(path):
     return None
 
 
-def song_tags(info):
-    title = (info.get("track") or info.get("title") or "").strip()
-    artist = (info.get("artist") or info.get("creator") or "").split(",")[0].strip()
-    if not artist and not info.get("track"):
-        channel = re.sub(r"\s*-\s*Topic$|VEVO$", "", info.get("uploader") or info.get("channel") or "").strip()
-        title = re.sub(r"^\s*\d{1,3}\s*[-.)]\s*(?=\D)", "", title)
-        left, dash, right = title.partition(" - ")
-        if dash and right.strip():
-            artist, title = left.strip(), right.strip()
-        else:
-            artist = channel
-    title = re.sub(r"[(\[][^()\[\]]*(?:remaster|version|video|audio|lyric|mv|hd|4k|visuali[sz]er)[^()\[\]]*[)\]]", "",
-                   title, flags=re.I)
-    return " ".join(title.split()).strip(" -"), artist
-
-
 def _retag(path, info):
-    title, artist = song_tags(info)
-    if not title:
+    """Writes down what YouTube knows, for artwork.read: the song, if it is one of YouTube Music, or the video's title and channel."""
+    track = (info.get("track") or "").strip()
+    who = info.get("artists") or [info.get("artist") or info.get("creator") or ""]
+    tags = dict(title=track or (info.get("title") or "").strip(), artist=str(who[0]).strip() if track else "",
+                channel="" if track else (info.get("channel") or info.get("uploader") or "").strip())
+    if not tags["title"]:
         return
     tmp = path.with_name("tagged_" + path.name)
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vn", "-c:a", "copy", "-map_metadata", "-1",
-           "-metadata:s:a:0", f"title={title}"] + (["-metadata:s:a:0", f"artist={artist}"] if artist else []) + [str(tmp)]
+           *(x for k, v in tags.items() if v for x in ("-metadata:s:a:0", f"{k}={v}")), str(tmp)]
     try:
         if subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0:
             tmp.replace(path)

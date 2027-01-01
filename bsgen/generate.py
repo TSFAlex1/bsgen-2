@@ -377,7 +377,8 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         pool = ThreadPoolExecutor(1)
         level_job = pool.submit(level_audio, args.audio, audio_bytes, log, lead, tail)
         pool.shutdown(wait=False)
-        title, artist, _, picture = artwork.song_info(args.audio)
+        told = artwork.read(args.audio)
+        title, artist, picture = told["title"], told["artist"], told["picture"]
         bpm, first = args.bpm, (args.offset_ms or 0) / 1000 + lead
         tempo = None
         if not bpm or args.offset_ms is None:
@@ -406,10 +407,14 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             tempo = beatmap.TempoMap(bpm)
             offset = first * bpm / 60
     dur = len(y) / sr
-    title, artist = args.title or title, args.artist or artist
+    fixed = args.map or args.title  # then a song found online only brings its cover, and the artist if there is none
+    guesses = [(args.title or title, args.artist or artist)] if fixed else [(t, args.artist or a) for t, a in told["guesses"]]
+    title, artist = guesses[0]
+    named = getattr(args, "named", None) or (lambda title: None)
+    named(title)
     if args.cover:
         picture = Path(args.cover).read_bytes()
-    cover_job = artwork.start(title, artist, dur, picture, offline=args.no_lookup)
+    cover_job = artwork.start(guesses, dur, picture, offline=args.no_lookup or getattr(args, "known", False), video=args.audio)
     n_beats = int(tempo.to_beats(np.array([dur]))[0])
     log(f"song: {dur:.0f} s, {n_beats} beats")
     beat_times = tempo.to_seconds(np.arange(0, n_beats + 16, dtype=float))
@@ -777,13 +782,16 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     tag += "star"
     if all(lv["est"] for lv in levels):
         tag += " (est " + ",".join(f"{lv['est']:.1f}" for lv in levels) + ")"
+    cover, hit = artwork.finish(cover_job, log)
+    if hit:
+        found_title, found_artist = artwork.spelled(hit)
+        title, artist = title if fixed else found_title, args.artist or (artist if fixed else "") or found_artist
+        named(title)
     folder = Path(args.out) / export.safe_name(f"{title[:40]} {tag}")
     for n in range(2, 1000):
         if not folder.exists() and not folder.with_name(folder.name + ".zip").exists():
             break
         folder = folder.with_name(export.safe_name(f"{title[:40]} {tag} {n}"))
-    cover, found_artist = artwork.finish(cover_job, log)
-    artist = artist or found_artist or ""
     for lv in levels:
         lv["spawn"] = jump[names.index(lv["difficulty"])]
         if args.ranked:
@@ -797,7 +805,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     details = dict(title=title, artist=artist, ranked=args.ranked, bpm=bpm, seed=args.seed, scene=args.environment, seconds=round(dur, 2),
                    **(dict(practice=dict(skill=args.practice, steps=practice.said(args.practice, train_steps, tempo.to_seconds(np.arange(0, n_beats + 1, dtype=float))))) if train_steps else {}),
                    models=dict({k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm")}, critic=str(hub.pick("critic")) if critic_model is not None else "off"),
-                   settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser")},
+                   settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser", "named", "known")},
                    levels=[dict(difficulty=lv["difficulty"], asked=lv["stars"], est=lv["est"], njs=lv["njs"], fixes=lv.get("fixes") or [], on_sound=round(float(lv["on"]), 4),
                                 critic=lv.get("critic") or []) for lv in levels])
     (folder / "details.json").write_text(json.dumps(details, default=str))

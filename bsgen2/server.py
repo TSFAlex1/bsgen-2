@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.convertors import StringConvertor, register_url_convertor
 
-from . import __version__, options, pace, paths, relay, settings, shelf
+from . import __version__, options, pace, paths, relay, settings, shelf, whose
 from .data import catalog, replays as plays_of
 from . import models as kept
 from .jobs import CARD, Job, Queue, Rewrite, explain
@@ -200,28 +200,23 @@ async def keep(file: UploadFile, folder, suffixes):
 
 
 @app.post("/api/songs")
-async def add_song(file: UploadFile = File(...)):
+async def add_song(file: UploadFile = File(...), look: bool = True):
+    """`look`: ask online which song it is."""
     i = uuid.uuid4().hex[:12]
     path = await keep(file, paths.UPLOADS / i, AUDIO)
-    songs[i] = dict(id=i, path=str(path), state="reading", name=path.stem)
-    threading.Thread(target=listen, args=(songs[i],), daemon=True).start()
-    return public(songs[i])
+    # the name is read from what the file was called before it was made safe to save
+    songs[i] = dict(id=i, path=str(path), state="reading", name=path.stem, _file=re.split(r"[\\/]", file.filename or "")[-1] or path.name)
+    threading.Thread(target=listen, args=(songs[i], look), daemon=True).start()
+    return whose.shown(songs[i])
 
 
-def public(s):
-    return {k: v for k, v in s.items() if k != "path"}
-
-
-def listen(s):
+def listen(s, look=True):
     """A first look at the song: tags, tempo, loudness, energy and the stars it suits, so the settings start informed."""
     try:
         import librosa
         import numpy as np
-        from bsgen import artwork, hub, rhythm, sample, songstars, timing
-        title, artist, dur, picture = artwork.song_info(s["path"])
-        s.update(title=title, artist=artist or "", cover=bool(picture))
-        if picture:
-            Path(s["path"]).with_name("cover.bin").write_bytes(picture)
+        from bsgen import hub, rhythm, sample, songstars, timing
+        whose.read(s, look)
         with tempfile.TemporaryDirectory() as t:
             wav = Path(t) / "a.wav"
             subprocess.run(["ffmpeg", "-v", "error", "-i", s["path"], "-vn", "-ac", "1", "-ar", "44100", str(wav)], check=True, capture_output=True)
@@ -259,7 +254,7 @@ def song(i):
 
 @app.get("/api/songs/{i}")
 def get_song(i: str):
-    return public(song(i))
+    return whose.shown(song(i))
 
 
 @app.get("/api/songs/{i}/audio")
@@ -269,10 +264,57 @@ def song_audio(i: str):
 
 @app.get("/api/songs/{i}/cover")
 def song_cover(i: str):
-    p = Path(song(i)["path"]).with_name("cover.bin")
-    if not p.exists():
+    s = song(i)
+    if not s.get("cover"):
         raise HTTPException(404)
-    return Response(p.read_bytes(), media_type="image/jpeg")
+    return Response(whose.cover_at(s, s["cover"]).read_bytes(), media_type="image/jpeg")
+
+
+def typed(r, *keys):
+    return [" ".join(str(r.get(k) or "").split())[:200] for k in keys]
+
+
+@app.post("/api/songs/{i}/find")
+def find_song(i: str, r: dict = Body(...)):
+    """Songs online that fit what was typed."""
+    s, (title, artist) = song(i), typed(r, "title", "artist")
+    if not title:
+        raise HTTPException(400, "Type the song's name first.")
+    return dict(options=whose.again(s, title, artist))
+
+
+@app.get("/api/songs/{i}/options/{n}")
+def option_cover(i: str, n: int):
+    from bsgen import artwork
+    have = song(i).get("_options") or []
+    picture = artwork.cover_of(have[n], small=True) if 0 <= n < len(have) else None
+    if not picture:
+        raise HTTPException(404)
+    return Response(picture, media_type="image/jpeg")
+
+
+@app.post("/api/songs/{i}/names")
+def name_song(i: str, request: str = Form(...), cover: UploadFile | None = File(None)):
+    """What the person says the song is. The cover comes from a picture of theirs or one of the songs found."""
+    import io
+    from PIL import Image
+    s, r = song(i), json.loads(request)
+    (title, artist), n, picture = typed(r, "title", "artist"), r.get("option"), None
+    if not title:
+        raise HTTPException(400, "The song needs a name.")
+    if n is not None and not (isinstance(n, int) and 0 <= n < len(s.get("_options") or [])):
+        raise HTTPException(400, "That song isn't in the list any more. Search again.")
+    if cover is not None and cover.filename:
+        picture = cover.file.read((20 << 20) + 1)
+        try:
+            if len(picture) > 20 << 20:
+                raise ValueError
+            with Image.open(io.BytesIO(picture)) as im:
+                im.verify()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise HTTPException(400, "That picture couldn't be read. Use a JPG, PNG or WebP under 20 MB.") from None
+    got = whose.choose(s, title, artist, n, picture)
+    return dict(whose.shown(s), missed=n is not None and not got)
 
 
 # YouTube sometimes only gives a video out to someone who is signed in
@@ -353,6 +395,8 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
     levels = r.get("levels") or []
     a = settings.to_args(r.get("settings") or {}, levels, audio, youtube, picture, paths.LIBRARY)
     a.credit = options.get()["credit"]
+    if r.get("song"):
+        whose.give(s, a)
     a.song_stars = s.get("stars") if r.get("song") else None  # what the page showed for automatic stars
     if youtube:
         use = youtube_login()["use"]
@@ -362,7 +406,7 @@ async def make(request: str = Form(...), cover: UploadFile | None = File(None)):
         raise HTTPException(400, "No CUDA graphics card was found. Set “Run on” to Auto or Processor, or see the System page.")
     if train_running():
         raise HTTPException(409, "Training is using the graphics card. Stop it or wait for it to finish.")
-    job = queue.add(Job(a, r.get("settings", {}).get("title") or title, dict(levels=len(a.stars), names=a.difficulty, stars=a.stars, request=r)))
+    job = queue.add(Job(a, a.title or title, dict(levels=len(a.stars), names=a.difficulty, stars=a.stars, request=r)))
     return job.view()
 
 

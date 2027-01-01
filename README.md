@@ -57,6 +57,7 @@ The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch in
 - **Practice maps**: a song in three to seven steps that ask for more and more of one thing: streams, crossovers, wide jumps or wrist angles. On the command line: `--practice streams`.
 - **Overnight**: maps wait until a time you set, training can follow, and then the computer sleeps or turns off. The app has to stay open.
 - **Phone and Quest**: off until you turn it on in Settings. A device in the same Wi-Fi scans a code and can then add songs, watch them being made and download the maps. It can't reach settings, training or anything else.
+- **Names and covers**: reads the artist and title out of tags, messy file names and video titles, finds the song online with its cover, and lets you pick another one if it's wrong.
 - **Publish**: checks what BeatSaver will ask for, writes an honest description, cuts the cover square and packs only the files that are needed. You upload it yourself, marked as made by AI.
 - **Parts that return**: when the song repeats, the map comes back to the same idea, the same way round or mirrored, as people do. "Mirror returning parts" sets how often.
 - **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
@@ -170,6 +171,8 @@ Four things came after these tests and were measured on their own:
 - **Map like somebody.** Six songs, 75 seconds each. How far the map's mix of places and cuts is from the chosen mapper's fell in 6 of 6 songs for one mapper (on average from 0.11 to 0.06) and in 5 of 6 for another
   (0.12 to 0.07), and flaws didn't go up. That's a likeness in habits. Whether a player would recognise the mapper hasn't been tested.
 
+- **Names and covers.** 270 songs whose name is known from BeatSaver were given typical file and video names. Title and artist came out right for 228 of them, against 159 before, and 196 got a cover, against 110.
+  9 matches didn't agree with BeatSaver, against 3 before; some of those are the right song under another spelling. Deezer did most of the work here, since Apple refused most questions and MusicBrainz was left out.
 - **New ways to steer.** These were tried on a few songs, and they do what they say. After learning from a simulated user who moved every top-row note down in three other maps, such notes fell from 14-26% to 5-8%, in 4 of 4 songs.
   Crossed notes, treated the same way, only fell from 18-25% to 14-26%, in 2 of 3. That strong a taste costs some quality: weighted flaws rose from 0.5 to 3.7 in 100 swings (maps by people: 6.1), before weak spots are written again.
   Hits that fall on a drum sound rose from 49-59% to 69-99% in three songs, and for vocals from 62% to 70% and 54% to 57% in the two that have them. In a practice map the longest stream grew from 5 to 23 to 96 notes.

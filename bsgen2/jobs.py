@@ -86,6 +86,7 @@ class Job:
         def progress(*x):
             self.progress(*x)
         progress.check = self.check
+        self.args.named = lambda title: setattr(self, "title", title)  # once the song is known
         out = generate.run(self.args, model, log=self.say, progress=progress)
         self.result = Path(out).stem
         side = Path(out).with_suffix("") / "details.json"
