@@ -48,7 +48,7 @@
         </video>
         <span class="tag">AI-generated</span>
         <button id="play" class="playbtn" aria-label="Play the video"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
-        <button id="sound" class="playbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Unmute</span></button>
+        <button id="sound" class="playbtn soundbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Unmute</span></button>
         <a id="whole" class="btn" href="player/index.html" target="replay">View full song</a>
         <p id="wait" role="status" hidden></p>
       </div>
@@ -125,7 +125,30 @@
 
 <section class="compare" id="compare">
   <div class="wrap">
-    <h2>Next to Beat Sage and bsgen</h2>
+    <h2>The same song, mapped by all three</h2>
+    <p class="lead">This is False Amber at exactly the same moment in each map. BSGen 2 is the best overall, bsgen 1.5.3 comes close, and Beat Sage is the weakest. The sound is from BSGen 2’s map.</p>
+    <figure class="trio">
+      <div class="screen">
+        <video id="three" muted loop playsinline preload="none" poster="compare-wide.webp" aria-label="Three maps of False Amber played at the same time: BSGen 2, bsgen 1.5.3 and Beat Sage"></video>
+        <div class="names" aria-hidden="true"><b>BSGen 2</b><b>bsgen 1.5.3</b><b>Beat Sage</b></div>
+        <button id="play3" class="playbtn" aria-label="Play the comparison"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
+        <button id="sound3" class="playbtn soundbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span>Unmute</span></button>
+      </div>
+      <ol class="ranks">
+        <li class="best"><h3>BSGen 2</h3><b>Best overall</b>
+          <p>It fills the song with the most notes and a full light show. In our tests it found the exact tempo of 89% of songs, and 10% of its maps had a reset in them. It can also preview, check and train.</p>
+          <dl><div><dt>Notes</dt><dd>1,596</dd></div><div><dt>Accuracy when played</dt><dd>99.04%</dd></div></dl></li>
+        <li><h3>bsgen 1.5.3</h3><b>Better than Beat Sage, not as good as BSGen 2</b>
+          <p>Nearly as many notes, and a full light show too. But it found the exact tempo of only 33% of the same songs, and 22% of its maps had a reset in them.</p>
+          <dl><div><dt>Notes</dt><dd>1,572</dd></div><div><dt>Accuracy when played</dt><dd>98.92%</dd></div></dl></li>
+        <li><h3>Beat Sage</h3><b>The weakest</b>
+          <p>It has little more than half the notes for the same fast song, and its stage stays almost dark. You pick a difficulty by name, not by stars, and your song is uploaded.</p>
+          <dl><div><dt>Notes</dt><dd>896</dd></div><div><dt>Accuracy when played</dt><dd>98.35%</dd></div></dl></li>
+      </ol>
+    </figure>
+    <p class="fine">The ranking is our own, and we make BSGen 2. It’s one song, with one map from each. The video shows 20 seconds from 0:46, and the numbers are for the whole song. More notes alone don’t make a map better. Tempo and resets come from <a href="#better">our tests</a> of other songs, which didn’t include Beat Sage.</p>
+
+    <h3 class="sub">Feature by feature</h3>
     <p class="lead">Taken from what each project says about itself, December 2026. “Not listed” means we found no mention of it.</p>
     <div class="tablebox" tabindex="0" role="region" aria-label="Comparison table">
     <table>

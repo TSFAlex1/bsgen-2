@@ -4,20 +4,34 @@ const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const top = $('.top'), solid = () => top.classList.toggle('solid', scrollY > 10);
 addEventListener('scroll', solid, {passive: true}); solid();
 
-// the video runs while it can be seen, unless someone paused it or asked for less motion
-const film = $('#film'), play = $('#play');
-let paused = still;
-const ICON = {play: 'M7 4l13 8-13 8z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z'};
-const shown = () => { $('path', play).setAttribute('d', film.paused ? ICON.play : ICON.pause); play.setAttribute('aria-label', film.paused ? 'Play the video' : 'Pause the video'); };
-film.addEventListener('play', shown); film.addEventListener('pause', shown);
-play.onclick = () => { paused = !film.paused; film.paused ? film.play().catch(() => {}) : film.pause(); };
-new IntersectionObserver(e => { if (!e.at(-1).isIntersecting) film.pause(); else if (!paused && !frame) film.play().catch(() => {}); }, {threshold: .1}).observe(film);
+// a video runs while it can be seen, unless someone paused it or asked for less motion
+const ICON = {play: 'M7 4l13 8-13 8z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z'}, WAVES = 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 010 6M19 6a8.5 8.5 0 010 12', CROSS = 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5';
+const videos = [];
+function runs(video, play, sound, what, busy = () => false) {
+  let paused = still;
+  const start = () => video.play().catch(() => {});
+  const shown = () => { $('path', play).setAttribute('d', video.paused ? ICON.play : ICON.pause); play.setAttribute('aria-label', (video.paused ? 'Play ' : 'Pause ') + what); };
+  video.addEventListener('play', shown); video.addEventListener('pause', shown);
+  play.onclick = () => { paused = !video.paused; video.paused ? start() : video.pause(); };
+  new IntersectionObserver(e => { if (!e.at(-1).isIntersecting) video.pause(); else if (!paused && !busy()) start(); }, {threshold: .1}).observe(video);
+  // The files' own sound is already at 40%, because phones don't let a page set the volume. Only one video is heard at a time.
+  const heard = () => { $('path', sound).setAttribute('d', video.muted ? CROSS : WAVES); $('span', sound).textContent = video.muted ? 'Unmute' : 'Mute'; };
+  video.addEventListener('volumechange', heard); heard(); videos.push(video);
+  sound.onclick = () => { video.muted = !video.muted; if (video.muted) return; for (const v of videos) if (v !== video) v.muted = true; if (video.paused) { paused = false; start(); } };
+}
+const film = $('#film'), three = $('#three');
+runs(film, $('#play'), $('#sound'), 'the video', () => frame);
 
-// The files' own sound is already at 40%, because phones don't let a page set the volume.
-const sound = $('#sound'), WAVES = 'M4 9v6h4l5 4V5L8 9zM16.5 9a4 4 0 010 6M19 6a8.5 8.5 0 010 12', CROSS = 'M4 9v6h4l5 4V5L8 9zM17 9.5l5 5M22 9.5l-5 5';
-const heard = () => { $('path', sound).setAttribute('d', film.muted ? CROSS : WAVES); $('span', sound).textContent = film.muted ? 'Unmute' : 'Mute'; };
-sound.onclick = () => { film.muted = !film.muted; heard(); if (!film.muted && film.paused) { paused = false; film.play().catch(() => {}); } };
-heard();
+// the three maps: next to each other, or one above the other on a phone
+const narrow = matchMedia('(max-width: 700px)');
+const fit = () => {
+  const name = 'compare-' + (narrow.matches ? 'tall' : 'wide'), at = three.currentTime, on = !three.paused;
+  three.poster = name + '.webp'; three.src = name + (three.canPlayType('video/webm; codecs="av01.0.08M.08, opus"') ? '.webm' : '.mp4');
+  if (at) three.currentTime = at;
+  if (on) three.play().catch(() => {});
+};
+fit(); narrow.addEventListener('change', fit);
+runs(three, $('#play3'), $('#sound3'), 'the comparison');
 
 // The whole song in BeatLeader's replayer, in the video's place. player/ is a copy of the replayer that knows the bot's name and
 // picture, which their site can't show. The number goes up when replay/map.zip changes, because browsers keep the old one for a day.
