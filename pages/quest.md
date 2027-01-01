@@ -4,7 +4,7 @@ desc: Run BSGen 2 inside a Quest 3 or 3S, without a PC.
 The Quest app is the full BSGen 2 in the headset itself. A small Linux with Python runs the same scripts as on a PC, and the window shows the same page.
 
 !!! warning "This is a test version"
-    It was tested in an emulator with Android's restrictions, and **not on a real headset yet**. If something doesn't work, open the log on the loading screen and [report it](https://github.com/TSFAlex1/bsgen-2/issues).
+    It opens on a real Quest. **Using the headset's GPU is still being worked out there**, and without it the processor does the work. If something doesn't work, open the log on the loading screen and [report it](https://github.com/TSFAlex1/bsgen-2/issues).
 
 ## Install it
 
@@ -35,6 +35,8 @@ The first start tests the GPU once. On **Auto** it's only used if its answers ma
 - **Always** also uses the GPU where it's slower. It's still not used if its answers are wrong or the test failed.
 - **Never** leaves everything to the processor.
 - **Test again** repeats the test, for example after an update of the headset. **Details of the test** has what to put in a report.
+
+A better driver for the GPU comes with the app's own updates (**More → About**), so it needs no new APK. The test then runs again by itself.
 
 If the GPU stops while a map is made, the processor goes on with that map.
 
