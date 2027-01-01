@@ -60,26 +60,34 @@ def finish(job, log=print):
     return plain(), hit
 
 
-def read(path, name=None):
-    """What a file says about itself: dict(guesses, title, artist, seconds, picture). `name`: what the file was called, if `path` was renamed."""
+def _heard(path):
+    """(tags, seconds, picture) of an audio file. Only needs ffmpeg itself: the app's own copy comes without ffprobe."""
+    run = lambda *a: subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", *a], capture_output=True, timeout=20)
     tags, seconds, picture = {}, None, None
     try:
-        result = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
-            capture_output=True, check=True, timeout=15)
-        data = json.loads(result.stdout)
-        streams = [s for s in data.get("streams", []) if s.get("codec_type") == "audio"]
-        tags = {k.lower(): v for s in streams[:1] for k, v in s.get("tags", {}).items()}
-        tags |= {k.lower(): v for k, v in data.get("format", {}).get("tags", {}).items()}
-        seconds = float(data.get("format", {}).get("duration", 0)) or None
-        stream = next((s for s in data.get("streams", []) if s.get("disposition", {}).get("attached_pic")), None)
-        if stream is not None:
-            picture = subprocess.run(
-                ["ffmpeg", "-v", "error", "-i", str(path), "-map", f"0:{stream['index']}", "-frames:v", "1",
-                 "-vf", "scale='min(1000,iw)':'min(1000,ih)':force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "-"],
-                capture_output=True, check=True, timeout=15).stdout or None
+        told = run("-i", str(path), "-map", "0:a:0", "-c", "copy", "-map_metadata:g", "0:g", "-f", "ffmetadata", "-")
+        said = told.stderr.decode("utf-8", "replace")
+        # MP3, M4A and FLAC keep their tags with the file, and Ogg with the sound in it
+        for part in (run("-i", str(path), "-map_metadata:g", "0:s:a:0", "-f", "ffmetadata", "-"), told):
+            text = re.sub(r"\\\n", " ", part.stdout.decode("utf-8", "replace")).split("\n[")[0]
+            for line in text.splitlines()[1:]:
+                key, _, value = re.sub(r"\\([=;#\\])", lambda m: "\0" + str("=;#\\".index(m[1])), line).partition("=")
+                value = re.sub("\0(.)", lambda m: "=;#\\"[int(m[1])], value).strip()
+                if value:
+                    tags[key.strip().lower()] = value
+        if m := re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", said):
+            seconds = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+        if re.search(r"Stream #.*Video:.*\(attached pic\)", said):
+            picture = run("-v", "error", "-i", str(path), "-map", "0:v:0", "-frames:v", "1", "-vf",
+                          "scale='min(1000,iw)':'min(1000,ih)':force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "-").stdout or None
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
+    return tags, seconds, picture
+
+
+def read(path, name=None):
+    """What a file says about itself: dict(guesses, title, artist, seconds, picture). `name`: what the file was called, if `path` was renamed."""
+    tags, seconds, picture = _heard(path)
     title = (tags.get("title") or "").strip()
     if names.NOTHING.fullmatch(title):
         title = ""

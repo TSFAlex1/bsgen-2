@@ -15,13 +15,14 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["bsgen", "bsgen2", "bsgen2.data", "bsgen2.train"]
+packages = ["bsgen", "bsgen.arm64", "bsgen2", "bsgen2.data", "bsgen2.train"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.package-data]
 bsgen = ["assets/*.png", "_rules.abi3.so", "_rules.pyd"]
+"bsgen.arm64" = ["_rules.abi3.so"]
 bsgen2 = ["norms.json", "moves.npz", "vouched.npz", "web/**/*", "web_replayer/**/*"]
 
 [tool.pytest.ini_options]

@@ -2,6 +2,7 @@ import bisect
 import contextlib
 import copy
 import json
+import platform
 import threading
 from pathlib import Path
 
@@ -1129,7 +1130,10 @@ class Rules:
 
 
 try:
-    from . import _rules as NATIVE
+    if platform.machine() == "aarch64":
+        from .arm64 import _rules as NATIVE
+    else:
+        from . import _rules as NATIVE
 except ImportError:
     NATIVE = None
 NATIVE_RULES = True

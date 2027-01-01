@@ -1,5 +1,6 @@
 import io
 import json
+import shutil
 import subprocess
 import time
 from types import SimpleNamespace
@@ -114,6 +115,24 @@ def test_tags_are_only_trusted_when_they_say_something(tmp_path):
     assert read(v) == ("Hello", "Adele")
     youtube._retag(v, dict(title="x", track="EARFQUAKE", artists=["Tyler, The Creator", "B"], channel="Tyler - Topic"))
     assert read(v) == ("EARFQUAKE", "Tyler, The Creator")
+
+
+def test_tags_and_covers_are_read_without_ffprobe(tmp_path, monkeypatch):
+    """The app's own ffmpeg comes alone, so on most Windows computers there is no ffprobe."""
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/ffmpeg").symlink_to(shutil.which("ffmpeg"))
+    (tmp_path / "c.jpg").write_bytes(jpg((500, 500)))
+    made = []
+    for kind in ("mp3", "m4a", "flac", "ogg"):
+        p = sound(tmp_path / f"plain.{kind}")
+        made.append(tmp_path / f"song.{kind}")
+        cover = ["-i", str(tmp_path / "c.jpg"), "-map", "0:a", "-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"] if kind != "ogg" else []
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(p), *cover, "-metadata", "title=Don't; Stop = Me #1", "-metadata", "artist=Queen", str(made[-1])], check=True)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    for p in made:
+        r = artwork.read(p)
+        assert (r["title"], r["artist"], round(r["seconds"])) == ("Don't; Stop = Me #1", "Queen", 2), p
+        assert bool(r["picture"]) == (p.suffix != ".ogg")
 
 
 def test_the_person_can_say_which_song_it_is(online, tmp_path, monkeypatch):
