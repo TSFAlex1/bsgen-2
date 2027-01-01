@@ -65,6 +65,9 @@ def install_torch():
               "and start again. Going on with the processor, which is many times slower.", flush=True)
     else:
         print("\nNo NVIDIA card found, so PyTorch for the processor is installed. Maps will take many times longer.", flush=True)
+        # on Linux the usual one brings several GB for graphics cards
+        if sys.platform == "linux" and run(PY, "-m", "pip", "install", "torch>=2.4", "--index-url", "https://download.pytorch.org/whl/cpu", check=False):
+            return
     run(PY, "-m", "pip", "install", "torch>=2.4")
 
 

@@ -1,0 +1,24 @@
+// layer norm of every row: X (N numbers) -> O. W holds the scale, then the shift
+shared float part[64];
+void main() {
+    uint b = gl_WorkGroupID.x, me = gl_LocalInvocationIndex;
+    float s = 0;
+    for (uint i = me; i < N; i += 64) s += X[b * N + i];
+    part[me] = s;
+    barrier();
+    float mean = 0, v = 0;
+    for (uint i = 0; i < 64; i++) mean += part[i];
+    mean /= float(N);
+    barrier();
+    for (uint i = me; i < N; i += 64) { float y = X[b * N + i] - mean; v += y * y; }
+    part[me] = v;
+    barrier();
+    v = 0;
+    for (uint i = 0; i < 64; i++) v += part[i];
+    v = inversesqrt(v / float(N) + 1e-5);
+    for (uint i = me; i < N / 4; i += 64) {
+        uint at = b * N + i * 4;
+        vec4 x = vec4(X[at], X[at + 1], X[at + 2], X[at + 3]);
+        O[b * N / 4 + i] = f16vec4((x - mean) * v * vec4(W[i]) + vec4(W[N / 4 + i]));
+    }
+}

@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>BSGen 2</title>
+<style>
+@font-face{font-family:Barlow;font-weight:400;src:url(barlow-latin-400-normal.woff2)}
+@font-face{font-family:Barlow;font-weight:600;src:url(barlow-latin-600-normal.woff2)}
+@font-face{font-family:Condensed;font-weight:600;src:url(barlow-condensed-latin-600-normal.woff2)}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{height:100%;background:#101114;color:#f2f3f5;font:400 17px/1.45 Barlow,sans-serif}
+body{margin:0;min-height:100%;display:grid;place-items:center;padding:32px 24px}
+main{width:min(560px,100%)}
+header{display:flex;align-items:center;gap:18px;margin-bottom:36px}header img{width:64px;height:64px}
+h1{font-size:30px;line-height:1.1;font-weight:600;margin:0}header p{margin:4px 0 0;color:#b3b6bf}
+ol{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+li{display:grid;grid-template-columns:28px 1fr auto;align-items:center;padding:11px 0;color:#868a96}
+li i{width:12px;height:12px;border-radius:4px;background:#2a2c33;margin-left:3px}
+li b{font-weight:600}li span{font:600 19px/1 Condensed,sans-serif;font-variant-numeric:tabular-nums}
+li.done{color:#b3b6bf}li.done i{background:#3fb68b}
+li.now{color:#f2f3f5}li.now i{background:#3d8bff;animation:beat 1.1s ease-in-out infinite}
+li.bad{color:#f2f3f5}li.bad i{background:#ff6b6b}
+@keyframes beat{50%{transform:scale(.6)}}
+#bar{height:8px;border-radius:4px;background:#202227;overflow:hidden;margin:24px 0 12px}
+#bar div{height:100%;width:0;border-radius:4px;background:linear-gradient(90deg,#f0405f,#3d8bff);transition:width .4s}
+#text{min-height:25px;color:#b3b6bf;font-variant-numeric:tabular-nums}
+#note{color:#868a96;font-size:15px;margin:28px 0 0}
+#error{background:#17181c;border-radius:10px;padding:20px;margin-top:24px}#error p{margin:0 0 16px;overflow-wrap:anywhere}
+button{font:600 16px/1 Barlow,sans-serif;height:48px;padding:0 20px;border:0;border-radius:8px;background:#f2f3f5;color:#111216;cursor:pointer;margin-right:8px}
+button:hover{background:#fff}button.quiet{background:#202227;color:#f2f3f5}button.quiet:hover{background:#2c2f36}
+:focus-visible{outline:2px solid #f2f3f5;outline-offset:2px}
+pre{margin:16px 0 0;max-height:260px;overflow:auto;font-size:12px;line-height:1.5;color:#b3b6bf;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){li.now i{animation:none}#bar div{transition:none}}
+</style>
+<main>
+<header><img src="icon.svg" alt=""><div><h1>BSGen 2</h1><p id="head">Starting</p></div></header>
+<ol id="steps"></ol>
+<div id="bar" role="progressbar" aria-label="Progress"><div></div></div>
+<p id="text" role="status"></p>
+<div id="error" hidden><p></p><button id="again">Try again</button><button id="log" class="quiet">Show the log</button><pre hidden></pre></div>
+<p id="note" hidden>This happens once and downloads about 1.3 GB. Keep the headset on its charger and this window open.</p>
+</main>
+<script>
+const STEPS = {linux: 'Unpack Linux and Python', app: 'Download BSGen 2', packages: 'Install PyTorch and the rest', models: 'Download the models', start: 'Start BSGen 2'}, ORDER = Object.keys(STEPS);
+const $ = x => document.querySelector(x), seen = new Set(); let now = null, first = false;
+function show(o) {
+  const bad = 'error' in o;
+  $('#error').hidden = !bad;
+  if (bad) $('#error p').textContent = o.error;
+  else if (o.step) { if (o.step !== now) { now = o.step; seen.add(now); $('#bar div').style.width = 0; } first = first || o.step !== 'start'; }
+  $('#head').textContent = bad ? 'It didn’t start' : first ? 'Setting up for the first time' : 'Starting';
+  $('#note').hidden = !first || bad; $('#steps').hidden = !first;
+  const at = ORDER.indexOf(now);
+  $('#steps').replaceChildren(...ORDER.map((k, i) => {
+    const li = document.createElement('li'), part = i === at && !bad && o.part != null ? Math.round(o.part * 100) + '%' : '';
+    li.className = i < at ? 'done' : i === at ? bad ? 'bad' : 'now' : '';
+    li.append(document.createElement('i'), Object.assign(document.createElement('b'), {textContent: STEPS[k]}), Object.assign(document.createElement('span'), {textContent: part}));
+    return li;
+  }));
+  $('#bar').hidden = bad; $('#text').hidden = bad;
+  if (!bad) { if (o.part != null) $('#bar div').style.width = o.part * 100 + '%'; $('#text').textContent = o.text || ''; }
+}
+$('#again').onclick = () => { show({step: now || 'start', text: 'Trying again'}); Quest.again(); };
+$('#log').onclick = () => { const p = $('pre'); p.hidden = !p.hidden; p.textContent = Quest.log() || 'The log is empty.'; p.scrollTop = p.scrollHeight; };
+</script></html>

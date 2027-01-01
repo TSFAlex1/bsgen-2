@@ -5,3 +5,6 @@
 *.so binary
 # the website and its videos are no part of the app, so downloads of the app go without them
 site export-ignore
+# neither are the sources of the app for Quest
+android export-ignore
+native/gpu export-ignore

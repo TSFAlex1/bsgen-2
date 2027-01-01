@@ -1,0 +1,31 @@
+// M numbers out of N, for every row: I -> O (MODE 0, 1 with GELU), added to X (2) or written there (3). The shift comes after the matrix in W, if there is one (CAP 1)
+float gelu(float x) {
+    float z = abs(x) * 0.70710678, t = 1 / (1 + 0.3275911 * z);
+    float e = 1 - t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429)))) * exp(-z * z);
+    return 0.5 * x * (1 + sign(x) * e);
+}
+shared float sums[B][64];
+void main() {
+    uint me = gl_LocalInvocationIndex, j = gl_GlobalInvocationID.x, n = N / 4;
+    float s[B];
+    for (uint b = 0; b < B; b++) s[b] = 0;
+    if (j < M) {
+        uint at = j * n;
+        for (uint i = 0; i < n; i++) {
+            f16vec4 w = W[at + i];
+            for (uint b = 0; b < B; b++) s[b] += float(dot(w, I[b * n + i]));
+        }
+        float c = CAP == 1 ? float(W[M * n + j / 4][j % 4]) : 0;
+        for (uint b = 0; b < B; b++) {
+            s[b] += c;
+            if (MODE == 1) s[b] = gelu(s[b]);
+            if (MODE == 2) X[b * M + j] += s[b];
+            if (MODE == 3) X[b * M + j] = s[b];
+        }
+    }
+    if (MODE > 1) return;
+    for (uint b = 0; b < B; b++) sums[b][me] = s[b];  // four numbers go out at once
+    barrier();
+    if (me % 4 == 0 && j < M)
+        for (uint b = 0; b < B; b++) O[(b * M + j) / 4] = f16vec4(sums[b][me], sums[b][me + 1], sums[b][me + 2], sums[b][me + 3]);
+}

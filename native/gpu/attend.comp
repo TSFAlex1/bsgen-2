@@ -1,0 +1,45 @@
+// one head of one row per workgroup. MODE 0: the row's own past, of which this step is the newest; 1: the sound, M long and the same for all rows.
+// N: width of the model. O: what comes out, then nothing. KV: all keys, then all values, [row][head][place][D4]
+layout(std430, binding = 5) coherent buffer KV_ { f16vec4 KV[]; };
+shared float s[CAP];
+shared float part[64];
+shared vec4 outs[64];
+void main() {
+    uint me = gl_LocalInvocationIndex, h = gl_WorkGroupID.x, b = gl_WorkGroupID.y, H = N / 4 / D4, n = MODE == 0 ? pos + 1 : M;
+    uint rows = MODE == 0 ? B : 1, row = MODE == 0 ? b : 0;
+    uint keys = (row * H + h) * CAP * D4, vals = keys + rows * H * CAP * D4, width = MODE == 0 ? 3 * N / 4 : N / 4;
+    if (MODE == 0) {
+        if (me < D4) {
+            KV[keys + pos * D4 + me] = I[b * width + N / 4 + h * D4 + me];
+            KV[vals + pos * D4 + me] = I[b * width + N / 2 + h * D4 + me];
+        }
+        memoryBarrierBuffer();
+        barrier();
+    }
+    float scale = inversesqrt(float(D4 * 4)), top = -1e30;
+    for (uint t = me; t < n; t += 64) {
+        float a = 0;
+        for (uint i = 0; i < D4; i++) a += float(dot(I[b * width + h * D4 + i], KV[keys + t * D4 + i]));
+        s[t] = a * scale;
+        top = max(top, s[t]);
+    }
+    part[me] = top;
+    barrier();
+    for (uint i = 0; i < 64; i++) top = max(top, part[i]);
+    barrier();
+    float sum = 0;
+    for (uint t = me; t < n; t += 64) { s[t] = exp(s[t] - top); sum += s[t]; }
+    part[me] = sum;
+    barrier();
+    sum = 0;
+    for (uint i = 0; i < 64; i++) sum += part[i];
+    uint i = me % D4, turns = 64 / D4;
+    vec4 o = vec4(0);
+    if (me / D4 < turns) for (uint t = me / D4; t < n; t += turns) o += s[t] * vec4(KV[vals + t * D4 + i]);
+    outs[me] = o;
+    barrier();
+    if (me < D4) {
+        for (uint k = 1; k < turns; k++) o += outs[me + k * D4];
+        O[(b * N / 4) + h * D4 + me] = f16vec4(o / sum);
+    }
+}

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- targetSdkVersion 28 on purpose: from 29 on, Android forbids starting programs that were downloaded, and Python's packages are just that -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="uk.co.beatvault.bsgen2" android:versionCode="1" android:versionName="1.0" android:installLocation="internalOnly">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <application android:label="BSGen 2" android:icon="@mipmap/icon" android:theme="@style/App" android:extractNativeLibs="true" android:usesCleartextTraffic="true"
+        android:allowBackup="false" android:largeHeap="true">
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
+        <activity android:name=".Main" android:launchMode="singleTask" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|layoutDirection|locale">
+            <layout android:defaultWidth="1280dp" android:defaultHeight="800dp" android:minWidth="480dp" android:minHeight="400dp" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".Engine" android:exported="false" android:stopWithTask="false" />
+    </application>
+</manifest>

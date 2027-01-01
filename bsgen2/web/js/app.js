@@ -68,7 +68,7 @@ async function gpu() {
     delete c.dataset.training; c.hidden = !app.following; if (!app.following) { document.title = 'BSGen 2'; awake(false); }
     const s = t.auto?.state; if (s !== 'stopped') finished(s === 'failed' || t.code ? 'Training stopped with an error' : 'Training is done', 'The Train page shows how it went.', !(s === 'failed' || t.code), 'train');
   }
-  const g = $('#gpu'); fill(g, h('i', {class: d.cuda ? 'good' : 'warn'}), h('span', null, d.cuda ? d.name.replace(/NVIDIA |GeForce /g, '') : 'No graphics card'), h('small', null, d.cuda ? `${bytes(d.total - d.free)} of ${bytes(d.total)}` : 'slow, on the processor'));
+  const g = $('#gpu'); fill(g, h('i', {class: d.cuda || d.chip?.use ? 'good' : 'warn'}), h('span', null, d.cuda ? d.name.replace(/NVIDIA |GeForce /g, '') : d.chip?.use ? d.chip.name : 'No graphics card'), h('small', null, d.cuda ? `${bytes(d.total - d.free)} of ${bytes(d.total)}` : d.chip?.use ? 'for the map model' : 'slow, on the processor'));
 }
 addEventListener('keydown', e => {
   if (!prefs.keys || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input,select,textarea,[contenteditable]')) return;

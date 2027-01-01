@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from . import checks
+from . import checks, gpu
 from . import pattern as pattern_levels
 from . import tokens
 from .data import (AHEAD, HIT_SLOTS, MEM_BEATS, REPEAT_SIM, SLOT_TICKS, beat_mel, beat_prints, beat_to_sec, best_match, hit_roll, memory_input, memory_match,
@@ -1230,7 +1230,10 @@ GATE = Gate()
 _pool_lock = threading.Lock()
 
 
-def take_graph(model, batch, mem_len):
+def take_graph(model, batch, mem_len, chip=False):
+    if chip:
+        have = model.__dict__.pop("_chip", None)  # one is kept: they are made in a moment
+        return have if have is not None and (have.batch, have.mem_len) == (batch, mem_len) else gpu.VulkanStep(model, batch, mem_len)
     with _pool_lock:
         pool = model.__dict__.setdefault("_graphs", {})
         for key in [k for k in pool if k[1] != mem_len]:
@@ -1274,6 +1277,9 @@ def shared_step(model, per, mem_len):
 
 
 def give_graph(model, graph):
+    if isinstance(graph, gpu.VulkanStep):
+        model.__dict__["_chip"] = graph
+        return
     with _pool_lock:
         model.__dict__.setdefault("_graphs", {}).setdefault((graph.tok.shape[0], graph.mk[0].shape[2]), []).append(graph)
 
@@ -1301,6 +1307,11 @@ def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev,
     shared = shared_step(model, len(rows), mem_len) if use_graph and TOGETHER > 1 else None
     mine = shared.take(len(rows)) if shared is not None else None
     graph = take_graph(model, len(rows), mem_len) if use_graph and mine is None else None
+    if str(dev) == "cpu" and gpu.usable():
+        try:
+            graph = take_graph(model, len(rows), mem_len, chip=True)
+        except gpu.Unusable as e:
+            print(f"The graphics chip can't be used for this window: {e}", flush=True)
     try:
         with GATE.reading():
             if mine is not None:
@@ -1331,6 +1342,16 @@ def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev,
                     lg = lg + (push if lg.device.type == "cpu" else push_dev) * fresh.to(lg.device)
                 return lg
 
+            def advance():
+                nonlocal graph, step
+                try:
+                    return graph.prefill(memory, step) if first else graph.step(step)
+                except gpu.Unusable as e:
+                    print(f"The graphics chip stopped, so the processor goes on: {e}", flush=True)
+                    gpu.give_up()
+                    graph, step = None, torch.tensor(rows, device=dev)
+                    return model.decode_step(memory, step, cache)
+
             def launch():
                 if mine is not None:
                     if first:
@@ -1341,7 +1362,7 @@ def sample_window(model, audio, prefixes, weights, rules, cfg, temp, top_p, dev,
                 if graph is None:
                     lg = model.decode_step(memory, step, cache).float()
                 else:
-                    lg = (graph.prefill(memory, step) if first else graph.step(step)).float().clone()
+                    lg = advance().float().clone()
                 lg = guide(lg)
                 return lambda: lg.cpu()
 

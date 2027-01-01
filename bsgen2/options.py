@@ -1,4 +1,5 @@
 """Settings of the app itself: the ones the server acts on. What only changes how the page looks is kept by the browser."""
+import contextlib
 import json
 import os
 import re
@@ -104,6 +105,10 @@ def find_game():
             more = []
         games += [Path(x.replace("\\\\", "\\")) / "steamapps/common/Beat Saber" for x in [str(s), *more]]
     out = []
+    if os.environ.get("BSGEN2_QUEST"):  # in the headset, where the mod SongCore reads them
+        with contextlib.suppress(OSError):
+            if (there := Path("/sdcard/ModData/com.beatgames.beatsaber/Mods/SongCore/CustomLevels")).is_dir():
+                out.append(str(there))
     for g in games:
         try:
             if (g / LEVELS).is_dir() and (r := str((g / LEVELS).resolve())) not in out:

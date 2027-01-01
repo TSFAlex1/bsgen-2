@@ -8,3 +8,4 @@ __pycache__/
 /installed.json
 /replaced/
 /native/target/
+/android/build/

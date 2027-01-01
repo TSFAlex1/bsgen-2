@@ -100,7 +100,9 @@ def device_info():
         out.update(disk_free=d.free)
     except OSError:
         pass
-    from bsgen import sample
+    from bsgen import gpu, sample
+    if not out["cuda"] and (chip := gpu.said()):
+        out["chip"] = {k: chip.get(k) for k in ("name", "use", "why", "cpu", "gpu")}
     out["fast_rules"] = sample.NATIVE is not None
     return out
 

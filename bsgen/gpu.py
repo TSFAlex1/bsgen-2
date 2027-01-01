@@ -1,0 +1,234 @@
+"""The map model's step on a graphics chip PyTorch itself can't use: the Adreno of a Quest, through Vulkan (native/gpu) and Mesa's open driver.
+
+PyTorch goes on doing everything else. A short test decides, once for every driver and app version: the chip is only used if its numbers are right and it is
+faster than the processor here. That test runs in a program of its own, so that a driver that crashes or hangs takes nothing with it.
+"""
+import ctypes
+import functools
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+HERE = Path(__file__).resolve().parent
+LIB = Path(os.environ.get("BSGEN2_GPU_LIB", HERE / "arm64/_gpu.so"))
+DRIVER = Path(os.environ.get("BSGEN2_GPU_DRIVER", "/opt/bsgen/libvulkan_freedreno.so"))
+FASTER = 1.1  # by how much the chip has to win
+NEAR = 0.06  # how far its answers may be from PyTorch's, as a typical difference in logits
+VERSION = 1
+_lock = threading.Lock()
+_broken = False
+
+
+class Unusable(Exception):
+    pass
+
+
+@functools.lru_cache(1)
+def _open():
+    lib = ctypes.CDLL(str(LIB))
+    for name, args, back in (("gpu_open", (ctypes.c_char_p, ctypes.c_int), ctypes.c_char_p), ("gpu_why", (), ctypes.c_char_p), ("gpu_weights", (ctypes.c_uint64,), ctypes.c_void_p),
+                             ("gpu_at", (ctypes.c_void_p,), ctypes.c_void_p), ("gpu_weights_free", (ctypes.c_void_p,), None), ("gpu_steps", (ctypes.c_void_p,) * 3, ctypes.c_void_p),
+                             ("gpu_steps_free", (ctypes.c_void_p,), None), ("gpu_part", (ctypes.c_void_p, ctypes.c_int), ctypes.c_void_p), ("gpu_run", (ctypes.c_void_p, ctypes.c_uint32), ctypes.c_int)):
+        f = getattr(lib, name)
+        f.argtypes, f.restype = args, back
+    name = lib.gpu_open(str(DRIVER).encode(), int(bool(os.environ.get("BSGEN2_GPU_SOFTWARE"))))
+    if not name:
+        raise Unusable(lib.gpu_why().decode(errors="replace"))
+    return lib, name.decode(errors="replace")
+
+
+def _array(at, shape, kind):
+    n = int(np.prod(shape)) * np.dtype(kind).itemsize
+    return np.frombuffer((ctypes.c_char * n).from_address(at), kind).reshape(shape)
+
+
+class Weights:
+    """A model's decoder in the chip's memory, in 16 bits."""
+
+    def __init__(self, model):
+        self.lib, _ = _open()
+        d, parts = model.dec_pos.shape[1], []
+        norm = lambda m: (m.weight, m.bias)
+        for l in model.dec.layers:
+            sa, ca = l.self_attn, l.multihead_attn
+            parts += [norm(l.norm1), (sa.in_proj_weight, sa.in_proj_bias), (sa.out_proj.weight, sa.out_proj.bias), norm(l.norm2), (ca.in_proj_weight[:d], ca.in_proj_bias[:d]),
+                      (ca.out_proj.weight, ca.out_proj.bias), norm(l.norm3), (l.linear1.weight, l.linear1.bias), (l.linear2.weight, l.linear2.bias)]
+        parts += [norm(model.norm), (model.tok.weight,)]
+        data = [np.concatenate([t.detach().float().cpu().numpy().ravel() for t in p]).astype(np.float16) for p in parts]
+        if any(not np.isfinite(x).all() for x in data):
+            raise Unusable("a weight doesn't fit in 16 bits")
+        self.at = np.cumsum([0, *((x.nbytes + 255) // 256 * 256 for x in data)]).astype(np.uint64)
+        self.p = self.lib.gpu_weights(int(self.at[-1]))
+        if not self.p:
+            raise Unusable(self.lib.gpu_why().decode(errors="replace"))
+        there = _array(self.lib.gpu_at(self.p), (int(self.at[-1]) // 2,), np.float16)
+        for x, at in zip(data, self.at):
+            there[int(at) // 2:int(at) // 2 + len(x)] = x
+
+    def __del__(self):
+        if getattr(self, "p", None):
+            self.lib.gpu_weights_free(self.p)
+
+
+class VulkanStep:
+    """Does what Generator.decode_step does for one more token, with the same calls as model.GraphStep."""
+
+    ROOM = 512
+
+    def __init__(self, model, batch, mem_len):
+        with _lock:
+            if "_vulkan" not in model.__dict__:
+                model.__dict__["_vulkan"] = Weights(model)
+            self.w = model.__dict__["_vulkan"]
+        self.m, self.batch, self.mem_len, self.g, self.len, self.p = model, batch, mem_len, 0, 0, None
+        self.lib, self.longest = self.w.lib, model.dec_pos.shape[0]
+        self._make(min(self.ROOM, self.longest))
+
+    def _make(self, cap):
+        m = self.m
+        sa, d = m.dec.layers[0].self_attn, m.dec_pos.shape[1]
+        layers, h, ff, vocab = len(m.dec.layers), sa.num_heads, m.dec.layers[0].linear1.weight.shape[0], m.tok.weight.shape[0]
+        shape = np.array([layers, d, h, ff, vocab, self.batch, cap, self.mem_len], np.uint32)
+        p = self.lib.gpu_steps(self.w.p, self.w.at.ctypes.data, shape.ctypes.data)
+        if not p:
+            raise Unusable(self.lib.gpu_why().decode(errors="replace"))
+        part = lambda i, shape, kind: _array(self.lib.gpu_part(p, i), shape, kind)
+        new = dict(x=part(0, (self.batch, d), np.float32), out=part(1, (self.batch, vocab), np.float32),
+                   own=part(2, (layers, 2, self.batch, h, cap, d // h), np.float16), mem=part(3, (layers, 2, h, self.mem_len, d // h), np.float16))
+        old, self.p, self.cap = self.p, p, cap
+        if old:  # more room for the same window
+            new["own"][:, :, :, :, :self.len] = self.own[:, :, :, :, :self.len]
+            new["mem"][:] = self.mem
+        self.__dict__.update(new)
+        if old:
+            self.lib.gpu_steps_free(old)
+
+    def prefill(self, memory, tk):
+        cache = {}
+        lg = self.m.decode_step(memory, tk, cache)
+        self.len = T = tk.shape[1]
+        if T >= self.cap:
+            self._make(min(self.longest, -(-(T + 1) // self.ROOM) * self.ROOM))
+        for i in range(len(self.own)):
+            c = cache[i]
+            self.own[i, 0, :, :, :T], self.own[i, 1, :, :, :T] = c["k"].numpy(), c["v"].numpy()
+            self.mem[i, 0], self.mem[i, 1] = c["mk"][0].numpy(), c["mv"][0].numpy()
+        self.g = cache["g"]
+        return lg
+
+    def step(self, tk):
+        if self.len >= self.cap:
+            self._make(min(self.longest, self.cap * 2))
+        self.x[:] = (self.m.tok(tk) + self.m.dec_pos[self.len] + self.g)[:, 0].float().numpy()
+        if not self.lib.gpu_run(self.p, self.len):
+            raise Unusable(self.lib.gpu_why().decode(errors="replace"))
+        self.len += 1
+        return torch.from_numpy(self.out.copy())
+
+    def __del__(self):
+        if getattr(self, "p", None):
+            self.lib.gpu_steps_free(self.p)
+
+
+def test(model, batch=4, mem_len=640, steps=24, start=40):
+    """{name, off: typical difference from PyTorch, cpu, gpu: ms a step}"""
+    _, name = _open()
+    gen = torch.Generator().manual_seed(1)
+    d, vocab = model.dec_pos.shape[1], model.tok.weight.shape[0]
+    memory = torch.randn(1, mem_len, d, generator=gen)
+    tk = torch.randint(0, vocab, (batch, start + steps), generator=gen)
+    with torch.inference_mode():
+        s, cache, off, took = VulkanStep(model, batch, mem_len), {}, [], [[], []]
+        s.prefill(memory, tk[:, :start])
+        model.decode_step(memory, tk[:, :start], cache)
+        for i in range(start, start + steps):
+            t0 = time.perf_counter()
+            a = model.decode_step(memory, tk[:, i:i + 1], cache).float()
+            t1 = time.perf_counter()
+            b = s.step(tk[:, i:i + 1])
+            took[0].append(t1 - t0)
+            took[1].append(time.perf_counter() - t1)
+            off.append(float(((a - a.mean(-1, keepdim=True)) - (b - b.mean(-1, keepdim=True))).square().mean().sqrt()))
+    return dict(name=name, off=max(off) if np.isfinite(off).all() else 1e9, cpu=round(1000 * float(np.median(took[0])), 2), gpu=round(1000 * float(np.median(took[1])), 2))
+
+
+def _note():
+    from bsgen2 import paths
+    return paths.HOME / "gpu.json"
+
+
+def _key():
+    return [VERSION, *(f"{p.stat().st_size}" for p in (LIB, DRIVER)), str(torch.__version__)]
+
+
+@functools.lru_cache(1)
+def found():
+    """What the test said: {name, off, cpu, gpu, use, why}, or None where there is no such chip."""
+    if not LIB.is_file() or not DRIVER.is_file() or not (os.environ.get("BSGEN2_GPU_SOFTWARE") or os.path.exists("/dev/kgsl-3d0")):
+        return None
+    with _lock:
+        try:
+            had = json.loads(_note().read_text())
+            if had["key"] == _key():
+                return had
+        except (OSError, ValueError, KeyError):
+            pass
+        got = dict(use=False, name="", why="")
+        try:
+            r = subprocess.run([sys.executable, "-m", "bsgen.gpu"], cwd=HERE.parent, capture_output=True, text=True, timeout=180)
+            got.update(json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else dict(why=f"the driver stopped the test ({r.returncode})"))
+        except subprocess.TimeoutExpired:
+            got["why"] = "the chip didn't answer"
+        except (OSError, ValueError) as e:
+            got["why"] = str(e)[:200]
+        if not got["why"]:
+            got["use"] = got["off"] <= NEAR and got["gpu"] * FASTER < got["cpu"]
+            got["why"] = "" if got["use"] else "its numbers were off" if got["off"] > NEAR else "the processor was faster"
+        got["key"] = _key()
+        try:
+            _note().parent.mkdir(parents=True, exist_ok=True)
+            _note().write_text(json.dumps(got))
+        except OSError:
+            pass
+        print(f"Graphics chip: {got}", flush=True)
+        return got
+
+
+def said():
+    """The same without testing: what is known so far, or None."""
+    if not LIB.is_file() or not DRIVER.is_file() or os.environ.get("BSGEN2_GPU") == "0":
+        return None
+    try:
+        had = json.loads(_note().read_text())
+        return dict(had, use=had["use"] and not _broken) if had["key"] == _key() else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def give_up():
+    global _broken
+    _broken = True
+
+
+def usable():
+    want = os.environ.get("BSGEN2_GPU", "")  # 0: never, 1: also when it is slower
+    return not _broken and want != "0" and (want == "1" or bool((found() or {}).get("use")))
+
+
+def main():
+    from . import hub, sample
+    try:
+        print(json.dumps(test(sample.load_model(hub.map_model(), "cpu"))))
+    except (Unusable, OSError, AttributeError) as e:
+        print(json.dumps(dict(why=str(e)[:200])))
+
+
+if __name__ == "__main__":
+    main()

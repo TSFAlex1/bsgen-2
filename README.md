@@ -20,6 +20,20 @@ asks before it deletes your maps and models.
 Either way you need about 10 GB of disk, and an NVIDIA card is used by itself when there is one. The first start installs everything into a `.venv` folder next to `launch.py` and downloads the released bsgen 1.5 weights, then opens
 <http://127.0.0.1:7860>. It only listens on your own computer.
 
+## On a Quest 3 or 3S
+
+[BSGen-2-Quest.apk](https://bsgen2.beatvault.co.uk/BSGen-2-Quest.apk) is the same app inside the headset: a small Linux with Python runs the scripts, and the window shows the page. It's a test version that
+**hasn't been tried on a real headset yet**. Turn on developer mode, install the file with [SideQuest](https://sidequestvr.com/) or `adb install BSGen-2-Quest.apk`, and open it under Unknown Sources.
+
+- The first start shows a loading screen while it downloads about 1.3 GB: this repository's newest version, PyTorch and the models. It needs about 4.5 GB of free space. Later starts only load the app.
+- Closing the window stops everything. Switching to another app doesn't, so a map goes on, unless the headset needs the memory for a game.
+- Files you save land in the headset's Downloads. With a modded Beat Saber, "Add to Beat Saber" puts maps into SongCore's folder.
+- PyTorch itself can't use the headset's graphics chip. The map model's slowest part can, through Vulkan and Mesa's open driver. The first start tests it: it's only used if its answers are right and it's faster than the
+  processor there. More, System says what came out.
+- Maps take much longer than on a PC with an NVIDIA card. Training isn't practical there: train on a PC and import the model.
+
+How it's built: [android/README.md](android/README.md).
+
 ## On Google Colab
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TSFAlex1/bsgen-2/blob/claude/dazzling-babbage-2qdcn5/BSGen2.ipynb)
