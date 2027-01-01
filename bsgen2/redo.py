@@ -173,16 +173,16 @@ def join(notes, new, arcs, chains, bombs, fresh):
         notes, new, lost = np.delete(notes, out), np.delete(new, out), lost + len(out)
 
 
-def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, drafts=4, seed=None, dev="cpu", log=print, progress=None, check=lambda: None, spots=False):
+def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, drafts=4, seed=None, dev="cpu", log=print, progress=None, check=lambda: None, spots=False, follow=None):
     """Maps `start` to `end` (seconds) of one Standard difficulty again. `rhythm`: "keep" the hits, or write a "new" one.
-    `spots`: only its weak spots, wherever they are (see mend.py)."""
+    `spots`: only its weak spots, wherever they are (see mend.py). `follow`: the sound a new rhythm is written on (see follow.py), or what the map followed."""
     import torch
 
     from bsgen import hub, labeler, pattern, rating, sample, songstars, tokens
     from bsgen import rhythm as rhythms
     from bsgen.tokens import CONTEXT, TICKS, WINDOW
 
-    from . import mend, playtest, ranked, style
+    from . import mend, playtest, ranked, style, taste
     from .data.prepare import swings_for
     path = Path(path)
     files = modes.unpack(path)
@@ -191,6 +191,7 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
         raise ValueError("This map has no such Standard difficulty.")
     side = path.with_suffix("") / "details.json"
     details = json.loads(side.read_text(encoding="utf-8")) if side.exists() else {}
+    past = details.get("settings", {})
     mine = next((lv for lv in details.get("levels", []) if lv["difficulty"] == difficulty), {})
     with beatmap.open_map(path) as z:
         info = beatmap.read_info(z)
@@ -229,13 +230,18 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
     if rhythm == "new" or there.sum() < 3:
         check()
         rmodel = rhythms.loaded(hub.rhythm_model(), dev)
-        got = rhythms.best_of(rmodel, logmel, fps, grid_times, 0.0, n_beats, stars, 4, dev=dev, gen=torch.Generator(device=dev).manual_seed(seed), wanted=stars)
+        heard = logmel
+        sound = follow or past.get("follow")
+        if sound:
+            from . import follow as sounds
+            heard = sounds.listen(sound, logmel, fps, y, sr, dev, log, check)
+        got = rhythms.best_of(rmodel, heard, fps, grid_times, 0.0, n_beats, stars, 4, dev=dev, gen=torch.Generator(device=dev).manual_seed(seed), wanted=stars)
         ticks = np.unique(np.concatenate([ticks[~there], got[(got >= a * TICKS) & (got < b * TICKS)]]))
         log(f"rhythm: {there.sum()} hits before, {np.sum((ticks >= a * TICKS) & (ticks < b * TICKS))} now")
-    past = details.get("settings", {})
     objects = (tokens.OBJ_WALLS if len(d.walls) else 0) | (tokens.OBJ_BOMBS if len(d.bombs) else 0) | (tokens.OBJ_ARCS if len(d.arcs) else 0)
     styles = {k: float(w or 1) for k, _, w in (p.partition("=") for p in (past.get("style") or "").split(",") if p)} or None
     told, leaning, _ = style.steering(past.get("mapper"), getattr(model, "mappers", ()), past.get("mapper_strength", 1.0), fetch=False)
+    hooks = tuple(x for x in (leaning, taste.hook(past.get("taste", 0.0))) if x)
     controls = dict(njs=d.njs or None, objects=objects, mapper=told,
                     amounts=dict(chains=2 if len(d.chains) else 0))
     plan = (0, None)
@@ -251,7 +257,7 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
         """Beats `at` to `to`, at most 32 of them, after the events before."""
         return sample.generate(model, logmel, fps, grid_times, 0.0, to + 2, stars, 1.5, min(temp * variety, 1.4), top_p, dev=dev, candidates=drafts,
                                judge=judge, controls=controls, styles=styles, max_loop=16, dry=1.0, xtc=0.3, turn=2.5, times=ticks, pattern=plan, repeat=4.0,
-                               copy_notes=0.0, gen=gen, rng=rng, floor=sample.xtc_floor(stars), top=sample.top_bias(stars), fast=stars, strict=strict, hooks=(leaning,) if leaning else (), begin=(before, at - CONTEXT))[0]
+                               copy_notes=0.0, gen=gen, rng=rng, floor=sample.xtc_floor(stars), top=sample.top_bias(stars), fast=stars, strict=strict, hooks=hooks, begin=(before, at - CONTEXT))[0]
     if spots:
         all_, parts, gone, left = mend.mend(ev, write, grid_times, 0.0, d.njs or 18.0, n_beats, bool(strict), check=check, progress=progress and (lambda i, n: progress(difficulty, i, n)))
         log(mend.said(parts, gone, left))

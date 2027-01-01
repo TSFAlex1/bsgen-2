@@ -1,11 +1,13 @@
 import {fill, $, h, api, oops, agree, toast, bytes, count, fix, store, prefs, icon, I} from './lib.js';
+import qr from './qr.js';
 import {GROUPS, DEFS, read, set, play, mayNotify, awake} from './prefs.js';
 
+export const WIKI = 'https://wiki.bsgen2.beatvault.co.uk/';
 const TABS = {howto: ['How to use', 'From a song to a map in your game, step by step.'], settings: ['Settings', 'For the whole app. Settings for a map are in the studio, and those for training on the Train page.'], about: ['About', 'What this is, how it works and what it sends where.']};
 export default async function more(root, app, [tab, at]) {
   tab = TABS[tab] ? tab : 'settings';
   root.append(h('header', {class: 'pagehead'}, h('div', {class: 'grow'}, h('h1', null, TABS[tab][0]), h('p', null, TABS[tab][1])),
-    h('nav', {class: 'seg links', 'aria-label': 'More'}, Object.entries(TABS).map(([k, [t]]) => h('a', {href: '#more/' + k, 'aria-current': k === tab ? 'page' : null}, t)))));
+    h('nav', {class: 'seg links', 'aria-label': 'More'}, Object.entries(TABS).map(([k, [t]]) => h('a', {href: '#more/' + k, 'aria-current': k === tab ? 'page' : null}, t)), h('a', {href: WIKI, target: '_blank', rel: 'noopener'}, 'Wiki ↗'))));
   await ({howto, about, settings})[tab](root, app, at);
 }
 
@@ -58,13 +60,31 @@ async function settings(root, app, at) {
     try {
       let d; try { d = JSON.parse(await f.text()); } catch {}
       if (d?.kind !== 'bsgen2 settings' || typeof d.browser !== 'object') throw new Error('That isn’t a settings file from this app.');
-      const {game_folder, game_copy, ...rest} = d.app || {}; // the folder belongs to the other computer
+      const {game_folder, game_copy, phone, ...rest} = d.app || {}; // the folder belongs to the other computer
       await api('options', rest); for (const k of ALL) if (d.browser?.[k] != null) store.set(k, d.browser[k]);
       reload('Settings loaded');
     } catch (x) { oops(x); } }});
   const save = () => { const d = {kind: 'bsgen2 settings', app: have, browser: Object.fromEntries(ALL.map(k => [k, store.get(k, null)]).filter(x => x[1] != null))}, a = h('a', {href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], {type: 'application/json'})), download: 'bsgen2-settings.json'}); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
   const forget = (keys, ask, said) => async () => { if (!await agree(ask)) return; if (keys.includes('prefs')) await api('options', O.defaults); keys.forEach(k => localStorage.removeItem('bsgen2.' + k)); reload(said); };
 
+  // letting other devices in
+  function phone() {
+    const box = h('div', {class: 'phonebox', 'data-find': 'phone quest tablet wifi wi-fi network code device other devices'}); let timer = null, last = '';
+    const ask = body => api('phone', body).then(draw).catch(oops);
+    function draw(d) {
+      const now = JSON.stringify(d); if (now === last) return; last = now;
+      const url = d.urls[0], full = url && d.code ? `${url}#${d.code}` : url;
+      fill(box, h('div', {class: 'set is-switch'}, h('div', {class: 'what'}, h('div', null, h('label', {for: 'phone-on'}, 'Let other devices in')), h('p', null, 'Off by default. They see the maps in your library and can have maps made, nothing else: no settings, no training, no deleting. Each one needs the code once.')),
+          h('div', {class: 'how'}, h('label', {class: 'switch'}, h('input', {type: 'checkbox', id: 'phone-on', checked: d.on, onchange: e => ask({on: e.target.checked})}), h('i')))),
+        d.error && h('p', {class: 'note bad'}, d.error),
+        d.on && !url && h('p', {class: 'note bad'}, 'This computer has no address in a network. Connect it to your Wi-Fi or router.'),
+        d.on && url && h('div', {class: 'pairing'}, qr(full), h('div', null, h('p', null, 'Scan this with the phone’s camera. In the Quest’s browser, type the address and then the code.'), h('b', {class: 'url'}, url), h('b', {class: 'code', 'aria-label': 'Code'}, d.code ? d.code.replace(/(...)(...)/, '$1 $2') : 'Too many wrong codes. A new one comes in a minute.'),
+          d.urls.length > 1 && h('p', {class: 'dim'}, `If that doesn’t open: ${d.urls.slice(1).join(' or ')}`), h('p', {class: 'dim'}, 'Both have to be in the same network. If Windows asks about its firewall, allow private networks. A code lets one device in, then there is a new one. Only use it in networks you trust: the connection isn’t encrypted.'))),
+        d.devices.length > 0 && h('ul', {class: 'devices'}, d.devices.map(x => h('li', null, h('span', null, h('b', null, x.name), h('small', null, `let in ${new Date(x.since * 1000).toLocaleDateString()}, last here ${new Date(x.seen * 1000).toLocaleDateString()}`)), h('button', {class: 'quiet', onclick: () => ask({forget: x.id})}, 'Remove'))), d.devices.length > 1 && h('li', null, h('button', {class: 'quiet', onclick: () => ask({forget: 'all'})}, 'Remove all'))));
+    }
+    const look = async () => { try { draw(await api('phone')); } catch {} clearTimeout(timer); timer = setTimeout(() => box.isConnected && look(), 3000); };
+    look(); return box;
+  }
   const uploads = doing('Songs you added', 'Copies the app works with. Maps you made keep their own.', size('uploads'), btn('Delete copies', async () => { if (!await agree('Delete the app’s copies of all songs you added? Your own files and finished maps stay.')) return; const r = await api('options/clear-songs', {}); app.song = null; $('output', uploads).textContent = 'None left'; toast(`Freed ${bytes(r.freed)}`); }, true));
   const extra = [
     {id: 'disk', title: 'Disk space', note: `${bytes(S.disk_free)} free. Everything is in ${S.home}`, items: [place('Library', 'Your maps, with their replays and reports. Delete them one by one on the Library page.', 'library'), uploads, place('Trained models', 'Delete saved ones on the Models page.', 'runs'), place('Training set', 'Maps, prepared for training. Remove them on the Train page.', 'dataset')]},
@@ -73,7 +93,7 @@ async function settings(root, app, at) {
       doing('Reset the studio', 'Difficulties, presets and all settings for maps.', btn('Reset', forget(STUDIO, 'Reset the studio’s difficulties and settings?', 'The studio is back to how it came'), true)),
       doing('Reset the Train page', 'Its options and filters. Models and maps stay.', btn('Reset', forget(['train'], 'Reset the options and filters on the Train page?', 'The Train page is back to how it came'), true))]}];
 
-  const all = [...GROUPS.map(g => ({...g, items: g.items.map(control)})), ...extra];
+  const all = [...GROUPS.map(g => ({...g, items: g.items.map(control)})), ...(app.meta.colab ? [] : [{id: 'phone', title: 'Phone and Quest', note: 'Add songs and get maps from another device in your Wi-Fi. This computer does the work.', items: [phone()]}]), ...extra];
   fill(panels, all.map(g => h('section', {class: 'panel sets', id: 'more-' + g.id}, h('header', null, h('h2', null, g.title), g.note && h('p', null, g.note)), g.items)));
   const to = id => { $('#more-' + id, panels)?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
   const none = h('p', {class: 'dim', hidden: true}, 'No setting matches that.');
@@ -111,7 +131,16 @@ function howto(root) {
         ['A few notes are wrong', 'Press “Edit” on its page to move, add or delete single notes, then “Save”.'],
         ['It’s listed under “Worth a look”', 'Press “Fix weak spots” there. Only those beats are written again.'],
         ['Not your style', 'Pick a mapper you like under “Map like” in the studio, or try another preset.'],
+        ['The notes follow the wrong thing', 'Choose the vocals, drums, bass or melody at “Notes follow” under Rhythm, for the whole song or a part of it.'],
+        ['The same thing keeps bothering you', 'Change it in the editor each time. The app remembers and does it less. What it learned is on the ', go('models', 'Models'), ' page.'],
         ['You want it ranked', 'Use the BeatLeader or ScoreSaber preset. People still decide, so tell them it’s AI-made.']])),
+      panel('More you can do', null, words([
+        ['Maps at your level', 'In the studio, under the difficulties. It reads your BeatLeader scores and sets the stars.'],
+        ['Practise one thing', '“Practise” in the studio makes a map that trains streams, crossovers, wide jumps or wrist angles, step by step.'],
+        ['Mix mappers', 'Under “Map like”, press “Mix in another” and set how much of each.'],
+        ['Work overnight', '“Start later, overnight” beside the song: maps wait for a time, training can follow, and the computer sleeps at the end.'],
+        ['From your phone', 'Turn it on in ', go('more/settings/phone', 'Settings'), ' and scan the code.'],
+        ['Share a map', '“Publish” on its page checks it and gets the zip and the texts for BeatSaver ready. You upload it yourself.']]), h('p', {class: 'under-table'}, 'Everything in detail is in the ', h('a', {href: WIKI, target: '_blank', rel: 'noopener'}, 'wiki'), '.')),
       panel('If something doesn’t work', null, words([
         ['YouTube refuses', 'Open “YouTube login” under the link box, or add the audio file instead.'],
         ['The preview stays empty', 'Open the app in Chrome or Edge at 127.0.0.1, with graphics acceleration on.'],
@@ -125,10 +154,10 @@ const STEPS = [['Listening', 'Finds the tempo to three decimals, the beat grid, 
   ['Notes', 'The map model places notes, bombs, walls and arcs, 32 beats at a time. Moves nobody can play are never on offer, and a hand only resets where bombs show it.'], ['Playtest', 'Several drafts are written for each part, and the one that plays best is kept.'], ['Stars', 'A star model rates the result. If it’s far from what you asked for, it’s made again.'],
   ['Repairs', 'Spots that still play badly are written again. Surprise resets and misleading bombs that are left are fixed, and with ranked rules on, everything those rules forbid.'], ['Lights', 'The lighting model writes the show, and the map is packed as a zip.']];
 const SENT = [['PyPI and pytorch.org', 'First start', 'Nothing. The Python packages are installed'], ['Hugging Face', 'First start, and the first step of training', 'Nothing. The released models and a list of maps are downloaded'], ['Deezer, Apple Music, MusicBrainz, Cover Art Archive', 'Making a map, unless “Find cover art online” is off in the studio', 'Title and artist'], ['YouTube', 'Making a map from a link', 'The link, with your browser’s login if you chose one'],
-  ['BeatLeader', 'The first previews, replay statistics, training the replay model', 'Which difficulty of which map you look at'], ['ScoreSaber', 'Replay statistics', 'Which difficulty of which map you look at'], ['BeatSaver', 'Adding a map by its key, downloading maps to train on, picking a mapper to map like', 'The keys of those maps, and what you search for'], ['GitHub', 'Only when you press “Check for updates” or “Update”', 'Nothing about you']];
+  ['BeatLeader', 'The first previews, replay statistics, training the replay model', 'Which difficulty of which map you look at'], ['BeatLeader', 'When you use “Maps at your level”', 'The profile you typed'], ['pytorch.org', 'The first time notes follow one sound', 'Nothing. The model that splits songs is downloaded'], ['ScoreSaber', 'Replay statistics', 'Which difficulty of which map you look at'], ['BeatSaver', 'Adding a map by its key, downloading maps to train on, picking a mapper to map like', 'The keys of those maps, and what you search for'], ['GitHub', 'Only when you press “Check for updates” or “Update”', 'Nothing about you']];
 const WORDS = [['Reset', 'Swinging the same way twice, with the saber brought back in between.'], ['Surprise reset', 'A reset nothing announces. Bombs where the saber rests are the usual sign.'], ['Parity', 'Which way a hand is ready to swing next, forehand or backhand.'], ['NJS', 'Note jump speed: how fast notes come at you, in meters a second.'], ['Jump offset', 'How much earlier or later notes appear.'], ['eBPM', 'How fast one hand swings, as the tempo of a steady stream.'], ['Held-back songs', 'Songs a model never learns from, so that it can be tested on them.'],
   ['Draft', 'One try at 32 beats. Several are written and the best is kept.'], ['Critic', 'A model that tells how human a phrase reads.'], ['Stars', 'How hard a difficulty is. BeatLeader’s and ScoreSaber’s numbers differ.'], ['pp', 'Points a score on a ranked map earns on those two sites.'], ['.bsor', 'BeatLeader’s file for one replay.']];
-const CREDITS = [['bsgen', 'cata02222', 'AGPL-3.0', 'The engine and the released 1.5 models this is built on', 'https://github.com/cata02222/bsgen'], ['BeatLeader Replayer', 'BeatLeader', 'GPL-3.0', 'The preview and the note editor', 'https://github.com/BeatLeader/BeatLeader-Replayer'], ['BeatLeader website', 'BeatLeader', 'GPL-3.0', 'The pp formula', 'https://github.com/BeatLeader/beatleader-website'], ['PyTorch', 'PyTorch contributors', 'BSD-3-Clause', 'Runs and trains the models', 'https://github.com/pytorch/pytorch'], ['librosa', 'librosa contributors', 'ISC', 'Listening to songs', 'https://github.com/librosa/librosa'],
+const CREDITS = [['bsgen', 'cata02222', 'AGPL-3.0', 'The engine and the released 1.5 models this is built on', 'https://github.com/cata02222/bsgen'], ['BeatLeader Replayer', 'BeatLeader', 'GPL-3.0', 'The preview and the note editor', 'https://github.com/BeatLeader/BeatLeader-Replayer'], ['BeatLeader website', 'BeatLeader', 'GPL-3.0', 'The pp formula', 'https://github.com/BeatLeader/beatleader-website'], ['PyTorch', 'PyTorch contributors', 'BSD-3-Clause', 'Runs and trains the models', 'https://github.com/pytorch/pytorch'], ['Hybrid Demucs', 'Meta, packaged by torchaudio', 'MIT', 'Splitting a song into vocals, drums, bass and melody', 'https://github.com/facebookresearch/demucs'], ['librosa', 'librosa contributors', 'ISC', 'Listening to songs', 'https://github.com/librosa/librosa'],
   ['FFmpeg', 'FFmpeg contributors', 'LGPL or GPL', 'Reading and writing audio', 'https://ffmpeg.org'], ['yt-dlp', 'yt-dlp contributors', 'Unlicense', 'Songs from YouTube', 'https://github.com/yt-dlp/yt-dlp'], ['FastAPI', 'Sebastián Ramírez', 'MIT', 'The server behind this page', 'https://github.com/fastapi/fastapi'], ['Barlow', 'Jeremy Tribby', 'OFL-1.1', 'The typeface', 'https://github.com/jpt/barlow']];
 
 async function about(root, app) {
@@ -159,7 +188,7 @@ async function about(root, app) {
   const copy = h('button', {class: 'quiet', title: 'Versions and hardware, for a bug report. No names or folders.', onclick: () => navigator.clipboard.writeText([...facts, ['Browser', navigator.userAgent]].map(x => x.join(': ')).join('\n')).then(() => toast('Copied'), () => toast('Couldn’t copy', true))}, 'Copy details for a bug report');
   root.append(
     h('section', {class: 'panel hello'}, h('img', {src: 'icon.svg', alt: '', width: 84, height: 87}), h('div', {class: 'grow'}, h('h2', null, 'BSGen 2'), h('p', null, 'Makes Beat Saber maps from any song, on your own computer. An independent fork of bsgen 1.5.3 by cata02222.'),
-      h('p', {class: 'dim'}, `Version ${A.version}`, B.commit && ` · ${B.commit} from ${B.date}`, B.branch && ` · ${B.branch}`), h('div', {class: 'row'}, check, copy, h('a', {class: 'button quiet', href: 'https://github.com/TSFAlex1/bsgen-2', target: '_blank', rel: 'noopener'}, 'Source code')), said, fresh)),
+      h('p', {class: 'dim'}, `Version ${A.version}`, B.commit && ` · ${B.commit} from ${B.date}`, B.branch && ` · ${B.branch}`), h('div', {class: 'row'}, check, copy, h('a', {class: 'button quiet', href: 'https://github.com/TSFAlex1/bsgen-2', target: '_blank', rel: 'noopener'}, 'Source code'), h('a', {class: 'button quiet', href: WIKI, target: '_blank', rel: 'noopener'}, 'Wiki')), said, fresh)),
     h('div', {class: 'tiles'}, tile('Maps in your library', count(A.maps)), tile('Settings for a map', A.settings, `${A.presets} presets`), tile('App settings', Object.keys(DEFS).length), tile('Maps to train on', count(A.learned), A.learned ? 'on this computer' : 'none downloaded yet'), tile('Music in them', `${fix(A.hours, 0)} h`), tile('Pattern rules', A.patterns.length, 'checked in every map')),
     h('div', {class: 'trio two'},
       h('div', {class: 'stack'}, panel('How a map is made', null, h('ol', {class: 'steps8'}, STEPS.map(([k, v]) => h('li', null, h('div', null, h('b', null, k), h('p', null, v)))))),

@@ -5,6 +5,8 @@ import {simpleBar} from './prefs.js';
 import {app as _app, follow, forget} from './app.js';
 import * as many from './batch.js';
 import mapperPick from './mappers.js';
+import night from './night.js';
+import myLevel from './level.js';
 
 // what simple mode asks instead of stars and settings
 const HARD = [['relaxed', 'Relaxed', ['Easy', 'Normal'], 'For your first weeks in the game.'], ['medium', 'Medium', ['Normal', 'Hard'], 'For players who know the basics.'], ['hard', 'Hard', ['Hard', 'Expert'], 'For players who finish most Hard maps.'],
@@ -45,6 +47,7 @@ export default async function studio(root, app) {
   async function load(file) {
     if (/\.zip$/i.test(file.name)) { const f = new FormData(); f.append('file', file); try { const r = await api('library', f); app.go('map/' + encodeURIComponent(r.name)); } catch (e) { oops(e); } return; }
     const f = new FormData(); f.append('file', file);
+    if (S.values.follow_parts) { delete S.values.follow_parts; save(); drawGroups(); } // they belonged to the last song
     S.song = {name: file.name, state: 'sending'}; S.yt = app.yt = ''; drawSong();
     try { S.song = app.song = await api('songs', f); drawSong(); listen(); } catch (e) { S.song = app.song = null; drawSong(); oops(e); }
   }
@@ -124,8 +127,9 @@ export default async function studio(root, app) {
         shows.push(show); show();
         const row = h('div', {class: 'level' + (l.on ? '' : ' off')}, h('label', {class: 'switch'}, h('input', {type: 'checkbox', checked: l.on, onchange: e => { l.on = e.target.checked; row.classList.toggle('off', !l.on); shows.forEach(f => f()); save(); summary(); }}), h('i'), h('b', null, label)), range, auto, out, njs, off);
         return row;
-      }));
+      }), levelBox);
   }
+  const levelBox = myLevel(want => { S.levels.forEach(l => { const w = want.find(x => x[0] === l.name); l.on = !!w; if (w) { l.stars = w[1]; l.auto = false; } }); save(); drawLevels(); summary(); });
 
   // settings
   const list = h('div', {class: 'groups'}), search = h('input', {type: 'search', id: 'find', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: () => filter()});
@@ -141,14 +145,24 @@ export default async function studio(root, app) {
       const show = auto => { out.textContent = auto ? 'Auto' : +(+r.value).toFixed(2) + (d.unit || ''); r.style.setProperty('--p', (r.value - d.min) / (d.max - d.min) * 100 + '%'); r.classList.toggle('auto', auto); };
       r.oninput = () => { show(false); put(+r.value); }; show(d.auto && v == null); body = [r, out];
     } else if (d.type === 'switch') body = [h('label', {class: 'switch'}, h('input', {type: 'checkbox', id, checked: !!v, onchange: e => put(e.target.checked)}), h('i'))];
-    else if (d.type === 'select') body = d.options.length <= 5 ? [h('div', {class: 'seg', role: 'radiogroup', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'radio', name: id, checked: v === o.value, onchange: () => put(o.value)}), h('span', null, o.label))))]
+    else if (d.type === 'select') body = d.options.length <= 3 || d.options.length <= 5 && d.options.map(o => o.label).join('').length < 32 ? [h('div', {class: 'seg', role: 'radiogroup', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'radio', name: id, checked: v === o.value, onchange: () => put(o.value)}), h('span', null, o.label))))]
       : [h('select', {id, onchange: e => put(e.target.value)}, d.options.map(o => h('option', {value: o.value, selected: v === o.value}, o.label)))];
     else if (d.type === 'many') body = [h('div', {class: 'toggles', role: 'group', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'checkbox', checked: v.includes(o.value), onchange: e => { const x = d.options.map(q => q.value).filter(q => q === o.value ? e.target.checked : value(d.key).includes(q)); put(x.length ? x : null); }}), h('span', null, o.label))))];
     else if (d.type === 'mapper') { body = [mapperPick(id, v, put)]; }
+    else if (d.type === 'parts') body = [songParts(d, v, put)];
     else body = [h('input', {id, type: d.type === 'number' ? 'number' : 'text', step: 'any', value: v ?? '', placeholder: d.placeholder || '', onchange: e => put(d.type === 'number' ? (e.target.value === '' ? null : +e.target.value) : e.target.value.trim())})];
     row.append(h('div', {class: 'what'}, h('div', null, h('label', {for: id}, d.label), reset), h('p', null, d.help)), h('div', {class: 'how'}, body));
     row.classList.toggle('changed', changed());
     return row;
+  }
+  // "0:30-1:00=drums; …": other sounds to follow in parts of the song
+  function songParts(d, v, put) {
+    const secs = t => t.split(':').reduce((a, x) => a * 60 + (+x || 0), 0), all = (v || '').split(';').map(x => /^\s*([\d.:]+)-([\d.:]+)=(\w+)\s*$/.exec(x)).filter(Boolean).map(m => ({a: secs(m[1]), b: secs(m[2]), s: m[3]})), box = h('div', {class: 'songparts'});
+    const keep = () => put(all.map(p => `${clock(p.a)}-${clock(p.b)}=${p.s}`).join('; '));
+    const time = (p, k, label) => h('input', {type: 'text', value: clock(p[k]), 'aria-label': label, onchange: e => { p[k] = secs(e.target.value.trim()); if (p.b <= p.a) p.b = p.a + 15; keep(); draw(); }});
+    const draw = () => fill(box, all.map((p, i) => h('div', {class: 'row'}, time(p, 'a', 'From'), h('span', {class: 'dim'}, 'to'), time(p, 'b', 'To'), h('select', {'aria-label': 'Follow', onchange: e => { p.s = e.target.value; keep(); }}, d.options.map(o => h('option', {value: o.value, selected: o.value === p.s}, o.label))), h('button', {type: 'button', class: 'quiet small', 'aria-label': 'Take this part out', onclick: () => { all.splice(i, 1); keep(); draw(); }}, '✕'))),
+      h('button', {type: 'button', class: 'quiet', id: 'set-' + d.key, onclick: () => { const a = all.at(-1)?.b || 0; all.push({a, b: a + 30, s: 'drums'}); keep(); draw(); }}, 'Add a part'));
+    draw(); return box;
   }
   const open = new Set(store.get('open2', ['ranked', 'style']));
   function drawGroups() {
@@ -160,7 +174,7 @@ export default async function studio(root, app) {
   const presetNote = h('p', {class: 'dim'}), presetsBox = h('div', {class: 'presets'});
   function drawPresets() {
     const now = meta.presets.find(p => p.id === S.preset);
-    fill(presetsBox, meta.presets.map(p => h('button', {'aria-pressed': String(p === now), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment', 'modes']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); drawPresets(); summary(); }}, p.label)));
+    fill(presetsBox, meta.presets.map(p => h('button', {'aria-pressed': String(p === now), title: p.note, onclick: () => { const keep = {}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'device', 'lookup', 'replay', 'format', 'environment', 'modes', 'taste', 'follow_parts']) if (S.values[k] !== undefined) keep[k] = S.values[k]; S.values = {...keep, ...p.set}; S.preset = p.id; save(); drawGroups(); drawPresets(); summary(); }}, p.label)));
     presetNote.textContent = now ? `${now.label}: ${now.note.replace(/^./, c => c.toLowerCase())}.` : 'Your own mix.';
   }
 
@@ -173,7 +187,7 @@ export default async function studio(root, app) {
     const cuda = meta.device.cuda && value('device') !== 'cpu', drafts = value('candidates') ?? (value('critic') ? (cuda ? 6 : 2) : value('playtest') ? (cuda ? 4 : 2) : 1), tries = value('star_tries') ?? (cuda ? 3 : 1), pace = meta.pace[(value('replay') ? 'map_played' : 'map') + (cuda ? '' : '_cpu')], secs = B ? many.seconds(B) : S.song?.seconds, takes = pace && secs && on.length ? pace[0] * count + secs * (pace[1] * on.length * tries ** .7 * drafts ** .5 + pace[2]) : null;
     fill(sum, h('h2', null, B && on.length ? `${count} ${count === 1 ? 'map' : 'maps'}, ${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'} each` : on.length ? `${on.length} ${on.length === 1 ? 'difficulty' : 'difficulties'}` : 'No difficulty on'),
       h('div', {class: 'starlist'}, on.map(l => h('span', null, meta.difficulties.find(d => d.name === l.name).label, starTag(l)))),
-      h('dl', {class: 'plan'}, (simple ? [takes && ['Takes', about(takes)]] : [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], value('modes').length > 0 && ['Game modes', ['Standard', ...defs.modes.options.filter(o => value('modes').includes(o.value)).map(o => o.label)].join(', ')], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]]).filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
+      h('dl', {class: 'plan'}, (simple ? [takes && ['Takes', about(takes)]] : [['Style', style.length ? style.map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)} ${Math.round(v / tot * 100)}%`).join(', ') : 'As the song suggests'], ['Drafts per phrase', `${drafts}${drafts > 1 && value('playtest') ? ', playtested' : drafts > 1 && value('critic') ? ', picked by the critic' : ''}`], ['Maps per difficulty', `${tries}${tries > 1 ? ', nearest the stars kept' : ''}`], value('ranked') !== 'off' && ['Rules', `${defs.ranked.options.find(o => o.value === value('ranked')).label}${value('ranked') === 'scoresaber' && value('ranked_spread') ? ', adds easier difficulties if needed' : ''}`], value('practice') !== 'off' && ['Practice', defs.practice.options.find(o => o.value === value('practice')).label], (value('follow') !== 'all' || value('follow_parts')) && ['Notes follow', value('follow_parts') ? 'Different sounds in parts' : defs.follow.options.find(o => o.value === value('follow')).label], value('modes').length > 0 && ['Game modes', ['Standard', ...defs.modes.options.filter(o => value('modes').includes(o.value)).map(o => o.label)].join(', ')], ['Runs on', cuda ? 'Graphics card' : 'Processor'], ['Changed settings', changed.length || 'None'], takes && ['Takes', about(takes)]]).filter(Boolean).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v))))),
       h('div', {class: 'what2'}, h('div', {class: 'seg', role: 'radiogroup', 'aria-label': 'What to make'}, defs.replay.options.map(o => h('label', null, h('input', {type: 'radio', name: 'make-what', checked: value('replay') === o.value, onchange: () => { if (o.value) S.values.replay = true; else delete S.values.replay; save(); drawGroups(); summary(); $('.what2 input:checked', side)?.focus(); }}), h('span', null, o.label)))),
         h('p', {class: 'dim'}, value('replay') ? 'The bot plays every difficulty too, so it takes longer.' : 'You can still make replays afterwards, from the finished map.')),
       h('button', {class: 'go', id: 'go', disabled: !on.length || !ready, onclick: make}, B ? `Make ${count} ${count === 1 ? 'map' : 'maps'}` : value('replay') ? 'Make the map and replays' : 'Make the map'),
@@ -217,7 +231,7 @@ export default async function studio(root, app) {
   const upnext = h('div', {class: 'upnext'}); let queueKey = '';
   async function drawQueue() {
     const all = await api('jobs').catch(() => null); if (!all || !root.isConnected) return;
-    const waiting = all.filter(j => j.state === 'queued').reverse(), G = app.group ||= store.get('group', null), mine = G ? all.filter(j => G.ids.includes(j.id)) : [], done = mine.filter(j => j.state === 'done' && j.result), open = mine.some(j => ['queued', 'running'].includes(j.state));
+    plan.look(); const waiting = all.filter(j => j.state === 'queued').reverse(), G = app.group ||= store.get('group', null), mine = G ? all.filter(j => G.ids.includes(j.id)) : [], done = mine.filter(j => j.state === 'done' && j.result), open = mine.some(j => ['queued', 'running'].includes(j.state));
     fill(upnext, waiting.length > 0 && [h('header', null, h('h3', null, `${waiting.length} waiting`), waiting.length > 1 && h('button', {class: 'quiet', onclick: async () => { for (const j of waiting) await api(`jobs/${j.id}/stop`, undefined, 'POST').catch(oops); drawQueue(); }}, 'Stop all')),
       h('ol', null, waiting.map(j => h('li', null, h('span', null, j.title), h('button', {class: 'quiet', 'aria-label': `Take ${j.title} out of the queue`, onclick: () => api(`jobs/${j.id}/stop`, undefined, 'POST').then(drawQueue).catch(oops)}, 'Remove'))))],
       G && done.length > 1 && h('div', {class: 'groupdone'}, h('p', null, h('b', null, `${done.length} of ${mine.length} maps ready`), open ? ' so far' : ''), h('button', {onclick: () => { app.picked = {names: done.map(j => j.result), title: G.title}; app.go('library'); }}, 'Playlist and downloads')));
@@ -239,9 +253,9 @@ export default async function studio(root, app) {
   const drawJobLater = j => { if (!_app.following) drawJob({..._app.job, ...j, log: _app.job?.log}); };
   app.listeners.add(drawJob);
 
-  side.append(h('div', {class: 'panel'}, sum, live, upnext));
+  const plan = night(app); side.append(h('div', {class: 'panel'}, sum, live, upnext, !simple && plan.box));
   root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, simple ? simpleBar('You have less control over the map: no stars, styles, rules or timing.') : h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
   drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
   if (app.job?.state === 'done') api('jobs/' + app.job.id).catch(e => { if (/isn't in the list/.test(e.message)) forget(app.job); }); // its map may be deleted by now
-  return () => { app.listeners.delete(drawJob); show3d?.close(); };
+  return () => { app.listeners.delete(drawJob); show3d?.close(); plan.close(); };
 }

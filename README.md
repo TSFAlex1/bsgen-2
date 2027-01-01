@@ -3,7 +3,7 @@
 Makes Beat Saber maps from any song, on your own computer. It is an independent fork of
 [cata02222/bsgen](https://github.com/cata02222/bsgen) 1.5.3 with a full app around it, ranked-rules repairs and checks,
 a preview of every map, a playtester that avoids needless resets and awkward patterns, and training you can run yourself. The
-measurements are [below](#are-the-maps-better-than-bsgen-153).
+measurements are [below](#are-the-maps-better-than-bsgen-153). Every page and setting is explained in the [wiki](https://wiki.bsgen2.beatvault.co.uk/).
 
 ## Start it
 
@@ -36,7 +36,7 @@ The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch in
 ## What the app does
 
 - **Studio**: drop a song or paste a YouTube link, pick up to five difficulties by stars, start from a preset and change any of
-  50 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
+  60 or so settings: style, objects, quality, rhythm, patterns, rating targets, timing, lights and output.
 - **Many songs at once**: drop several files or a YouTube playlist link. They're made one after another with the same settings, and at the end you can take them all as zips or as a playlist for the game.
 - **Game modes**: One Saber, No Arrows, 90° and 360° next to the normal map, in the same zip. Tick them before making a map or on its report afterwards. They're made
   from the finished map by rules, not by a model of their own: One Saber keeps the strongest hits one hand can reach and places them the way people's One Saber maps do. On the command line: `--modes OneSaber,NoArrows,90Degree,360Degree`.
@@ -48,6 +48,16 @@ The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch in
   follow, and "Undo" takes it back.
 - **Map like somebody**: pick any mapper on BeatSaver with at least a few maps. The app reads up to 20 of their best liked ones in a few seconds: where they put notes and how one leads to the next, how dense and
   technical they map, how many walls and bombs they use. That steers the map model, and "How much like them" says how far. It borrows habits and doesn't copy maps, and their name isn't put on yours.
+  Or mix up to four mappers by percentages, and save the mix under a name.
+- **Your own taste**: when you change notes in the editor or have a part rewritten, the app counts which patterns went and which took their place, and new maps lean that way. The Models page shows what it learned and can
+  forget it. "Your own taste" in the studio sets how much it counts. It stays on your computer.
+- **Follow one sound**: "Notes follow" writes the rhythm on the vocals, drums, bass or melody, for the whole song or for parts of it. The song is split by [Hybrid Demucs](https://github.com/facebookresearch/demucs) (335 MB, downloaded the
+  first time). On the command line: `--follow "vocals; 0:30-1:00=drums"`.
+- **Maps at your level**: reads the ranked scores of a BeatLeader profile and suggests stars that are comfortable, challenging or good practice.
+- **Practice maps**: a song in three to seven steps that ask for more and more of one thing: streams, crossovers, wide jumps or wrist angles. On the command line: `--practice streams`.
+- **Overnight**: maps wait until a time you set, training can follow, and then the computer sleeps or turns off. The app has to stay open.
+- **Phone and Quest**: off until you turn it on in Settings. A device in the same Wi-Fi scans a code and can then add songs, watch them being made and download the maps. It can't reach settings, training or anything else.
+- **Publish**: checks what BeatSaver will ask for, writes an honest description, cuts the cover square and packs only the files that are needed. You upload it yourself, marked as made by AI.
 - **Parts that return**: when the song repeats, the map comes back to the same idea, the same way round or mirrored, as people do. "Mirror returning parts" sets how often.
 - **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
   browser on this computer that's signed in to YouTube and uses that login; "YouTube login" under the link box shows what it found and turns it off.
@@ -153,12 +163,17 @@ On finished maps the effect is smaller. In a minute each of 16 unseen songs, the
 -0.08 [-0.15, -0.01]), but resets were not clearly fewer (0.42 to 0.37 per 100 swings; human maps 0.59). That test was stopped early, so take it as a first
 look. No players have compared the maps side by side.
 
-Three things came after these tests and were measured on their own:
+Four things came after these tests and were measured on their own:
 
 - **Returning parts.** In maps by 74 people a part that returns is unchanged about as often as it is mirrored (23% of blocks each). Maps made here had 38% unchanged and none mirrored; now it's 18% and 23%, from five songs.
 - **Weak spots.** In nine whole maps, writing only those spots again took surprise resets from 2 to 0 and other faults from 7 to 4, with as many notes as before.
 - **Map like somebody.** Six songs, 75 seconds each. How far the map's mix of places and cuts is from the chosen mapper's fell in 6 of 6 songs for one mapper (on average from 0.11 to 0.06) and in 5 of 6 for another
   (0.12 to 0.07), and flaws didn't go up. That's a likeness in habits. Whether a player would recognise the mapper hasn't been tested.
+
+- **New ways to steer.** These were tried on a few songs, and they do what they say. After learning from a simulated user who moved every top-row note down in three other maps, such notes fell from 14-26% to 5-8%, in 4 of 4 songs.
+  Crossed notes, treated the same way, only fell from 18-25% to 14-26%, in 2 of 3. That strong a taste costs some quality: weighted flaws rose from 0.5 to 3.7 in 100 swings (maps by people: 6.1), before weak spots are written again.
+  Hits that fall on a drum sound rose from 49-59% to 69-99% in three songs, and for vocals from 62% to 70% and 54% to 57% in the two that have them. In a practice map the longest stream grew from 5 to 23 to 96 notes.
+  Whether the maps are more fun this way is not something these numbers show.
 
 Two other ways of improving the notes were tried and are not on:
 
@@ -347,6 +362,10 @@ The branch [`blood`](https://github.com/TSFAlex1/bsgen-2/tree/blood) has the app
 ```bash
 git clone -b blood https://github.com/TSFAlex1/bsgen-2.git bsgen-blood
 ```
+
+## Wiki
+
+The branch [`wiki`](https://github.com/TSFAlex1/bsgen-2/tree/wiki) holds <https://wiki.bsgen2.beatvault.co.uk/>.
 
 ## Website
 

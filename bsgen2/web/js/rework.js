@@ -3,7 +3,7 @@ import {app as _app, follow} from './app.js';
 
 // Changing a finished map: a part written again, other game modes, and the way back.
 export default function rework(name, M, {level, seek, reload}) {
-  const at = encodeURIComponent(name), S = {a: null, b: null, rhythm: 'keep', variety: 1}, LONGEST = 120;
+  const at = encodeURIComponent(name), S = {a: null, b: null, rhythm: 'keep', variety: 1, follow: ''}, LONGEST = 120;
   const shade = h('div', {class: 'part', hidden: true}, h('i', {'data-end': 'a'}), h('i', {'data-end': 'b'})), layer = h('div', {class: 'partlayer', 'aria-hidden': 'true'}, shade);
   const from = h('input', {type: 'number', min: 0, max: M.seconds, step: .1, 'aria-label': 'Start in seconds', placeholder: 'Start'}), to = h('input', {type: 'number', min: 0, max: M.seconds, step: .1, 'aria-label': 'End in seconds', placeholder: 'End'});
   const go = h('button', {onclick: start}, 'Rewrite this part'), said = h('p', {class: 'dim', 'aria-live': 'polite'}), extra = h('div');
@@ -22,7 +22,8 @@ export default function rework(name, M, {level, seek, reload}) {
   layer.addEventListener('pointermove', e => { if (!hold) return; if (!hold.moved && Math.abs(e.clientX - hold.x) < 5) return; hold.moved = true; const t = time(e); S.a = Math.min(t, hold.fixed); S.b = Math.max(t, hold.fixed); show(); });
   layer.addEventListener('pointerup', () => { if (hold && !hold.moved) seek(hold.t); hold = null; }); layer.addEventListener('pointercancel', () => { hold = null; });
   for (const [box, k] of [[from, 'a'], [to, 'b']]) { box.oninput = () => { S[k] = box.value === '' ? null : clamp(+box.value, 0, M.seconds); show(); }; box.onchange = () => { if (S.a != null && S.b != null && S.a > S.b) [S.a, S.b] = [S.b, S.a]; show(); }; }
-  const pick = (key, label, options) => h('div', {class: 'seg', role: 'radiogroup', 'aria-label': label}, options.map(([v, t, title]) => h('label', {title}, h('input', {type: 'radio', name: 'part-' + key, checked: S[key] === v, onchange: () => { S[key] = v; }}), h('span', null, t))));
+  const pick = (key, label, options) => h('div', {class: 'seg', role: 'radiogroup', 'aria-label': label}, options.map(([v, t, title]) => h('label', {title}, h('input', {type: 'radio', name: 'part-' + key, checked: S[key] === v, onchange: () => { S[key] = v; on.hidden = S.rhythm !== 'new'; }}), h('span', null, t))));
+  const on = h('select', {hidden: true, 'aria-label': 'What the new rhythm follows', title: 'What the new rhythm follows. One sound needs the song to be split first.', onchange: e => { S.follow = e.target.value; }}, [['', M.details?.settings?.follow ? 'As the map does' : 'On the whole song'], ...(M.details?.settings?.follow ? [['all', 'On the whole song']] : []), ['vocals', 'On the vocals'], ['drums', 'On the drums'], ['bass', 'On the bass'], ['melody', 'On the melody']].map(([value, t]) => h('option', {value}, t)));
 
   let job = null;
   const heard = j => {
@@ -33,7 +34,7 @@ export default function rework(name, M, {level, seek, reload}) {
     else if (j.state === 'done') { toast(j.what.spots ? `${j.what.spots} ${j.what.spots === 1 ? 'spot' : 'spots'} written again${j.what.left ? `, ${j.what.left} stay` : ''}. Undo brings the old ones back.` : 'That part is new. Undo brings the old one back.'); reload(); }
   };
   _app.listeners.add(heard);
-  function start() { return send({start: S.a, end: S.b, rhythm: S.rhythm, variety: S.variety}); }
+  function start() { return send({start: S.a, end: S.b, rhythm: S.rhythm, variety: S.variety, follow: S.rhythm === 'new' && S.follow || null}); }
   function fix() { return send({spots: true}); }
   async function send(what) {
     if (job) { toast('This map is being changed already'); return; }
@@ -44,7 +45,7 @@ export default function rework(name, M, {level, seek, reload}) {
 
   const undo = h('button', {class: 'quiet', disabled: !M.undo, title: 'Takes the last change of this map back', onclick: async () => { undo.disabled = true; try { await api(`library/${at}/undo`, {}); toast('The last change is taken back'); reload(); } catch (e) { oops(e); undo.disabled = false; } }}, M.undo ? `Undo (${M.undo})` : 'Undo');
   const part = h('section', {class: 'panel rework'}, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Rewrite a part'), said), undo),
-    h('div', {class: 'row'}, h('div', {class: 'span'}, from, h('span', null, 'to'), to, h('span', null, 's')), pick('rhythm', 'Rhythm', [['keep', 'Same rhythm', 'New patterns on the hits that are there'], ['new', 'New rhythm', 'Other hits as well']]),
+    h('div', {class: 'row'}, h('div', {class: 'span'}, from, h('span', null, 'to'), to, h('span', null, 's')), pick('rhythm', 'Rhythm', [['keep', 'Same rhythm', 'New patterns on the hits that are there'], ['new', 'New rhythm', 'Other hits as well']]), on,
       pick('variety', 'How different', [[.85, 'Safe'], [1, 'Normal'], [1.2, 'Wild']]), h('button', {class: 'quiet', onclick: () => S.a != null && seek(Math.max(S.a - 2, 0))}, 'Play from there'), go), extra);
 
   const want = new Set(M.modes.filter(m => m.there && m.mine).map(m => m.name)), boxes = h('div', {class: 'modes'});

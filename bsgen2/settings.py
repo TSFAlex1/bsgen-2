@@ -4,7 +4,7 @@ The page is built from this list, so a new setting only has to be added here.
 """
 from bsgen import lightmodel, tokens
 
-from . import modes
+from . import follow, modes, practice
 
 DIFFICULTIES = [dict(name="Easy", label="Easy", stars=3.0), dict(name="Normal", label="Normal", stars=4.5),
                 dict(name="Hard", label="Hard", stars=6.0), dict(name="Expert", label="Expert", stars=8.0),
@@ -48,8 +48,15 @@ GROUPS = [
         num("style_tech", "Tech", 0, 100, 5, 0, "Angles, crossovers and awkward shapes. Songs that can be counted two ways use the slower count.", unit="%"),
         num("style_midspeed", "Midspeed", 0, 100, 5, 0, "Flowing dance-like maps at medium pace.", unit="%"),
         num("style_speed", "Speed", 0, 100, 5, 0, "Streams and fast swings. Songs that can be counted two ways use the faster count.", unit="%"),
-        dict(key="mapper", label="Map like", type="mapper", default="", help="Anyone on BeatSaver. Their best liked maps are read first, which takes a few seconds: where they put notes, how dense and technical they map, how many walls and bombs they use. It borrows habits, it doesn't copy maps."),
-        num("mapper_strength", "How much like them", 0, 200, 10, 100, "Above 100% the habits get stronger and the patterns more often odd. Only for a mapper picked from the list.", unit="%"),
+        dict(key="mapper", label="Map like", type="mapper", default="", help="Anyone on BeatSaver, or a mix of up to four. Their best liked maps are read first, which takes a few seconds: where they put notes, how dense and technical they map, how many walls and bombs they use. It borrows habits, it doesn't copy maps."),
+        num("mapper_strength", "How much like them", 0, 200, 10, 100, "Above 100% the habits get stronger and the patterns more often odd. Only for mappers picked from the list.", unit="%"),
+        num("taste", "Your own taste", 0, 200, 10, 100, "When you change notes in the editor, rewrite a part or undo that, the app remembers which patterns you didn't want and uses them less. "
+                 "0% makes maps as if you had never changed one. What it learned is on the Models page.", unit="%"),
+    ]),
+    dict(id="practice", title="Practice", note="A map that trains one thing", items=[
+        pick("practice", "Practise", [dict(value="off", label="Off"), *[dict(value=k, label=v["name"]) for k, v in practice.SKILLS.items()]], "off",
+             "The song becomes 3 to 7 steps with a short rest between them, each with more of it than the one before. The stars you set are for the last step, so the whole map rates lower. "
+             + " ".join(f"{v['name']}: {v['note'][0].lower()}{v['note'][1:]}" for v in practice.SKILLS.values())),
     ]),
     dict(id="modes", title="Game modes", note="One Saber, No Arrows, 90° and 360°", items=[
         many("modes", "Also make", modes.MODES, "Each difficulty in more ways to play, in the same zip. They are made from the finished Standard map in a second, and can be added or taken away later on the map's page. "
@@ -71,7 +78,11 @@ GROUPS = [
         num("star_climb", "Star overshoot", 0, 5, 0.25, 2.5, "How far above the asked stars a retry may aim to land on them."),
         num("rhythm_tries", "Rhythm drafts", 1, 64, 1, 16, "Rhythms written for each difficulty before one is picked."),
     ]),
-    dict(id="rhythm", title="Rhythm", note="When the notes come", items=[
+    dict(id="rhythm", title="Rhythm", note="When the notes come, and what they follow", items=[
+        pick("follow", "Notes follow", [dict(value="all", label="The whole song"), *[dict(value=k, label=v) for k, v in follow.SOUNDS.items()]], "all",
+             "Splits the song into its sounds first and writes the rhythm on the one you choose. It needs a 335 MB model, downloaded once, and some time for each new song: seconds on a graphics card, a few minutes without one."),
+        dict(key="follow_parts", label="In parts of the song", type="parts", default="", options=[dict(value=k, label=v) for k, v in [("all", "The whole song"), *follow.SOUNDS.items()]],
+             help="Another sound from one time to another, such as the drums in the drop. Only for one song at a time."),
         num("nps", "Notes per second", 0.5, 15, 0.1, None, "Steers the density of the whole map. Auto takes it from the stars.", auto=True),
         flag("song_aim", "Fit density to the song", False, "Sets hits per second, tech and speed from how people map songs like this one."),
         num("rhythm_temp", "Rhythm variety", 0.4, 1.4, 0.05, None, "Low repeats the safest rhythm, high takes more chances.", auto=True),
@@ -168,7 +179,7 @@ def check(given):
             if v not in [o["value"] for o in f["options"]]:
                 raise ValueError(f"{f['label']} can't be {v!r}")
         else:
-            v = str(v)[:200]
+            v = str(v)[:400 if f["type"] == "mapper" else 2000 if f["type"] == "parts" else 200]
         out[k] = v
     return out
 
@@ -212,6 +223,13 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
         if a.ranked == "scoresaber":
             a.chain_amount = "none"  # that site doesn't allow them
     a.mapper_strength = s["mapper_strength"] / 100
+    a.taste = s["taste"] / 100
+    a.practice = None if s["practice"] == "off" else s["practice"]
+    a.follow = "; ".join(x for x in (s["follow"] if s["follow"] != "all" else "", s["follow_parts"]) if x) or None
+    if a.follow:
+        follow.read(a.follow)  # says what is wrong with it
+        if a.no_rhythm:
+            raise ValueError("The notes can only follow one sound with the rhythm model. Turn “Skip the rhythm model” off.")
     a.mirrored = s["mirrored"] / 100
     a.surprise_resets = not s["bomb_resets"]
     a.no_lights = s["lights"] == "none"

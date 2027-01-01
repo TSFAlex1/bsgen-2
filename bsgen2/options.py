@@ -13,7 +13,7 @@ from bsgen.bsor import OWNER
 
 from . import getapp, paths, shelf
 
-DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0)
+DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0, phone=False, level_id="")
 KEEP_DAYS = (0, 7, 30, 90)
 IN_GAME = {".dat", ".json", ".egg", ".ogg", ".wav", ".jpg", ".jpeg", ".png"}
 LEVELS = Path("Beat Saber_Data") / "CustomLevels"
@@ -51,6 +51,9 @@ def put(want):
             if v.strip() and not m:
                 raise ValueError("Use the number in your BeatLeader profile's address, beatleader.com/u/…")
             v = m[1] if m else OWNER
+        elif k == "level_id" and v.strip():
+            from .level import player_id
+            v = player_id(v)
         elif k == "threads" and not 0 <= v <= (os.cpu_count() or 1):
             raise ValueError(f"This processor has {os.cpu_count()} threads.")
         elif k == "port" and not 1024 <= v <= 65000:

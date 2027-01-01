@@ -1,4 +1,5 @@
 """One map at a time, in the background, with progress the page can ask for."""
+import contextlib
 import json
 import re
 import threading
@@ -127,7 +128,9 @@ class Rewrite(Job):
         if not self.path.exists():
             raise ValueError("That map isn't here any more.")
         self.stage = "mapping"
-        got = redo.rewrite(self.path, model=model, log=self.say, progress=self.progress, check=self.check, **self.how)
+        from . import taste
+        with contextlib.nullcontext() if self.how.get("spots") else taste.watch(self.path, "rewrite"):  # weak spots are the program's idea, not yours
+            got = redo.rewrite(self.path, model=model, log=self.say, progress=self.progress, check=self.check, **self.how)
         self.result = self.path.stem
         if self.how.get("spots"):
             self.what = dict(self.what, spots=got["spots"], left=got["left"])
@@ -142,6 +145,7 @@ class Queue:
         self.wake = threading.Condition(self.lock)
         self.loaded = {}
         self.thread = None
+        self.held = None  # until when waiting maps wait (see night.py)
 
     def add(self, job):
         with self.wake:
@@ -163,6 +167,14 @@ class Queue:
             job.state, job.ended = "stopped", time.time()
         return job
 
+    def hold(self, until):
+        with self.wake:
+            self.held = until
+            self.wake.notify()
+
+    def release(self):
+        self.hold(None)
+
     def forget(self, gone):
         """Takes maps off the list that aren't in the library any more."""
         with self.wake:
@@ -181,8 +193,11 @@ class Queue:
     def _loop(self):
         while True:
             with self.wake:
-                while not (todo := [self.jobs[i] for i in self.order if self.jobs[i].state == "queued"]):
-                    self.wake.wait()
+                while not (todo := [self.jobs[i] for i in self.order if self.jobs[i].state == "queued"]) or self.held:
+                    if self.held and time.time() >= self.held:
+                        self.held = None
+                    else:
+                        self.wake.wait(min(max(self.held - time.time(), 0.05), 30) if self.held else None)
                 job = todo[0]
                 job.state, job.stage, job.began = "running", "listening", time.time()
             with CARD:

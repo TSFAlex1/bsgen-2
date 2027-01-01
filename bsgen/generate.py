@@ -236,8 +236,11 @@ def parser():
     ap.add_argument("--style-lift", type=float, default=1.0, help=argparse.SUPPRESS)
     ap.add_argument("--pattern-plan", help=argparse.SUPPRESS)
     ap.add_argument("--style", help="acc, tech, midspeed or speed, or a blend like tech=0.7,speed=0.3. A song whose beat could be counted at 200-245 BPM or half is mapped at the fast count for speed and midspeed (and with no style at 7★+), at half for tech")
-    ap.add_argument("--mapper", help="map like this mapper (see --list-mappers)")
+    ap.add_argument("--mapper", help="map like this mapper (see --list-mappers), or a mix: \"name #id @60 + name #id @40\"")
     ap.add_argument("--mapper-strength", type=float, default=1.0, help="how much a mapper from BeatSaver (--mapper \"name #id\") shapes the patterns, 0 to 2")
+    ap.add_argument("--taste", type=float, default=0.0, help="how much what you changed in earlier maps shapes this one, 0 to 2 (see bsgen2/taste.py; 1 in the app)")
+    ap.add_argument("--follow", help="the sound the notes follow: vocals, drums, bass or melody, and for parts of the song like \"vocals; 0:30-1:00=drums\"")
+    ap.add_argument("--practice", choices=["streams", "crossovers", "jumps", "angles"], help="a map to practise one thing: it gets harder in steps, with short rests between them")
     ap.add_argument("--list-mappers", action="store_true")
     ap.add_argument("--nps", type=float, help="notes per second over the whole map")
     ap.add_argument("--no-plan", action="store_true",
@@ -471,18 +474,39 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     if args.mapper:
         from bsgen2 import style
         told, leaning, like = style.steering(args.mapper, getattr(model, "mappers", ()), args.mapper_strength, log, getattr(progress, "check", None) or (lambda: None))
-        if not told and not like:
+        if not told and not like and args.mapper_strength > 0:
             raise ValueError(f"The map model doesn't know {args.mapper}. Pick the mapper from the list again.")
+
+    checks = getattr(progress, "check", None) or (lambda: None)
+    mine = None
+    if args.taste:
+        from bsgen2 import taste
+        mine = taste.hook(args.taste)
+        if mine:
+            log(f"your own taste, from {len(taste.read()['steps'])} changes you made to earlier maps")
+    heard = logmel
+    if args.follow and not args.human_times:
+        from bsgen2 import follow
+        if rhythm_model is None and follow.needed(args.follow):
+            log("note: the notes can only follow one sound with the rhythm model, which is off")
+        else:
+            heard = follow.listen(args.follow, logmel, fps, y, sr, args.device, log, checks)
+    train_steps = None
+    if args.practice:
+        from bsgen2 import practice
+        train_steps = practice.steps(int(end_beat), dur)
+        args.star_tries = 1  # the whole map is meant to be easier than its last step
+        log(f"practice: {practice.SKILLS[args.practice]['name'].lower()} in {len(train_steps)} steps, from easy to {max(stars):g}★")
 
     def plan(ask, speed):
         aim = songstars.how(logmel, fps, ask) if args.song_aim else None
         if like and aim:  # as dense, technical and hard to pass as this mapper's maps next to other people's
-            much = style.rates(like["rows"], ask)
+            much = style.rates_of(like, ask)
             aim = {k: v * much[k] ** min(args.mapper_strength, 1.5) for k, v in aim.items()}
         amounts = {f"{k}s": tokens.AMOUNTS.index(v) for k in ("wall", "bomb", "arc", "chain")
                    if (v := getattr(args, f"{k}_amount")) is not None}
         if like and getattr(model, "amount_edges", None):
-            for f, v in style.amounts(like["rows"], ask, model.amount_edges).items():
+            for f, v in style.amounts_of(like, ask, model.amount_edges).items():
                 if getattr(args, f"{f[:-1]}_amount") is None:
                     amounts[f] = v
         controls = dict(njs=speed, nps=args.nps, mapper=told, objects=objects, acc=args.acc_rating, amounts=amounts,
@@ -521,18 +545,20 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             with sample.GATE.reading():
                 rgen = torch.Generator(device=args.device).manual_seed(args.seed)
             one = len(part) == 1
-            got = rhythm.best_of(rhythm_model, logmel, fps, grid_times, 0.0, n_beats, asks[0] if one else asks,
+            got = rhythm.best_of(rhythm_model, heard, fps, grid_times, 0.0, n_beats, asks[0] if one else asks,
                                  args.rhythm_tries, level=levels[0] if one else levels, style=style,
                                  temp=args.rhythm_temp, top_p=args.rhythm_top_p, cfg=args.rhythm_cfg, dev=args.device,
                                  gen=rgen, ratings=ratings[0] if one else ratings, audio_cfg=args.rhythm_audio_cfg,
                                  wanted=wanted[0] if one else wanted, check=getattr(progress, "check", None))
             for j, t in zip(part, [got] if one else got):
-                out[j] = t if t is None or not OFF_GRID_SOUNDS else rhythm.to_sounds(t, off_marks()[0], grid_times, 0.0, off_marks()[1])
+                if train_steps and t is not None:
+                    t = practice.times(args.practice, t, train_steps, jobs[j][2], 60 / bpm)
+                out[j] = t if args.practice or t is None or not OFF_GRID_SOUNDS else rhythm.to_sounds(t, off_marks()[0], grid_times, 0.0, off_marks()[1])
         return out
 
     @functools.lru_cache(None)
     def off_marks():
-        acc, strength = rhythm.accents(logmel, fps, strength=True)
+        acc, strength = rhythm.accents(heard, fps, strength=True)
         spans = rhythm.off_grid(acc, strength, grid_times, 0.0)
         if spans:
             log("grid doesn't hold at " + ", ".join(f"{a:.0f}-{b:.0f} s" for a, b in spans) + ": hits there go on the sounds")
@@ -558,7 +584,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             patterns = pattern.make_plan(pattern_plan, times, grid_times, 0.0, star, logmel, fps, song_summary,
                                          lift=(ask - star) * PLAN_LIFT + (0.0 if pattern_plan.get("style") else style_lift),
                                          rng=np.random.default_rng(args.seed), styles=styles)
-        hooks = [leaning] if leaning else []
+        hooks = [x for x in (leaning, mine, train_steps and practice.hook(args.practice, train_steps)) if x]
         judge = tester = None
         if critic_model is not None:
             from bsgen2 import critic
@@ -763,10 +789,13 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
         if args.ranked:
             lv["label"] = ""  # both sites want plain names here
     name, sub = ranked.names(title) if args.ranked else (f"{title} (AI map)", "")
+    if train_steps:
+        sub = f"{practice.SKILLS[args.practice]['name']} practice"
     export.write_pack(folder, level_job.result() if level_job else audio_bytes, bpm, name,
                       levels, subtitle=sub, tempo_changes=changes, fmt=args.format, cover=cover, artist=artist,
                       environment=args.environment, credit=getattr(args, "credit", "") or "")
     details = dict(title=title, artist=artist, ranked=args.ranked, bpm=bpm, seed=args.seed, scene=args.environment, seconds=round(dur, 2),
+                   **(dict(practice=dict(skill=args.practice, steps=practice.said(args.practice, train_steps, tempo.to_seconds(np.arange(0, n_beats + 1, dtype=float))))) if train_steps else {}),
                    models=dict({k: str(hub.pick(k) or "bsgen 1.5") for k in ("map", "rhythm")}, critic=str(hub.pick("critic")) if critic_model is not None else "off"),
                    settings={k: v for k, v in vars(args).items() if v is not None and k not in ("audio", "out", "cover", "map", "cookies", "cookies_from_browser")},
                    levels=[dict(difficulty=lv["difficulty"], asked=lv["stars"], est=lv["est"], njs=lv["njs"], fixes=lv.get("fixes") or [], on_sound=round(float(lv["on"]), 4),

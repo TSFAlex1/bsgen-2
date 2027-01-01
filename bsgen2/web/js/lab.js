@@ -45,13 +45,24 @@ export async function models(root, app) {
       m.checks && h('button', {class: 'quiet', title: 'Writes the same unseen songs with this model and the original', onclick: async () => { try { await api('train/check', {...(store.get('train', {}).check || {}), saved: o.saved}); app.go('train'); } catch (e) { oops(e); } }}, 'Check'),
       h('button', {class: 'quiet danger', onclick: async () => { if (await agree(`Delete “${o.label}”? This can’t be undone.`)) act(() => api('models/saved/' + o.saved, undefined, 'DELETE'), 'Deleted'); }}, 'Delete')));
   }
+  // what the app learned from changes to its maps
+  const learned = h('section', {class: 'panel taste'});
+  async function tasted() {
+    const T = await api('taste').catch(() => null); if (!T) return;
+    const row = m => h('li', null, h('span', null, m.from, ' → ', h('b', null, m.to)), h('small', null, [m.gone && `taken out ${m.gone}×`, m.came && `put in ${m.came}×`, m.stayed && `left ${m.stayed}×`].filter(Boolean).join(', ')));
+    fill(learned, h('header', {class: 'withfind'}, h('div', null, h('h2', null, 'Your own taste'), h('p', null, T.steps ? `From ${T.steps} ${T.steps === 1 ? 'change' : 'changes'} in ${T.maps} ${T.maps === 1 ? 'map' : 'maps'}: ${T.edits} by hand, ${T.rewrites} ${T.rewrites === 1 ? 'part' : 'parts'} written again, ${T.undone} taken back.` : 'Nothing learned yet. Fix notes in the editor or rewrite a part, and new maps use less of what you changed.')),
+        T.steps > 0 && h('button', {class: 'quiet danger', onclick: async () => { if (!await agree('Forget everything learned from your changes? Your maps stay as they are.')) return; await api('taste', undefined, 'DELETE').catch(oops); tasted(); }}, 'Forget it all')),
+      T.steps > 0 && [T.traits.length > 0 && h('p', null, `You tend to want ${T.traits.join(', ')}.`), h('div', {class: 'pair'}, h('div', null, h('h3', null, 'Less of'), T.less.length ? h('ul', {class: 'movelist'}, T.less.map(row)) : h('p', {class: 'dim'}, 'No pattern was changed often enough yet.')), h('div', null, h('h3', null, 'More of'), T.more.length ? h('ul', {class: 'movelist'}, T.more.map(row)) : h('p', {class: 'dim'}, 'No pattern was added often enough yet.'))),
+        h('p', {class: 'dim'}, 'Each line is one hand’s move from note to note, as the right hand sees it; the left hand’s are counted in the mirror. How strongly this shapes maps is set in the studio, under Style. It never leaves this computer.')]);
+  }
+  tasted();
   const draw = d => {
     D = d; chosen = Object.fromEntries(Object.entries(chosen).filter(([k, v]) => v === 'leave' || d.models.find(m => m.kind === k).options.some(o => o.value === v))); const b = d.benchmark;
     fill(root, head('Models', 'What writes your maps, and which version of each is in use. Save trained models to keep them, or export them for another computer.', pick, bringB), arrived(),
       h('div', {class: 'trio four'}, d.models.map(m => h('section', {class: 'panel model'}, h('header', null, h('h2', null, m.name), h('p', null, m.does)),
         h('div', {class: 'choices', role: 'radiogroup', 'aria-label': m.name}, m.options.map(o => choice(m, o))),
         dl([['In use', m.source === 'saved' ? m.using : m.source === 'base' ? (m.kind === 'critic' ? 'None' : 'bsgen 1.5 as released') : m.source === 'trained' ? 'Trained here' : 'Comes with the app'], ...Object.entries(m.facts).filter(([k, v]) => k in fact && typeof v !== 'object').map(([k, v]) => [fact[k], k === 'auc' ? Math.round(v * 100) + '%' : typeof v === 'number' ? (v % 1 ? fix(v, 3) : count(v)) : v])])))),
-      together(d),
+      together(d), learned,
       b && h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Measured against bsgen 1.5.3'), h('p', null, b.note)),
         h('div', {class: 'scroll'}, h('table', null, h('thead', null, h('tr', null, ['Measurement', 'bsgen 1.5.3', 'With the playtester', b.rows.some(r => r.human) && 'Human maps', 'Result'].filter(Boolean).map(x => h('th', null, x)))), h('tbody', null, b.rows.map(r => h('tr', null, h('td', null, h('b', null, r.name), h('small', null, r.about)), h('td', null, r.old), h('td', null, r.new), b.rows.some(r => r.human) && h('td', null, r.human ?? '–'), h('td', null, h('span', {class: 'verdict ' + r.verdict}, {better: 'Better', same: 'No clear change', worse: 'Worse'}[r.verdict])))))))));
   };

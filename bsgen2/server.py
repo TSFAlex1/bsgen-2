@@ -132,6 +132,44 @@ def know(who: int, what: dict = Body(...)):
     return style.ready(who, name)
 
 
+@app.get("/api/mixes")
+def mixes():
+    from . import style
+    return style.mixes()
+
+
+@app.post("/api/mixes")
+def save_mix(what: dict = Body(...)):
+    from . import style
+    return style.save_mix(what.get("name") or "", what.get("value"))
+
+
+@app.get("/api/taste")
+def taste_now():
+    from . import taste
+    return taste.about()
+
+
+@app.delete("/api/taste")
+def forget_taste():
+    from . import taste
+    taste.forget()
+    return dict(ok=True)
+
+
+@app.get("/api/level")
+def level_of(player: str = ""):
+    """The stars that suit a player, from their ranked scores. The profile is kept for the next time."""
+    from . import level
+    who = player or options.get()["level_id"]
+    if not who:
+        return dict(player=None)
+    got = level.of(who)
+    if player:
+        options.put(dict(level_id=player))
+    return dict(player=got)
+
+
 # songs
 
 def tidy(name):
@@ -445,7 +483,7 @@ def set_modes(name: str, what: dict = Body(...)):
 @app.post("/api/library/{name}/rewrite")
 def rewrite_part(name: str, what: dict = Body(...)):
     """One part of a difficulty is mapped again, in the queue with the maps."""
-    from . import redo
+    from . import follow, redo
     p = on_shelf(name)
     difficulty, rhythm = what.get("difficulty"), what.get("rhythm", "keep")
     spots = what.get("spots") is True  # only the weak ones, anywhere in the difficulty
@@ -454,10 +492,13 @@ def rewrite_part(name: str, what: dict = Body(...)):
         raise HTTPException(400, "That part can't be rewritten.")
     if not redo.SHORTEST <= end - start <= redo.LONGEST:
         raise HTTPException(400, f"Pick a part between {redo.SHORTEST:.0f} second and {redo.LONGEST / 60:.0f} minutes long.")
+    sound = what.get("follow") or None
+    if sound and (sound not in follow.SOUNDS and sound != "all" or rhythm != "new"):
+        raise HTTPException(400, "Only a new rhythm can follow one sound.")
     if train_running():
         raise HTTPException(409, "Training is using the graphics card. Stop it or wait for it to finish.")
     dev = "cuda" if device_info()["cuda"] else "cpu"
-    part = dict(difficulty=difficulty, start=start, end=end, rhythm=rhythm, variety=min(max(float(what.get("variety", 1)), 0.6), 1.5), drafts=4 if dev == "cuda" or spots else 2, dev=dev, spots=spots)
+    part = dict(difficulty=difficulty, start=start, end=end, rhythm=rhythm, variety=min(max(float(what.get("variety", 1)), 0.6), 1.5), drafts=4 if dev == "cuda" or spots else 2, dev=dev, spots=spots, follow=sound)
     return queue.add(Rewrite(p, part, map_changed, title=f"Weak spots of {name}" if spots else f"Part of {name}", levels=1, names=[difficulty], stars=[None], kind="rewrite", map=name, start=start, end=end)).view()
 
 
@@ -466,7 +507,7 @@ async def take_edited(name: str, request: Request):
     """The map as the editor saved it. "Undo" on the map page brings the old one back."""
     from starlette.concurrency import run_in_threadpool
 
-    from . import redo
+    from . import redo, taste
     p = on_shelf(name)
     not_changing(name)
     data = bytearray()
@@ -474,19 +515,43 @@ async def take_edited(name: str, request: Request):
         data += part
         if len(data) > 300_000_000:
             raise HTTPException(413, "That's too big for a map.")
-    levels = await run_in_threadpool(redo.replace, p, bytes(data))
+
+    def save():
+        with taste.watch(p, "edit"):
+            return redo.replace(p, bytes(data))
+    levels = await run_in_threadpool(save)
     await run_in_threadpool(map_changed, name, levels)
     return dict(levels=levels)
 
 
 @app.post("/api/library/{name}/undo")
 def undo_change(name: str):
-    from . import redo
+    from . import redo, taste
     p = on_shelf(name)
     not_changing(name)
-    levels = redo.undo(p)
+    with taste.watch(p, "undo"):
+        levels = redo.undo(p)
     map_changed(name, levels)
     return dict(levels=levels)
+
+
+@app.get("/api/library/{name}/publish")
+def publish_check(name: str):
+    """What BeatSaver will ask for, and texts to start from."""
+    from . import publish
+    return publish.check(on_shelf(name), json.loads(map_report(name).body).get("levels", ()))
+
+
+@app.post("/api/library/{name}/publish")
+async def publish_zip(name: str, request: str = Form("{}"), cover: UploadFile | None = File(None)):
+    """The zip to upload by hand. The map in the library stays as it is."""
+    from starlette.concurrency import run_in_threadpool
+
+    from . import publish
+    r = json.loads(request)
+    picture = await cover.read(40 << 20) if cover is not None and cover.filename else None
+    data = await run_in_threadpool(publish.packed, on_shelf(name), {k: r.get(k) for k in publish.NAMES if r.get(k) is not None}, picture)
+    return Response(data, media_type="application/zip")
 
 
 def picked(what):
@@ -1352,6 +1417,42 @@ async def train_all(request: Request):
     return dict(ok=True)
 
 
+@app.get("/api/night")
+def night_now():
+    from . import night
+    return dict(plan=night.view(), waiting=sum(j.state == "queued" for j in queue.jobs.values()), here=not running.get("colab"))
+
+
+@app.post("/api/night")
+async def plan_night(request: Request):
+    """Maps that wait start at a time, training follows, then the computer sleeps or turns off. `train`: what /api/train-all takes."""
+    import asyncio
+
+    from . import night
+    at_home(request)
+    r = await request.json()
+    what = r.get("train")
+    if train_running():
+        raise HTTPException(409, "A model is training already. Plan the night once it is done.")
+    if r.get("then", "nothing") != "nothing" and running.get("colab"):
+        raise HTTPException(400, "Google's computer can't be put to sleep from here.")
+
+    class Asked:
+        async def json(self):
+            return what
+    train_it = (lambda: asyncio.run(train_all(Asked()))) if isinstance(what, dict) else None
+    at = r.get("at")
+    return dict(plan=night.begin(queue, float(at) if at is not None else None, train_it, r.get("then", "nothing"), train_running, stay_awake))
+
+
+@app.delete("/api/night")
+def no_night(request: Request):
+    from . import night
+    at_home(request)
+    night.cancel(queue)
+    return dict(ok=True)
+
+
 @app.post("/api/train-more")
 async def train_more(request: Request):
     """More tries for models that aren't clearly better than the original yet: {tries: {kind: how many}}. A model that wins on the way gets no more."""
@@ -1493,6 +1594,31 @@ async def set_options(request: Request):
     at_home(request)
     options.put(await request.json())
     return app_options()
+
+
+@app.get("/api/phone")
+def phone_now(request: Request):
+    from . import remote
+    at_home(request)
+    return dict(remote.view(), can=not running.get("colab"))
+
+
+@app.post("/api/phone")
+async def set_phone(request: Request):
+    """Turns the page for phones on or off. `forget`: a device that isn't let in any more, or "all"."""
+    from . import remote
+    at_home(request)
+    if running.get("colab"):
+        raise HTTPException(400, "This only works when the app runs on your own computer.")
+    r = await request.json()
+    if "on" in r:
+        options.put(dict(phone=bool(r["on"])))
+        remote.start(running.get("port") or options.get()["port"]) if r["on"] else remote.stop()
+    if r.get("forget"):
+        remote.forget(None if r["forget"] == "all" else str(r["forget"]))
+    if r.get("code"):
+        remote.code(new=True)
+    return phone_now(request)
 
 
 @app.get("/api/options/game")
@@ -1641,6 +1767,9 @@ def main():
         on_colab()
     else:
         relay.start(relay.make(hosts, on_shelf, readable), a.host, a.port)
+    if mine["phone"] and not a.colab:
+        from . import remote
+        remote.start(a.port)
     if not a.no_browser and not a.colab and mine["open_browser"]:
         threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{a.port}")).start()
     print(f"BSGen 2 is at http://127.0.0.1:{a.port}  (Ctrl+C stops it)")

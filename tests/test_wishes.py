@@ -104,7 +104,7 @@ def test_learning_once(mapper, monkeypatch):
 
 def test_steering_leans_to_what_they_do(mapper):
     told, hook, about = style.steering("Somebody #7", known=("joetastic",))
-    assert told is None and hook and about["rows"]
+    assert told is None and hook and len(about) == 1 and about[0]["rows"] and about[0]["share"] == 1
     moves, d = style.load(7)
     lean = style.leaning(moves, d["rows"])
     used = moves.sum(0) > 0

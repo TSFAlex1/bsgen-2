@@ -3,6 +3,7 @@ import preview from './preview.js';
 import rework from './rework.js';
 import edit from './editor.js';
 import {toGame} from './prefs.js';
+import publish from './publish.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
 const RED = 'var(--red)', BLUE = 'var(--blue)', KIND = {'surprise reset': 'Surprise reset', 'ignored bombs': 'Misleading bombs', reset: 'Reset', handclap: 'Handclap', 'stacked hitbox': 'Stacked hitbox', 'bomb on note': 'Bomb on a note'};
@@ -66,6 +67,7 @@ export default async function viewer(root, app, [name, want]) {
     drawP();
     const human = L.metrics.filter(x => 'ok' in x), D = M.details || {}, R = D.request;
     fill(body,
+      D.practice && h('div', {class: 'whole-row'}, panel('Practice', `${{streams: 'Streams', crossovers: 'Crossovers', jumps: 'Wide jumps', angles: 'Wrist angles'}[D.practice.skill]}, step by step. Click one to go there.`, h('div', {class: 'chips'}, D.practice.steps.map((s, i) => h('button', {onclick: () => seek(s.start)}, `Step ${i + 1}`, h('b', null, clock(s.start))))))),
       redo.part, redo.modes,
       rules(),
       human.length ? panel('Next to maps by people', `${human.filter(x => x.ok).length} of ${human.length} measurements fall where the middle 80% of human maps at this star level do.`, h('div', {class: 'key'}, h('span', null, h('i', {class: 'band'}), 'People’s range'), h('span', null, h('i', {class: 'mid'}), 'Typical'), h('span', null, h('i', {class: 'dot'}), 'This map')), ranges(L.metrics)) : panel('Measurements', null, ranges(L.metrics)),
@@ -77,10 +79,10 @@ export default async function viewer(root, app, [name, want]) {
       panel('Cut directions', null, h('div', {class: 'pair'}, ['Left', 'Right'].map((n, i) => h('div', null, h('h3', null, `${n} hand`), cuts(L.cuts[i], i ? BLUE : RED))))),
       panel('Swing speed', 'Swings by speed, as the BPM of a one-hand stream.', bars(L.speed, L.speed.map((_, i) => i * 20), {every: 3, unit: ' eBPM'})),
       panel('Angle change', 'How far each swing strays from straight back and forth.', bars(L.angles, L.angles.map((_, i) => i * 45 + '°'))),
-      D.models && panel('How it was made', D.took ? `In ${clock(D.took)}.` : null, h('dl', {class: 'plan'}, [['Map model', D.models.map], ['Rhythm model', D.models.rhythm], ['Critic', ['bsgen 1.5', 'off'].includes(D.models.critic) ? 'Off' : D.models.critic], ['Seed', D.seed], ['Hits on a sound', m.on_sound ? Math.round(m.on_sound.value * 100) + '%' : null], ['Drafts per phrase', D.settings?.candidates], ['Lights for', D.scene]].filter(x => x[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v).split(/[\\/]/).slice(-2).join('/'))))),
+      D.models && panel('How it was made', D.took ? `In ${clock(D.took)}.` : null, h('dl', {class: 'plan'}, [['Map model', D.models.map], ['Rhythm model', D.models.rhythm], ['Critic', ['bsgen 1.5', 'off'].includes(D.models.critic) ? 'Off' : D.models.critic], ['Seed', D.seed], ['Hits on a sound', m.on_sound ? Math.round(m.on_sound.value * 100) + '%' : null], ['Drafts per phrase', D.settings?.candidates], ['Lights for', D.scene], ['Map like', D.settings?.mapper?.replace(/ #\d+/g, '').replace(/@(\d+)/g, '$1%')], ['Notes follow', D.settings?.follow], ['Your own taste', D.settings?.taste ? Math.round(D.settings.taste * 100) + '%' : null]].filter(x => x[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v).split(/[\\/]/).slice(-2).join('/'))))),
         R && h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: () => { store.set('settings', R.settings || {}); const all = app.meta.difficulties.map(d => ({name: d.name, on: false, stars: d.stars, njs: null, offset: null})); (R.levels || []).forEach(l => { const i = all.findIndex(x => x.name === l.name); if (i >= 0) all[i] = {...all[i], ...l, stars: l.stars ?? all[i].stars, auto: l.stars == null, on: true}; }); store.set('levels', all); store.set('preset', null); app.go('studio'); toast('Settings copied to the studio'); }}, 'Use these settings again'))));
   }
-  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, h('button', {class: 'quiet', title: 'Move, turn, add or delete single notes', onclick: () => byHand(0)}, 'Edit'), toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
+  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, h('button', {class: 'quiet', title: 'Move, turn, add or delete single notes', onclick: () => byHand(0)}, 'Edit'), M.details?.models && h('button', {class: 'quiet', title: 'Checks the map and gets the zip and the texts for BeatSaver ready', onclick: () => publish(name).catch(oops)}, 'Publish'), toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
     h('div', {class: 'front'}, show3d.box, h('div', {class: 'song-line'}, line)), tiles, body);
   show(L);
   return leave;

@@ -35,7 +35,7 @@ export function draw(box, B, {change, close}) {
 }
 // one job for each song. Values that only fit one song are left out.
 export async function send(B, levels, settings) {
-  const set = {...settings}; for (const k of ['title', 'artist', 'bpm', 'offset_ms']) delete set[k];
+  const set = {...settings}; for (const k of ['title', 'artist', 'bpm', 'offset_ms', 'follow_parts']) delete set[k];
   const jobs = [];
   for (const s of B.songs.filter(x => x.on && !x.bad && (x.id || x.video))) {
     const f = new FormData();

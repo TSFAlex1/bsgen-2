@@ -34,12 +34,63 @@ CDN = "https://r2cdn.beatsaver.com/{}.zip"
 # a cell and cut as one number, and the same in a mirror: everything is counted as the right hand would play it
 MIRROR = np.array([(c // 4 * 4 + 3 - c % 4) * 9 + [0, 1, 3, 2, 5, 4, 7, 6, 8][d] for c in range(12) for d in range(9)])
 VALUE = re.compile(r"^(.*?)(?: #(\d{1,9}))?$", re.S)
+SHARE = re.compile(r"(.+?) #(\d{1,9}) @(\d{1,3})(?: \+ |$)", re.S)
+MIXED = 4  # mappers in one mix at most
 
 
 def split(value):
     """("Joetastic", 58338) from the setting "Joetastic #58338"; the number is missing for a name only the model knows."""
     name, number = VALUE.match((value or "").strip()).groups()
     return name.strip(), int(number) if number else None
+
+
+def parts(value):
+    """[(name, id, share)] of the setting: one mapper, or a mix such as "Joetastic #58338 @60 + ramenator05 #4232648 @40". The shares add up to 1."""
+    value = (value or "").strip()
+    got = [(n.strip(), int(i), int(w)) for n, i, w in SHARE.findall(value)]
+    if not got or len(SHARE.sub("", value)):
+        name, who = split(value)
+        return [(name, who, 1.0)] if name else []
+    alike = {}
+    for n, i, w in got[:MIXED]:
+        alike[i] = (n, alike.get(i, (n, 0))[1] + w)
+    whole = sum(w for _, w in alike.values())
+    return [(n, i, w / whole) for i, (n, w) in alike.items() if w] if whole else []
+
+
+# mixes somebody saved
+
+def _mixes():
+    return paths.HOME / "mappers" / "mixes.json"
+
+
+def mixes():
+    """{name: value}"""
+    try:
+        return {str(k): str(v) for k, v in json.loads(_mixes().read_text(encoding="utf-8")).items() if parts(v)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_mix(name, value):
+    """Keeps a mix under a name; without a value the name is forgotten."""
+    name = re.sub(r"[\x00-\x1f]", "", str(name)).strip()[:60]
+    have = mixes()
+    if not name:
+        raise ValueError("Give the mix a name.")
+    if value:
+        if len(parts(value)) < 2:
+            raise ValueError("Pick at least two mappers.")
+        if len(have) >= 100 and name not in have:
+            raise ValueError("That's a hundred mixes. Delete one first.")
+        have[name] = str(value)[:400]
+    else:
+        have.pop(name, None)
+    _mixes().parent.mkdir(parents=True, exist_ok=True)
+    tmp = _mixes().with_suffix(".part")
+    tmp.write_text(json.dumps(have, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(_mixes())
+    return have
 
 
 # the list
@@ -251,40 +302,62 @@ def leaning(moves, rows):
     return np.vstack([then, first])
 
 
-def hook(moves, rows, strength):
-    """What the sampler calls before it picks a note."""
+def push(right):
+    """What the sampler calls before it picks a note, from 109 x 108 numbers for the right hand that are added to what the model thinks."""
     import torch
 
     from bsgen.tokens import VOCAB
-    right = leaning(moves, rows) * strength
     back = np.r_[MIRROR, 108]
     bias = [torch.from_numpy(x.astype(np.float32)) for x in (right[back][:, MIRROR], right)]
     start = [VOCAB.note0, VOCAB.note0 + 108]
 
-    def push(lg, rules):
+    def lean(lg, rules):
         for i, r in enumerate(rules):
             h = r.need_note
             if h is not None:
                 lg[i, start[h]:start[h] + 108] += bias[h][int(r.prev_note[h])].to(lg.device)
-    return push
+    return lean
 
 
 def steering(value, known=(), amount=1.0, log=lambda m: None, check=lambda: None, fetch=True):
-    """(name for the model or None, hook or None, what is known about them or None) for the setting "Map like"."""
-    name, who = split(value)
-    told = name.lower() if name.lower() in known else None
-    if who is None or amount <= 0:
+    """(name for the model or None, hook or None, what is known about them or None) for the setting "Map like". For a mix, the hook is the mean of
+    everyone's by their shares, which makes likely what all of them do and rules out what one of them never does."""
+    who = parts(value)
+    if not who:
+        return None, None, None
+    told = who[0][0].lower() if len(who) == 1 and who[0][0].lower() in known else None
+    if amount <= 0 or any(i is None or not fetch and not file_of(i).exists() for _, i, _ in who):
         return told, None, None
-    if fetch or file_of(who).exists():
-        got = learn(who, name, log, check=check)
-        moves, d = load(who)
-        return told, hook(moves, d["rows"], (KNOWN if told else STRENGTH) * amount), dict(got, rows=d["rows"])
-    return told, None, None
+    lean, got = np.zeros((109, 108)), []
+    for name, i, share in who:
+        about_them = learn(i, name, log, check=check)
+        moves, d = load(i)
+        lean += share * leaning(moves, d["rows"])
+        got.append(dict(about_them, rows=d["rows"], share=share))
+    if len(got) > 1:
+        log("a mix of " + ", ".join(f"{g['name']} {g['share']:.0%}" for g in got))
+    return told, push(lean * (KNOWN if told else STRENGTH) * amount), got
 
 
 def near(rows, stars):
     w = np.array([r["notes"] * np.exp(-abs(r["stars"] - stars) / 1.5) for r in rows])
     return w / w.sum() if w.sum() > 0 else np.full(len(rows), 1 / max(len(rows), 1))
+
+
+def rates_of(got, stars):
+    """rates() of everyone in a mix, by their shares."""
+    each = [(rates(g["rows"], stars), g["share"]) for g in got]
+    return {k: float(np.exp(sum(w * np.log(r[k]) for r, w in each))) for k in each[0][0]}
+
+
+def amounts_of(got, stars, edges):
+    """amounts() of everyone in a mix: the middle one by their shares."""
+    each, out = [(amounts(g["rows"], stars, edges), g["share"]) for g in got], {}
+    for f in ("walls", "bombs", "arcs"):
+        x = sorted((a[f], w) for a, w in each if f in a)
+        if sum(w for _, w in x) > 0.5:
+            out[f] = next(v for k, (v, _) in enumerate(x) if sum(w for _, w in x[:k + 1]) >= sum(w for _, w in x) / 2)
+    return out
 
 
 def rates(rows, stars):
@@ -318,12 +391,7 @@ def about(who):
     rows = d["rows"]
     bands, _ = everyone()
     usual = sum(r["moves"] * bands[np.searchsorted(STARS, r["stars"])] for r in rows)
-    usual, mine = usual / usual.sum(), moves.sum(0) / max(moves.sum(), 1)
-    cell, cut = np.arange(108) // 9, np.arange(108) % 9
-    at = dict([("top row", cell >= 8), ("middle row", (cell >= 4) & (cell < 8)), ("crossed hands", cell % 4 <= 1), ("outer lanes", cell % 4 == 3), ("diagonal cuts", (cut >= 4) & (cut < 8)),
-               ("sideways cuts", (cut == 2) | (cut == 3)), ("dots", cut == 8)])
-    traits = sorted(((float(np.log((mine[m].sum() + 0.005) / (usual[m].sum() + 0.005))), k) for k, m in at.items()), key=lambda t: -abs(t[0]))
-    traits = [f"{'more' if v > 0 else 'fewer'} {k}" if k.endswith(("s", "hands")) else f"{'more' if v > 0 else 'less'} {k}" for v, k in traits if abs(v) > 0.18][:3]
+    traits = stands_out(moves.sum(0) / max(moves.sum(), 1), usual / usual.sum())
     mid = float(np.average([r["stars"] for r in rows], weights=[r["notes"] for r in rows]))
     for k, word in (("tech", "technical"), ("hps", "dense")):
         v = rates(rows, mid)[k]
@@ -331,6 +399,15 @@ def about(who):
             traits.append(f"{'more' if v > 1 else 'less'} {word}")
     return dict(id=d["id"], name=d["name"], maps=len(d["titles"]), titles=d["titles"], notes=int(sum(r["notes"] for r in rows)), stars=[min(r["stars"] for r in rows), max(r["stars"] for r in rows)],
                 traits=traits, at=d["at"])
+
+
+def stands_out(mine, usual, most=3):
+    """["more crossed hands", ...]: where two spreads over the 108 places and cuts differ most."""
+    cell, cut = np.arange(108) // 9, np.arange(108) % 9
+    at = dict([("top row", cell >= 8), ("middle row", (cell >= 4) & (cell < 8)), ("crossed hands", cell % 4 <= 1), ("outer lanes", cell % 4 == 3), ("diagonal cuts", (cut >= 4) & (cut < 8)),
+               ("sideways cuts", (cut == 2) | (cut == 3)), ("dots", cut == 8)])
+    traits = sorted(((float(np.log((mine[m].sum() + 0.005) / (usual[m].sum() + 0.005))), k) for k, m in at.items()), key=lambda t: -abs(t[0]))
+    return [f"{'more' if v > 0 else 'fewer' if k.endswith(('s', 'hands')) else 'less'} {k}" for v, k in traits if abs(v) > 0.18][:most]
 
 
 # learning in the background, so it is ready when a map is made

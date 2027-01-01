@@ -26,6 +26,7 @@
     <a href="#compare">Compare</a>
     <a href="#experimental">Experimental</a>
     <a href="#questions">Questions</a>
+    <a href="https://wiki.bsgen2.beatvault.co.uk/">Wiki</a>
     <a href="https://github.com/TSFAlex1/bsgen-2">GitHub</a>
   </nav>
   <a class="btn small" href="#download">Download</a>
@@ -71,9 +72,9 @@
     <article class="feat">
       <div class="say">
         <h2>Set the stars, or let the song decide</h2>
-        <p>Pick up to five difficulties. Auto takes the stars people would map the song at. About 50 settings cover style, patterns, rhythm and lights, and presets set them for you.</p>
-        <p>Or pick any mapper from BeatSaver’s list. The app reads their best liked maps in a few seconds and leans towards their habits, without copying their maps.</p>
-        <p>Add one file, many, or a YouTube playlist.</p>
+        <p>Pick up to five difficulties. Auto takes the stars people would map the song at. About 60 settings cover style, patterns, rhythm and lights, and presets set them for you.</p>
+        <p>Or pick any mapper from BeatSaver’s list. The app reads their best liked maps in a few seconds and leans towards their habits, without copying their maps. You can mix up to four.</p>
+        <p>Add one file, many, or a YouTube playlist. They can wait for the night, and the computer sleeps when they’re done.</p>
       </div>
       <img src="shots/studio.webp" width="1440" height="960" loading="lazy" alt="The studio page with a song, five difficulties on automatic stars and the settings">
     </article>
@@ -104,7 +105,7 @@
       <div class="say">
         <h2>Move single notes yourself</h2>
         <p>“Edit” opens BeatLeader’s map editor inside the app, at the place you were looking at. Save, and the map in your library is the new one.</p>
-        <p>Another button finds the spots that play badly and writes just those again.</p>
+        <p>The app remembers what you change and does it less in the next maps. Another button finds the spots that play badly and writes just those again.</p>
       </div>
       <img src="shots/editor.webp" width="1440" height="960" loading="lazy" alt="BeatLeader’s editor inside the app, with a finished map open">
     </article>
@@ -116,6 +117,17 @@
       </div>
       <img src="shots/train.webp" width="1440" height="960" loading="lazy" alt="The training page with its filters for the maps to learn from">
     </article>
+    <div class="also">
+      <h2>And when you want more</h2>
+      <dl>
+        <div><dt>Follow one sound</dt><dd>Notes on the vocals, drums, bass or melody, for the whole song or a part of it.</dd></div>
+        <div><dt>Maps at your level</dt><dd>It reads your BeatLeader scores and suggests stars: comfortable, challenging or practice.</dd></div>
+        <div><dt>Practice maps</dt><dd>Streams, crossovers, wide jumps or wrist angles, a little more in every step.</dd></div>
+        <div><dt>From your phone or Quest</dt><dd>Add songs and get maps in your own Wi-Fi while the computer does the work. Off until you turn it on.</dd></div>
+        <div><dt>Ready for BeatSaver</dt><dd>It checks the map and prepares the zip, cover and description. You upload it, marked as AI-made.</dd></div>
+        <div><dt>A wiki for everything</dt><dd>Every page and setting explained. <a href="https://wiki.bsgen2.beatvault.co.uk/">Open the wiki</a>.</dd></div>
+      </dl>
+    </div>
   </div>
 </section>
 
@@ -174,7 +186,10 @@
         <tr><th scope="row">Pick the star level</th><td class="yes">Yes, or automatic</td><td class="yes">Yes</td><td>By difficulty name</td></tr>
         <tr><th scope="row">Game modes</th><td>Standard, One Saber, No Arrows, 90°, 360°</td><td>Standard</td><td>Standard, One Saber, 90°</td></tr>
         <tr><th scope="row">Arcs and chains</th><td class="yes">Yes</td><td class="yes">Yes</td><td>Not listed</td></tr>
-        <tr><th scope="row">Map like a chosen mapper</th><td class="yes">Anyone on BeatSaver</td><td>Mappers its model knows</td><td>Not listed</td></tr>
+        <tr><th scope="row">Map like a chosen mapper</th><td class="yes">Anyone on BeatSaver, or a mix</td><td>Mappers its model knows</td><td>Not listed</td></tr>
+        <tr><th scope="row">Follow one sound of the song</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Practice maps</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Learns from your edits</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
         <tr><th scope="row">Rewrite one part</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
         <tr><th scope="row">Edit single notes</th><td class="yes">Yes, in BeatLeader’s editor</td><td>Not listed</td><td>Not listed</td></tr>
         <tr class="group"><th colspan="4" scope="colgroup">After it’s made</th></tr>
@@ -243,7 +258,7 @@ cd bsgen-2
       <p>The same app rewritten in Blood, a framework that’s made for AI and optimised for speed.</p>
       <div class="warning" role="note">
         <b>Warning: this is experimental and a past version of BSGen.</b>
-        <p>It can break, and it doesn’t have what came later: other game modes, many songs at once, rewriting a part, simple mode and the beginner’s guide. To make maps, use the <a href="#download">normal download</a>.</p>
+        <p>It can break, and it doesn’t have what came later: other game modes, many songs at once, rewriting a part, the note editor, mapping like anyone on BeatSaver, simple mode and the beginner’s guide. To make maps, use the <a href="#download">normal download</a>.</p>
       </div>
       <dl class="needs">
         <div><dt>Windows</dt><dd>10 or 11. The first start asks before it installs what building needs, several GB. Blood calls its own Windows version experimental too.</dd></div>
@@ -267,7 +282,7 @@ start.bat</code></pre><button class="copy">Copy</button></div>
 cd bsgen-blood
 ./start.sh</code></pre><button class="copy">Copy</button></div>
       </div>
-      <p>It gets its own folder, so your normal BSGen 2 stays as it is. <a href="https://github.com/TSFAlex1/bsgen-2/tree/blood">See the blood branch</a>.</p>
+      <p>It gets its own folder, so your normal BSGen 2 stays as it is. <a href="https://github.com/TSFAlex1/bsgen-2/tree/blood">See the blood branch</a> or <a href="https://wiki.bsgen2.beatvault.co.uk/blood">its page in the wiki</a>.</p>
     </div>
   </div>
 </section>
@@ -295,7 +310,7 @@ cd bsgen-blood
   <div class="wrap">
     <p><b>BSGen 2</b> makes maps with AI, which can make mistakes. It is an independent fork of <a href="https://github.com/cata02222/bsgen">cata02222/bsgen</a>, under the <a href="https://github.com/TSFAlex1/bsgen-2/blob/HEAD/LICENSE">AGPL-3.0</a>. The preview in the app is <a href="https://github.com/BeatLeader/BeatLeader-Replayer">BeatLeader’s replayer</a>.</p>
     <p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. The video shows False Amber by Camellia. The full song plays from a BeatSaver map.</p>
-    <a href="https://github.com/TSFAlex1/bsgen-2">Source on GitHub</a>
+    <a href="https://github.com/TSFAlex1/bsgen-2">Source on GitHub</a> <a href="https://wiki.bsgen2.beatvault.co.uk/">Wiki</a>
   </div>
 </footer>
 </body>
