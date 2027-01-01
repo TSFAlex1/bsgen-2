@@ -2,6 +2,7 @@
 
     python -m bsgen2
 """
+import errno
 import json
 import os
 import re
@@ -26,7 +27,6 @@ from .jobs import CARD, Job, Queue, Rewrite, explain
 
 WEB = Path(__file__).with_name("web")
 AUDIO = {".mp3", ".ogg", ".egg", ".wav", ".flac", ".m4a", ".aac", ".opus", ".wma", ".aiff"}
-MAX_UPLOAD = 400 << 20
 app = FastAPI(title="BSGen 2", docs_url=None, redoc_url=None)
 
 
@@ -138,19 +138,26 @@ def tidy(name):
     return re.sub(r"[^\w .()&'-]", "_", Path(name).name)[:120] or "song"
 
 
+def no_room(e):
+    """What to tell somebody whose disk is full; any other error goes on as it is."""
+    if e.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
+        raise e
+    return HTTPException(507, "There isn't enough free disk space for this file.")
+
+
 async def keep(file: UploadFile, folder, suffixes):
     name = tidy(file.filename or "file")
     if Path(name).suffix.lower() not in suffixes:
         raise HTTPException(400, f"{Path(name).suffix or 'That file'} isn't supported here. Use {', '.join(sorted(suffixes))}.")
     folder.mkdir(parents=True, exist_ok=True)
-    out, size = folder / name, 0
-    with open(out, "wb") as f:
-        while chunk := await file.read(1 << 20):
-            size += len(chunk)
-            if size > MAX_UPLOAD:
-                f.close(), out.unlink()
-                raise HTTPException(413, "That file is over 400 MB.")
-            f.write(chunk)
+    out = folder / name
+    try:
+        with open(out, "wb") as f:
+            while chunk := await file.read(1 << 20):
+                f.write(chunk)
+    except OSError as e:
+        out.unlink(missing_ok=True)
+        raise no_room(e) from None
     return out
 
 
@@ -740,7 +747,7 @@ async def add_for_replay(file: UploadFile = File(...)):
 
 @app.post("/api/replays/beatsaver")
 def add_by_key(what: dict = Body(...)):
-    return dict(name=shelf.fetch(what.get("key", ""), MAX_UPLOAD))
+    return dict(name=shelf.fetch(what.get("key", "")))
 
 
 @app.delete("/api/library/{name}/replays")
@@ -852,16 +859,14 @@ def import_model(file: UploadFile = File(...)):
     paths.HOME.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=paths.HOME) as t:
         p = Path(t) / "model"
-        size = 0
-        with open(p, "wb") as f:
-            while part := file.file.read(1 << 20):
-                size += len(part)
-                if size > kept.BIGGEST:
-                    raise HTTPException(413, "This file is too big to be a model for this app.")
-                f.write(part)
-        if (got := kept.bring_in_set(p)) is not None:
-            return dict(models(), added_set=got)
-        i = kept.bring_in(p, file.filename)
+        try:  # of any size, as long as the disk has room
+            with open(p, "wb") as f:
+                shutil.copyfileobj(file.file, f, 1 << 20)
+            if (got := kept.bring_in_set(p)) is not None:
+                return dict(models(), added_set=got)
+            i = kept.bring_in(p, file.filename)
+        except OSError as e:
+            raise no_room(e) from None
     return dict(models(), added=i)
 
 

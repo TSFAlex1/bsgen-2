@@ -20,7 +20,6 @@ from . import paths
 
 KINDS = dict(map="Map model", rhythm="Rhythm model", player="Replay model", critic="Critic")
 FORMAT = 1
-BIGGEST = 4 << 30
 SKIP = ("model", "raw", "opt", "step", "best", "before", "spent", "held", "mix")
 
 
@@ -240,8 +239,9 @@ def bring_in_set(path):
     with zipfile.ZipFile(path) as z:
         if "set.json" not in z.namelist():
             return None
-        if z.getinfo("set.json").file_size > 1 << 20 or sum(x.file_size for x in z.infolist()) > BIGGEST:
-            raise ValueError("This file is too big to be a set of models for this app.")
+        if z.getinfo("set.json").file_size > 1 << 20:
+            raise ValueError("This set of models is damaged.")
+        room_for(sum(x.file_size for x in z.infolist()))
         try:
             c = json.loads(z.read("set.json"))
             listed = {k: v for k, v in c["models"].items() if k in KINDS and v in ("here", "base", "shipped")}
@@ -270,14 +270,22 @@ def bring_in_set(path):
     return dict(name=re.sub(r"[\x00-\x1f\x7f]", "", str(c.get("name") or "Models"))[:60], use=use, names={k: card(v[6:])["name"] if v.startswith("saved:") else None for k, v in use.items()})
 
 
+def room_for(size):
+    """Models may be of any size, but a zip says how big it gets, so a disk that is too full is known before anything is written."""
+    free = shutil.disk_usage(paths.HOME).free
+    if size > free:
+        raise ValueError(f"There isn't enough free disk space for this: it needs {size / 1e9:.1f} GB and {free / 1e9:.1f} GB are free.")
+
+
 def unpack(z, at, stem):
     """Adds one model of an open .bsmodel zip."""
     from safetensors.torch import load_file
     files = {n: at + n for n in ("card.json", "model.json", "model.safetensors")}
     if not set(files.values()) <= set(z.namelist()):
         raise ValueError("This model file is damaged.")
-    if sum(z.getinfo(n).file_size for n in files.values()) > BIGGEST or z.getinfo(files["card.json"]).file_size > 1 << 20:
-        raise ValueError("This file is too big to be a model for this app.")
+    if z.getinfo(files["card.json"]).file_size > 1 << 20:
+        raise ValueError("This model file is damaged.")
+    room_for(2 * sum(z.getinfo(n).file_size for n in files.values()))  # unpacked, and then the copy that is kept
     try:
         c, about = json.loads(z.read(files["card.json"])), json.loads(z.read(files["model.json"]))
         with tempfile.TemporaryDirectory(dir=paths.HOME) as t:
@@ -287,8 +295,10 @@ def unpack(z, at, stem):
         if c.get("format", 0) > FORMAT:
             raise ValueError("This model was saved by a newer version of the app. Update first.")
         kind = kind_of(about)
-    except ValueError:
+    except (ValueError, OSError):
         raise
+    except MemoryError:
+        raise ValueError("This model needs more memory than this computer has free.") from None
     except Exception:
         raise ValueError("This model file is damaged.") from None
     facts = {str(k)[:40]: v for k, v in c["facts"].items() if isinstance(v, (int, float, str))} if isinstance(c.get("facts"), dict) else {}

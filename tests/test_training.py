@@ -115,6 +115,19 @@ def test_a_model_that_won_is_saved_before_new_training(small, monkeypatch):
     assert models.keep("critic") and models.keep("critic") is None  # one copy is enough
 
 
+def test_models_of_any_size_can_come_in(small, monkeypatch):
+    f = web.get("/api/models/export", params=dict(critic="trained", name="Big")).content
+    n = len(models.saved())
+    disk = type("Disk", (), dict(free=100 << 30))
+    monkeypatch.setattr(models.shutil, "disk_usage", lambda p: disk)
+    models.room_for(50 << 30)
+    disk.free = 1000
+    r = web.post("/api/models/import", files=dict(file=("x.bsmodel", f)))
+    assert r.status_code == 400 and "disk space" in r.json()["detail"] and len(models.saved()) == n
+    disk.free = 100 << 30
+    assert web.post("/api/models/import", files=dict(file=("x.bsmodel", f))).status_code == 200
+
+
 def test_all_models_travel_in_one_file(small):
     m = {x["kind"]: x["now"] for x in web.get("/api/models").json()["models"]}
     assert m == dict(map="base", rhythm="base", player="base", critic="trained")
