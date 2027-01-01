@@ -26,9 +26,17 @@ The first start shows each step while it sets itself up: it unpacks Linux and Py
 
 Maps you download land in the headset's **Downloads** folder. With a modded Beat Saber, the app finds SongCore's folder, so **Add to Beat Saber** on a map's page works. The game reads new maps when it starts.
 
-## The graphics chip
+## The GPU
 
-PyTorch can't use a Quest's graphics chip. The map model's slowest part can: it was written again for Vulkan, and runs through Mesa's open driver. The first start tests both and keeps the chip only if its answers match PyTorch's and it's faster. **More, System** shows the result. Everything else runs on the processor. If the chip stops while a map is made, the processor goes on with that map.
+PyTorch can't use a Quest's GPU. The map model's slowest part can: it was written again for Vulkan, and runs through Mesa's open driver. Everything else runs on the processor, so the headset always uses both or only the processor, never only the GPU.
+
+The first start tests the GPU once. On **Auto** it's only used if its answers match PyTorch's and it's faster than the processor. **System** shows what came out, how long a step takes on each, and has these choices:
+
+- **Always** also uses the GPU where it's slower. It's still not used if its answers are wrong or the test failed.
+- **Never** leaves everything to the processor.
+- **Test again** repeats the test, for example after an update of the headset. **Details of the test** has what to put in a report.
+
+If the GPU stops while a map is made, the processor goes on with that map.
 
 ## What is different there
 

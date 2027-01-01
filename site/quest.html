@@ -49,8 +49,15 @@
 </ul>
 <h2 id="maps-in-the-game">Maps in the game</h2>
 <p>Maps you download land in the headset's <strong>Downloads</strong> folder. With a modded Beat Saber, the app finds SongCore's folder, so <strong>Add to Beat Saber</strong> on a map's page works. The game reads new maps when it starts.</p>
-<h2 id="the-graphics-chip">The graphics chip</h2>
-<p>PyTorch can't use a Quest's graphics chip. The map model's slowest part can: it was written again for Vulkan, and runs through Mesa's open driver. The first start tests both and keeps the chip only if its answers match PyTorch's and it's faster. <strong>More, System</strong> shows the result. Everything else runs on the processor. If the chip stops while a map is made, the processor goes on with that map.</p>
+<h2 id="the-gpu">The GPU</h2>
+<p>PyTorch can't use a Quest's GPU. The map model's slowest part can: it was written again for Vulkan, and runs through Mesa's open driver. Everything else runs on the processor, so the headset always uses both or only the processor, never only the GPU.</p>
+<p>The first start tests the GPU once. On <strong>Auto</strong> it's only used if its answers match PyTorch's and it's faster than the processor. <strong>System</strong> shows what came out, how long a step takes on each, and has these choices:</p>
+<ul>
+<li><strong>Always</strong> also uses the GPU where it's slower. It's still not used if its answers are wrong or the test failed.</li>
+<li><strong>Never</strong> leaves everything to the processor.</li>
+<li><strong>Test again</strong> repeats the test, for example after an update of the headset. <strong>Details of the test</strong> has what to put in a report.</li>
+</ul>
+<p>If the GPU stops while a map is made, the processor goes on with that map.</p>
 <h2 id="what-is-different-there">What is different there</h2>
 <ul>
 <li>Maps take much longer than on a PC with an NVIDIA card. Start with one difficulty and a short song.</li>
@@ -62,7 +69,7 @@
 <div class="near"><a class="prev" href="first-map"><span>Before</span>Your first map</a><a class="next" href="colab"><span>Next</span>Google Colab</a></div>
 <footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/quest.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
 </main>
-<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#install-it">Install it</a></li><li><a href="#starting-and-stopping">Starting and stopping</a></li><li><a href="#maps-in-the-game">Maps in the game</a></li><li><a href="#the-graphics-chip">The graphics chip</a></li><li><a href="#what-is-different-there">What is different there</a></li><li><a href="#remove-it">Remove it</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#install-it">Install it</a></li><li><a href="#starting-and-stopping">Starting and stopping</a></li><li><a href="#maps-in-the-game">Maps in the game</a></li><li><a href="#the-gpu">The GPU</a></li><li><a href="#what-is-different-there">What is different there</a></li><li><a href="#remove-it">Remove it</a></li></ul></nav>
 </div>
 </body>
 </html>
