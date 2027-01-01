@@ -1,6 +1,5 @@
 """Running on Google Colab: the notebook, and the app behind Google's addresses."""
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -8,7 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from bsgen2 import colab, paths, relay, server, settings
+from bsgen2 import colab, paths, relay, server
 
 ROOT = Path(__file__).resolve().parents[1]
 CELLS = json.loads((ROOT / "BSGen2.ipynb").read_text(encoding="utf-8"))["cells"]
@@ -16,18 +15,27 @@ PAGE = "https://7860-gpu-t4-s-abc.us-west4-1.prod.colab.dev"
 paths.ensure()
 
 
-def test_notebook_fits_the_app():
-    code = {c["metadata"]["id"]: "".join(c["source"]) for c in CELLS if c["cell_type"] == "code"}
-    for i, src in code.items():
-        assert "from bsgen2 import colab\ncolab." + ("setup(" if i == "setup" else "ready()\n") in src, i  # any cell can be the first one run
-        compile(src, i, "exec")
-        assert src.startswith("#@title"), i
-        for name in re.findall(r"colab\.(\w+)\(", src):
-            assert callable(getattr(colab, name))
-    listed = lambda src, key: json.loads(re.search(rf"^{key} = .*#@param (\[.*\])$", src, re.M)[1])
-    assert listed(code["make"], "preset") == [p["label"] for p in settings.PRESETS]
-    assert set(listed(code["train"], "plan")) <= {p["name"] for p in server.PLANS}
-    assert set(colab.LEVELS) == {d["name"] for d in settings.DIFFICULTIES}
+def test_notebook_is_one_cell_that_opens_the_app():
+    cell, = CELLS
+    src = "".join(cell["source"])
+    compile(src, "cell", "exec")
+    assert cell["cell_type"] == "code" and src.startswith("#@title") and src.endswith("colab.run(drive=keep_on_my_drive)")
+
+
+def test_app_is_shown_last_and_by_googles_own_function(monkeypatch, tmp_path, capsys):
+    import types
+    said = []
+    output = types.SimpleNamespace(eval_js=lambda js, timeout_sec: PAGE, serve_kernel_port_as_iframe=lambda port, height: said.append((port, height, capsys.readouterr().out)))
+    for name, what in {"google": {}, "google.colab": dict(output=output), "IPython": {}, "IPython.display": dict(clear_output=lambda: None)}.items():
+        m = types.ModuleType(name)
+        vars(m).update(what)
+        monkeypatch.setitem(sys.modules, name, m)
+    colab.show(tmp_path, False, 900)
+    (port, height, before), = said
+    assert (port, height) == (colab.PORT, "900") and PAGE in before and not capsys.readouterr().out
+    output.eval_js = lambda *a, **k: 1 / 0  # no address: the app is still shown
+    colab.show(tmp_path, False, 900)
+    assert len(said) == 2 and "None" not in said[1][2]
 
 
 def test_colab_part_needs_only_python():
@@ -76,14 +84,6 @@ def test_elsewhere_nothing_is_looser():
     assert web.get("/api/meta", headers={"host": PAGE[8:]}).status_code == 403 and web.get("/player/").status_code == 404
 
 
-@pytest.mark.parametrize("said", [dict(levels=[]), dict(stars="5, 6"), dict(stars="hard")])
-def test_wrong_answers_are_explained_before_anything_starts(said, monkeypatch):
-    monkeypatch.setattr(colab, "start", lambda: pytest.fail("started"))
-    with pytest.raises(SystemExit) as e:
-        colab.make(**said)
-    assert isinstance(e.value.code, str)
-
-
 @pytest.mark.skipif(not Path("/proc/self/task").exists(), reason="Linux only")
 def test_ending_a_step_ends_its_helpers(monkeypatch):
     import time
@@ -98,19 +98,6 @@ def test_ending_a_step_ends_its_helpers(monkeypatch):
         time.sleep(0.1)
     else:
         pytest.fail("the helper is still running")
-
-
-def test_any_cell_sets_up_once_and_remembers_the_drive(tmp_path, monkeypatch):
-    done = []
-    monkeypatch.setattr(colab, "CHOICE", tmp_path / "drive")
-    monkeypatch.setattr(colab, "setup", lambda drive=False: (done.append(drive), monkeypatch.setenv("BSGEN2_HOME", "x")))
-    monkeypatch.delenv("BSGEN2_HOME", raising=False)
-    colab.ready(), colab.ready()
-    assert done == [False]
-    colab.CHOICE.touch()
-    monkeypatch.delenv("BSGEN2_HOME")
-    colab.ready()
-    assert done == [False, True]
 
 
 @pytest.mark.skipif(not Path("/proc/self/cmdline").exists(), reason="Linux only")

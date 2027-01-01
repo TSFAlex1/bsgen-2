@@ -22,17 +22,14 @@ The first start installs everything into a `.venv` folder here and downloads the
 
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/TSFAlex1/bsgen-2/blob/claude/dazzling-babbage-2qdcn5/BSGen2.ipynb)
 
-`BSGen2.ipynb` runs it on one of Google's computers, for when yours has no NVIDIA card. Choose a GPU under Runtime, Change runtime type, then run the cells from the top. A cell run before the first one does the setup itself:
+`BSGen2.ipynb` runs the full app on one of Google's computers, for when yours has no NVIDIA card. It's one cell: press ▶, wait a few minutes the first time, and the app appears under it.
+Leave the cell running while you use it. Tick *keep_on_my_drive* to keep maps, models and settings in your Google Drive; otherwise they're deleted when Google ends the session.
 
-1. **Set up** adds what Colab doesn't have. Tick *keep_on_my_drive* to keep maps, models and settings in your Google Drive; otherwise they're deleted when Google ends the session.
-2. **Make a map** in the notebook itself: choose a song, a preset, difficulties and stars, and the zip downloads.
-3. **Open the full app** below the cell, with everything it has here except what needs your own computer: adding maps to Beat Saber's folder and using your browser's YouTube login.
+On a free account without compute units, [Google's rules](https://research.google.com/colaboratory/faq.html) don't allow working mainly through a web page, which this app is, and the session can be ended
+without warning. How long a session lasts and which card you get is up to Google. Adding maps to Beat Saber's folder and using your browser's YouTube login only work on your own computer. YouTube often
+refuses Google's computers, so add the song as a file or add a `cookies.txt`. The songs you add are on Google's computer, and in your Drive if you chose that.
 
-Two more cells train the models and download all maps. On a free account without compute units use step 2: [Google's rules](https://research.google.com/colaboratory/faq.html) don't allow
-those to work mainly through a web page, which the full app is, and such a session can be ended without warning. How long a session lasts and which card you get is up to Google.
-YouTube often refuses Google's computers, so add the song as a file or add a `cookies.txt`. The songs you add are on Google's computer, and in your Drive if you chose that.
-
-The notebook only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch instead of a `.venv`, and `--colab` puts the preview at the app's own address, because Google gives every port a separate one.
+The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch instead of a `.venv`, and `--colab` puts the preview at the app's own address, because Google gives every port a separate one.
 
 ## What the app does
 
