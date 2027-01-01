@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- targetSdkVersion 28 on purpose: from 29 on, Android forbids starting programs that were downloaded, and Python's packages are just that -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="uk.co.beatvault.bsgen2" android:versionCode="1" android:versionName="1.0" android:installLocation="internalOnly">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="uk.co.beatvault.bsgen2" android:versionCode="2" android:versionName="1.0.1" android:installLocation="internalOnly">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

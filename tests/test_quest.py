@@ -28,6 +28,9 @@ def pip(tmp_path, monkeypatch, lines, code=0):
     p.write_text("#!/bin/sh\necho \"$@\" >> " + str(tmp_path / "asked") + "\ncat <<'X'\n" + "\n".join(lines) + f"\nX\nexit {code}\n")
     p.chmod(0o755)
     (tmp_path / "requirements.txt").write_text("numpy\n")
+    own = tmp_path / ".venv/lib/python3.12/site-packages/pip-26.dist-info/RECORD"
+    own.parent.mkdir(parents=True)
+    own.write_text("")
     for k, v in dict(ROOT=tmp_path, VENV=tmp_path / ".venv", PY=p, STAMP=tmp_path / ".venv/ready.txt", ROOM=0).items():
         monkeypatch.setattr(quest, k, v)
 
@@ -57,6 +60,7 @@ def test_closing_the_window_ends_everything(tmp_path):
     home, app = tmp_path / "home", tmp_path / "home/bsgen-2"
     (app / "bsgen2").mkdir(parents=True)
     (app / "launch.py").write_text("")
+    (app / "installed.json").write_text("{}")
     (app / "bsgen2/quest.py").write_text("import subprocess, sys\np = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
                                          "print('child', p.pid, flush=True)\np.wait()\n")
     p = subprocess.Popen([sys.executable, str(ROOT / "android/linux/boot.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, HOME=str(home)))
@@ -72,6 +76,39 @@ def test_closing_the_window_ends_everything(tmp_path):
     else:
         os.kill(child, signal.SIGKILL)
         raise AssertionError("still running")
+
+
+@pytest.mark.parametrize("left", [["launch.py", "bsgen2/quest.py"], ["launch.py", "bsgen2/quest.py", "installed.json", "replaced/launch.py"], ["installed.json"], []])
+def test_a_download_that_was_cut_off_is_done_again(tmp_path, left):
+    """The window can be closed at any moment, and half an app would never start."""
+    app, boot = tmp_path / "home/bsgen-2", tmp_path / "boot"
+    boot.mkdir()
+    for n in left:
+        (app / n).parent.mkdir(parents=True, exist_ok=True)
+        (app / n).write_text("{}" if n.endswith("json") else "print('old')")
+    (boot / "boot.py").write_text((ROOT / "android/linux/boot.py").read_text())
+    (boot / "getapp.py").write_text("def update(root, say, repair):\n    assert repair\n    (root / 'bsgen2').mkdir(parents=True, exist_ok=True)\n    (root / 'bsgen2/quest.py').write_text('print(\"new\")')\n")
+    p = subprocess.Popen([sys.executable, str(boot / "boot.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, HOME=str(tmp_path / "home")))
+    out = p.stdout.read()
+    p.stdin.close()
+    p.wait(10)
+    assert "new" in out and "old" not in out
+
+
+def test_packages_that_were_cut_off_are_installed_again(tmp_path, monkeypatch, capsys):
+    pip(tmp_path, monkeypatch, [])
+    site = next((tmp_path / ".venv/lib").glob("python*/site-packages"))
+    for n in ("half-1.dist-info/METADATA", "whole-1.dist-info/METADATA", "whole-1.dist-info/RECORD"):
+        (site / n).parent.mkdir(exist_ok=True)
+        (site / n).write_text("")
+    quest.setup()
+    assert not (site / "half-1.dist-info").exists() and (site / "whole-1.dist-info").exists()
+    quest.STAMP.unlink()
+    (site / "pip-26.dist-info/RECORD").unlink()  # pip itself wasn't finished
+    made = []
+    monkeypatch.setattr(quest.subprocess, "run", lambda cmd, **k: made.append(cmd))
+    quest.setup()
+    assert made == [[sys.executable, "-m", "venv", "--clear", str(tmp_path / ".venv")]]
 
 
 def test_linux_is_packed_for_android(tmp_path):

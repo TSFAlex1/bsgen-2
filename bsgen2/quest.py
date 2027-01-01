@@ -36,9 +36,13 @@ class Sorry(Exception):
 
 def install(want):
     """pip says how many bytes of each file it has; together they make one bar."""
-    if not PY.exists():
+    site = "lib/python*/site-packages"
+    if not PY.exists() or not any(VENV.glob(f"{site}/pip-*.dist-info/RECORD")):  # written last, so it's all there
         tell(step="packages", text="Getting Python ready")
-        subprocess.run([sys.executable, "-m", "venv", str(VENV)], check=True)
+        subprocess.run([sys.executable, "-m", "venv", "--clear", str(VENV)], check=True)
+    for half in VENV.glob(f"{site}/*.dist-info"):
+        if not (half / "RECORD").exists():  # the window was closed while this one was unpacked
+            shutil.rmtree(half)
     cmd = [str(PY), "-u", "-m", "pip", "install", "--no-compile", "--no-cache-dir", "--disable-pip-version-check", "--progress-bar", "raw", "--only-binary", ":all:", "--prefer-binary"]
     done, at, last, tail = 0, 0, 0.0, []
     # PyPI's PyTorch for ARM brings several GB for server graphics cards, so it comes from PyTorch's own page

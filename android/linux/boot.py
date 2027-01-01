@@ -36,11 +36,12 @@ if __name__ == "__main__":
     from pip._vendor import certifi  # this Linux comes without a list of trusted certificates
     os.environ.setdefault("SSL_CERT_FILE", certifi.where())
     try:
-        if not (APP / "launch.py").exists() or not (APP / "bsgen2/quest.py").exists():
+        # installed.json is written last and replaced/ is taken away after that, so they tell whether the window was closed halfway
+        if not (APP / "installed.json").exists() or (APP / "replaced").exists() or not (APP / "bsgen2/quest.py").exists():
             sys.path.insert(0, str(Path(__file__).parent))
             import getapp
             tell(step="app", text="Downloading BSGen 2")
-            getapp.update(APP, lambda m: tell(step="app", text=f"Downloading BSGen 2, {m}"), repair=(APP / "installed.json").exists())
+            getapp.update(APP, lambda m: tell(step="app", text=f"Downloading BSGen 2, {m}"), repair=True)
         os.chdir(APP)
         sys.argv = [str(APP / "bsgen2/quest.py")]
         runpy.run_path(sys.argv[0], run_name="__main__")
