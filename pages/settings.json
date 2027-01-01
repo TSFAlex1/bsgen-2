@@ -946,16 +946,16 @@
      "label": "Song title",
      "type": "text",
      "default": "",
-     "help": "Leave empty to read it from the file.",
-     "placeholder": "From the file"
+     "help": "Leave empty to use the one shown with the song.",
+     "placeholder": "As shown with the song"
     },
     {
      "key": "artist",
      "label": "Artist",
      "type": "text",
      "default": "",
-     "help": "Leave empty to read it from the file.",
-     "placeholder": "From the file"
+     "help": "Leave empty to use the one shown with the song.",
+     "placeholder": "As shown with the song"
     },
     {
      "key": "format",
@@ -993,10 +993,10 @@
     },
     {
      "key": "lookup",
-     "label": "Find cover art online",
+     "label": "Find name and cover online",
      "type": "switch",
      "default": true,
-     "help": "Sends the song title and artist to Deezer, Apple and MusicBrainz to find the cover. Off keeps everything on this computer."
+     "help": "Sends the title and artist, as read from the file, to Deezer, Apple and MusicBrainz to find out which song it is. Off keeps everything on this computer."
     },
     {
      "key": "seed",

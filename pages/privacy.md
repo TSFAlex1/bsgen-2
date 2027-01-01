@@ -7,7 +7,7 @@ Songs, maps, replays and models are never uploaded. There is no account, and not
 |---|---|---|
 | PyPI and pytorch.org | First start, and the first time notes follow one sound | Nothing. Packages and a model are downloaded |
 | Hugging Face | First start, and the first step of training | Nothing. Models and a list of maps are downloaded |
-| Deezer, Apple Music, MusicBrainz, Cover Art Archive | Making a map, unless **Find cover art online** is off | Title and artist |
+| Deezer, Apple Music, MusicBrainz, Cover Art Archive | Adding a song or making a map, unless **Find name and cover online** is off | Title and artist |
 | YouTube | Making a map from a link | The link, with your browser's login if you chose one |
 | BeatLeader | The first previews, replay statistics, training the replay model | Which difficulty of which map you look at |
 | BeatLeader | **Maps at your level** | The profile you typed |

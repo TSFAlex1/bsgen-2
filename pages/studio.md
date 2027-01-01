@@ -14,6 +14,17 @@ The Studio has three parts: the song at the top, the difficulties and settings b
 
 The app reads title, artist and cover from the file, finds the [tempo](tempo), and guesses the stars the song suits. All of it can be changed.
 
+### Name, artist and cover
+
+The title and artist come from the file's tags, its name or the YouTube title. Decoration such as "(Official Video)", track numbers and site names is taken off, and "Title - Artist" works as well as "Artist - Title". The app then looks for the song on Deezer, Apple Music and MusicBrainz, and takes one only if the title, the artist and the length fit together.
+
+- **Wrong song or cover?** under the title opens a list of other songs it could be. Pick one, search with other words, or type the names yourself and add your own picture.
+- **Not found for certain** means the names are as the file has them. Look at them before you make the map.
+- A square cover in the file is kept. A picture from a video is only used when there is no real cover.
+- For YouTube links the search runs while the map is made. To fix those, add the song as a file, or set **Song title**, **Artist** and your own cover before you start.
+
+Small, new and very old songs are often in none of these catalogues, and a file named only by its title can match a song of the same name and length.
+
 ## Presets
 
 A preset sets a handful of settings at once. You can still change any of them afterwards.
