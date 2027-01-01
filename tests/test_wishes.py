@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from bsgen import sample, tokens
+from bsgen import hub, sample, tokens
 from bsgen2 import getapp, mend, modes, options, paths, redo, relay, server, style
 from bsgen2.data import catalog
 from test_modes import make, read, song  # noqa: F401
@@ -140,6 +140,7 @@ def test_the_list(monkeypatch):
         asked.append(url)
         return dict(docs=[dict(id=7, name="Somebody", avatar="https://elsewhere.example/a.png", stats=dict(totalMaps=9, totalUpvotes=50)), dict(id=8, name="Nobody", stats=dict(totalMaps=0))])
     monkeypatch.setattr(catalog, "get_json", answer)
+    monkeypatch.setattr(hub, "fetch", lambda *n: pytest.fail("the list must not wait for a model to download"))
     got = web.get("/api/people", params=dict(q="some body", sort="maps")).json()
     assert [p["name"] for p in got["people"]] == ["Somebody"] and not got["more"] and got["people"][0]["pic"] is None  # no pictures from other sites
     assert "q=some+body" in asked[0] and "sort=MAPS" in asked[0]

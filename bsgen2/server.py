@@ -105,18 +105,6 @@ def device_info():
     return out
 
 
-def mappers():
-    from bsgen import hub
-    try:
-        p = hub.map_model()
-        side = p.with_suffix(".json")
-        if side.exists():
-            return [m for m in json.loads(side.read_text()).get("mappers", []) if m and m != "various mappers"]
-        return [m for m in json.loads(hub.base_map().with_suffix(".json").read_text()).get("mappers", []) if m]
-    except Exception:
-        return []
-
-
 @app.get("/api/meta")
 def meta():
     from bsgen import export
@@ -124,23 +112,14 @@ def meta():
                 njs=[export.typical_njs(x / 2) for x in range(0, 33)], device=device_info(), pace=pace.maps(), colab=bool(running.get("colab")))
 
 
-@app.get("/api/mappers")
-def mapper_names():
-    return mappers()
-
-
 @app.get("/api/people")
 def people(q: str = "", page: int = 0, sort: str = "likes"):
     """Mappers on BeatSaver, for the list."""
     from . import style
     try:
-        got = style.people(q, page, sort)
+        return style.people(q, page, sort)
     except Exception:
         raise HTTPException(502, "BeatSaver isn't answering. Is the internet connection working?") from None
-    known = set(mappers())
-    for p in got["people"]:
-        p["known"] = p["name"].strip().lower() in known
-    return got
 
 
 @app.post("/api/people/{who}")
