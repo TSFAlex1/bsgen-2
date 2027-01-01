@@ -14,7 +14,7 @@ from bsgen.bsor import OWNER
 
 from . import getapp, paths, shelf
 
-DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0, phone=False, level_id="")
+DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0, phone=False, level_id="", chip="auto")
 KEEP_DAYS = (0, 7, 30, 90)
 IN_GAME = {".dat", ".json", ".egg", ".ogg", ".wav", ".jpg", ".jpeg", ".png"}
 LEVELS = Path("Beat Saber_Data") / "CustomLevels"
@@ -59,6 +59,8 @@ def put(want):
             raise ValueError(f"This processor has {os.cpu_count()} threads.")
         elif k == "port" and not 1024 <= v <= 65000:
             raise ValueError("Use a port from 1024 to 65000.")
+        elif k == "chip" and v not in ("auto", "always", "never"):
+            raise ValueError("That value doesn't fit this setting.")
         elif k == "uploads_days" and v not in KEEP_DAYS:
             raise ValueError("That value doesn't fit this setting.")
         new[k] = v.strip() if isinstance(v, str) else v

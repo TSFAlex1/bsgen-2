@@ -102,7 +102,7 @@ def device_info():
         pass
     from bsgen import gpu, sample
     if not out["cuda"] and (chip := gpu.said()):
-        out["chip"] = {k: chip.get(k) for k in ("name", "use", "why", "cpu", "gpu")}
+        out["chip"] = {k: chip.get(k) for k in ("name", "use", "why", "cpu", "gpu", "off", "want", "tested", "broken", "log")}
     out["fast_rules"] = sample.NATIVE is not None
     return out
 
@@ -1618,6 +1618,18 @@ def system(sizes: bool = True):
     if step is not None:
         out["training"] = dict(name=next((s["name"] for s in STEPS if s["id"] == train.get("step")), "Training"), left=step if whole is None else whole)
     return out
+
+
+@app.post("/api/gpu")
+def test_gpu():
+    """Tests the headset's graphics chip again."""
+    from bsgen import gpu
+    if not gpu.here():
+        raise HTTPException(404, "This computer has no such chip.")
+    if any(j.state in ("queued", "running") for j in queue.jobs.values()):
+        raise HTTPException(409, "A map is being made. Test the GPU when it's done.")
+    gpu.again()
+    return device_info()
 
 
 # the app itself

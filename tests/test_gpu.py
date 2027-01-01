@@ -91,7 +91,7 @@ def test_the_processor_goes_on_where_the_chip_stopped(monkeypatch):
 
 
 @pytest.mark.parametrize("got, use, why", [(dict(name="A", off=.003, cpu=30, gpu=9), True, ""), (dict(name="A", off=.003, cpu=9, gpu=30), False, "the processor was faster"),
-                                           (dict(name="A", off=2.0, cpu=30, gpu=9), False, "its numbers were off"), (dict(why="no graphics chip"), False, "no graphics chip"), (None, False, "the driver stopped the test (-11)")])
+                                           (dict(name="A", off=2.0, cpu=30, gpu=9), False, "its numbers were off"), (dict(why="no graphics chip"), False, "no graphics chip"), (None, False, "the test stopped (-11) while computing")])
 def test_only_a_chip_that_helps_is_used(tmp_path, monkeypatch, got, use, why):
     (tmp_path / "x").write_text("x")
     monkeypatch.setattr(gpu, "LIB", tmp_path / "x")
@@ -101,12 +101,48 @@ def test_only_a_chip_that_helps_is_used(tmp_path, monkeypatch, got, use, why):
     monkeypatch.delenv("BSGEN2_GPU", raising=False)
     gpu.found.cache_clear()
     runs = []
-    monkeypatch.setattr(gpu.subprocess, "run", lambda *a, **k: runs.append(a) or gpu.subprocess.CompletedProcess(a, 0 if got else -11, "a line\n" + json.dumps(got) if got else "", ""))
+    monkeypatch.setattr(gpu.subprocess, "run", lambda *a, **k: runs.append(a) or gpu.subprocess.CompletedProcess(a, 0 if got else -11, "at computing\n" + (json.dumps(got) if got else ""), "a warning"))
     try:
-        assert gpu.said() is None and gpu.usable() == use and gpu.said()["why"] == why
+        assert not gpu.said()["tested"] and gpu.usable() == use and gpu.said()["why"] == why
         gpu.found.cache_clear()
         assert gpu.usable() == use and len(runs) == 1  # remembered
+        gpu.again()
+        assert len(runs) == 2 and gpu.said()["log"] == "a warning"
+        monkeypatch.setenv("BSGEN2_GPU", "1")
+        assert gpu.usable() == (use or why == gpu.SLOWER) == gpu.said()["use"]  # a wrong or broken one isn't used either way
         monkeypatch.setenv("BSGEN2_GPU", "0")
-        assert not gpu.usable() and gpu.said() is None
+        assert not gpu.usable() and not gpu.said()["use"]
     finally:
         gpu.found.cache_clear()
+
+
+@pytest.fixture
+def quest_app(tmp_path, monkeypatch):
+    (tmp_path / "x").write_text("x")
+    for k, v in dict(LIB=tmp_path / "x", DRIVER=tmp_path / "x", CHIP=str(tmp_path / "kgsl"), _note=lambda: tmp_path / "gpu.json").items():
+        monkeypatch.setattr(gpu, k, v)
+    monkeypatch.delenv("BSGEN2_GPU_SOFTWARE", raising=False)
+    monkeypatch.delenv("BSGEN2_GPU", raising=False)
+    gpu.found.cache_clear()
+    yield tmp_path
+    gpu.found.cache_clear()
+
+
+def test_it_says_when_the_headset_keeps_the_chip_shut(quest_app):
+    assert "doesn't let the app open it (No such file" in gpu.found()["why"] and not gpu.usable()
+
+
+def test_it_says_what_it_was_doing_when_time_ran_out(quest_app, monkeypatch):
+    (quest_app / "kgsl").write_text("")
+
+    def late(cmd, timeout, **k):
+        raise gpu.subprocess.TimeoutExpired(cmd, timeout, b"at loading the model\nat computing\n", b"Mesa said this")
+    monkeypatch.setattr(gpu.subprocess, "run", late)
+    got = gpu.found()
+    assert got["why"] == f"the test took longer than {gpu.WAIT} seconds while computing" and got["log"] == "Mesa said this"
+
+
+def test_a_missing_model_isnt_held_against_the_chip(quest_app, monkeypatch):
+    (quest_app / "kgsl").write_text("")
+    monkeypatch.setattr(gpu.subprocess, "run", lambda cmd, **k: gpu.subprocess.CompletedProcess(cmd, 1, "at loading the model\n", "no internet"))
+    assert not gpu.found()["use"] and not gpu.said()["tested"]

@@ -106,9 +106,8 @@ def models():
 
 def chip():
     """Once: is the headset's graphics chip any faster than its processor? bsgen/gpu.py decides and remembers."""
-    if os.path.exists("/dev/kgsl-3d0"):
-        tell(step="start", text="Testing the headset's graphics chip", part=0)
-        subprocess.run([str(PY), "-c", "from bsgen import gpu; gpu.found()"], cwd=ROOT, timeout=400)
+    tell(step="start", text="Testing the headset's GPU, which happens once", part=0)
+    subprocess.run([str(PY), "-c", "from bsgen import gpu; gpu.found()"], cwd=ROOT, timeout=400)
 
 
 def ask(path, wait=3):

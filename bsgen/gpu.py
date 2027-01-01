@@ -21,7 +21,10 @@ LIB = Path(os.environ.get("BSGEN2_GPU_LIB", HERE / "arm64/_gpu.so"))
 DRIVER = Path(os.environ.get("BSGEN2_GPU_DRIVER", "/opt/bsgen/libvulkan_freedreno.so"))
 FASTER = 1.1  # by how much the chip has to win
 NEAR = 0.06  # how far its answers may be from PyTorch's, as a typical difference in logits
-VERSION = 1
+WAIT = 300  # seconds for the test, most of which Python needs to start
+CHIP = "/dev/kgsl-3d0"
+OFF, SLOWER = "its numbers were off", "the processor was faster"
+VERSION = 2
 _lock = threading.Lock()
 _broken = False
 
@@ -168,30 +171,69 @@ def _key():
     return [VERSION, *(f"{p.stat().st_size}" for p in (LIB, DRIVER)), str(torch.__version__)]
 
 
+def here():
+    """Is this the Quest app? Only it brings the driver."""
+    return LIB.is_file() and DRIVER.is_file()
+
+
+def _shut():
+    """Why the chip can't be opened, or ""."""
+    if os.environ.get("BSGEN2_GPU_SOFTWARE"):
+        return ""
+    try:
+        os.close(os.open(CHIP, os.O_RDWR | os.O_CLOEXEC))
+        return ""
+    except OSError as e:
+        return f"the headset doesn't let the app open it ({e.strerror}, {CHIP})"
+
+
+def _text(x):
+    return x.decode(errors="replace") if isinstance(x, bytes) else x or ""
+
+
+def _try():
+    """The test in a program of its own: what it found, or why it didn't get that far."""
+    if why := _shut():
+        return dict(why=why)
+    env = dict(os.environ, TU_DEBUG=os.environ.get("TU_DEBUG", "startup"))  # Mesa then says what it doesn't like
+    code, out, err = None, "", ""
+    try:
+        p = subprocess.run([sys.executable, "-m", "bsgen.gpu"], cwd=HERE.parent, env=env, capture_output=True, text=True, timeout=WAIT)
+        code, out, err = p.returncode, _text(p.stdout), _text(p.stderr)
+    except subprocess.TimeoutExpired as e:
+        out, err = _text(e.stdout), _text(e.stderr)
+    except OSError as e:
+        return dict(why=str(e)[:200])
+    lines = out.strip().splitlines()
+    got = {}
+    if code == 0 and lines:
+        try:
+            got = json.loads(lines[-1])
+        except ValueError:
+            pass
+    if not got:
+        at = next((x[3:] for x in reversed(lines) if x.startswith("at ")), "starting")
+        if code is not None and at in ("starting", "loading the model"):
+            got["later"] = True  # nothing to do with the chip, a model that isn't there yet for example
+        got.update(why=f"the test took longer than {WAIT} seconds while {at}" if code is None else f"the test stopped ({code}) while {at}")
+    return dict(got, log=err.strip()[-1500:])
+
+
 @functools.lru_cache(1)
 def found():
-    """What the test said: {name, off, cpu, gpu, use, why}, or None where there is no such chip."""
-    if not LIB.is_file() or not DRIVER.is_file() or not (os.environ.get("BSGEN2_GPU_SOFTWARE") or os.path.exists("/dev/kgsl-3d0")):
+    """What the test said: {name, off, cpu, gpu, use, why, log}, or None where there is no such chip."""
+    if not here():
         return None
     with _lock:
-        try:
-            had = json.loads(_note().read_text())
-            if had["key"] == _key():
-                return had
-        except (OSError, ValueError, KeyError):
-            pass
-        got = dict(use=False, name="", why="")
-        try:
-            r = subprocess.run([sys.executable, "-m", "bsgen.gpu"], cwd=HERE.parent, capture_output=True, text=True, timeout=180)
-            got.update(json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else dict(why=f"the driver stopped the test ({r.returncode})"))
-        except subprocess.TimeoutExpired:
-            got["why"] = "the chip didn't answer"
-        except (OSError, ValueError) as e:
-            got["why"] = str(e)[:200]
+        if had := _had():
+            return had
+        got = dict(dict(use=False, name="", why=""), **_try())
         if not got["why"]:
             got["use"] = got["off"] <= NEAR and got["gpu"] * FASTER < got["cpu"]
-            got["why"] = "" if got["use"] else "its numbers were off" if got["off"] > NEAR else "the processor was faster"
+            got["why"] = "" if got["use"] else OFF if got["off"] > NEAR else SLOWER
         got["key"] = _key()
+        if got.get("later"):
+            return got
         try:
             _note().parent.mkdir(parents=True, exist_ok=True)
             _note().write_text(json.dumps(got))
@@ -201,15 +243,43 @@ def found():
         return got
 
 
-def said():
-    """The same without testing: what is known so far, or None."""
-    if not LIB.is_file() or not DRIVER.is_file() or os.environ.get("BSGEN2_GPU") == "0":
-        return None
+def _had():
     try:
         had = json.loads(_note().read_text())
-        return dict(had, use=had["use"] and not _broken) if had["key"] == _key() else None
+        return had if had["key"] == _key() else None
     except (OSError, ValueError, KeyError):
         return None
+
+
+def again():
+    """Tests once more, whatever was known."""
+    global _broken
+    _note().unlink(missing_ok=True)
+    found.cache_clear()
+    _broken = False
+    return found()
+
+
+def _want():
+    """What the person chose: auto, always (also where it is slower) or never."""
+    if (env := os.environ.get("BSGEN2_GPU", "")) in ("0", "1"):
+        return ("never", "always")[int(env)]
+    from bsgen2 import options
+    return options.get()["chip"]
+
+
+def _fits(got, want):
+    return want != "never" and bool(got) and (bool(got.get("use")) or want == "always" and got.get("why") == SLOWER)
+
+
+def said():
+    """The same without testing: what is known so far, or None where there is no such chip. `use`: is it used for maps?"""
+    if not here():
+        return None
+    had, want = _had(), _want()
+    if not had:
+        return dict(use=False, name="", why="", want=want, tested=False)
+    return dict(had, use=_fits(had, want) and not _broken, want=want, tested=True, broken=_broken)
 
 
 def give_up():
@@ -218,14 +288,19 @@ def give_up():
 
 
 def usable():
-    want = os.environ.get("BSGEN2_GPU", "")  # 0: never, 1: also when it is slower
-    return not _broken and want != "0" and (want == "1" or bool((found() or {}).get("use")))
+    want = _want()
+    return not _broken and want != "never" and here() and _fits(found(), want)
 
 
 def main():
     from . import hub, sample
     try:
-        print(json.dumps(test(sample.load_model(hub.map_model(), "cpu"))))
+        print("at loading the model", flush=True)
+        model = sample.load_model(hub.map_model(), "cpu")
+        print("at opening the driver", flush=True)
+        _open()
+        print("at computing", flush=True)
+        print(json.dumps(test(model)))
     except (Unusable, OSError, AttributeError) as e:
         print(json.dumps(dict(why=str(e)[:200])))
 

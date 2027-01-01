@@ -29,7 +29,7 @@ Either way you need about 10 GB of disk, and an NVIDIA card is used by itself wh
 - Closing the window stops everything. Switching to another app doesn't, so a map goes on, unless the headset needs the memory for a game.
 - Files you save land in the headset's Downloads. With a modded Beat Saber, "Add to Beat Saber" puts maps into SongCore's folder.
 - PyTorch itself can't use the headset's graphics chip. The map model's slowest part can, through Vulkan and Mesa's open driver. The first start tests it: it's only used if its answers are right and it's faster than the
-  processor there. More, System says what came out.
+  processor there. The System page says what came out, and lets you choose or test again.
 - Maps take much longer than on a PC with an NVIDIA card. Training isn't practical there: train on a PC and import the model.
 
 How it's built: [android/README.md](android/README.md).

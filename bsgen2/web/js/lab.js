@@ -251,12 +251,33 @@ export async function train(root) {
   await load(); return () => { stop = true; clearTimeout(timer); clearTimeout(planWait); };
 }
 
+// the GPU of a Quest: what the test found, in words, with the choice and the details
+export const gpuName = c => (/Adreno \(TM\) \d+/.exec(c?.name)?.[0] || 'Adreno').replace(' (TM)', '');
+function headsetGpu(d, row) {
+  const c = d.chip, name = gpuName(c), ms = c.gpu && c.cpu ? `One step takes the GPU ${c.gpu} ms and the processor ${c.cpu} ms.` : '';
+  const says = c.broken ? `${name} stopped while a map was made, so the processor makes maps until you start the app again.`
+    : !c.tested ? 'This headset has one. It’s tested before the first map, to see if it’s right and faster than the processor.'
+    : c.use ? `${name} makes the notes${c.cpu > c.gpu ? `, ${(c.cpu / c.gpu).toFixed(1)} times as fast as the processor` : ', because you chose it. The processor would be faster'}. ${ms} Everything else runs on the processor.`
+    : c.want === 'never' ? `${name} isn’t used, because you chose that. ${ms}`
+    : ms ? `${name} was found and it works, but ${c.why}, so the processor makes maps. ${ms}`
+    : `This headset has one, but it couldn’t be used: ${c.why}. The processor makes maps.`;
+  const li = row(c.use, 'GPU', says), again = h('button', {class: 'quiet', onclick: async () => {
+    again.disabled = true; again.textContent = 'Testing, this can take a few minutes';
+    try { li.replaceWith(headsetGpu(await api('gpu', undefined, 'POST'), row)); } catch (e) { oops(e); again.disabled = false; again.textContent = 'Test again'; }
+  }}, 'Test again');
+  const pick = h('div', {class: 'seg2', role: 'group', 'aria-label': 'Use the GPU for maps'}, [['auto', 'Auto'], ['always', 'Always'], ['never', 'Never']].map(([v, t]) => h('button', {'aria-pressed': String(c.want === v), onclick: async () => {
+    try { await api('options', {chip: v}); li.replaceWith(headsetGpu(await api('system?sizes=0'), row)); } catch (e) { oops(e); }
+  }}, t)));
+  li.lastChild.append(h('div', {class: 'row gpu'}, h('span', {class: 'dim'}, 'Use it for maps'), pick, again), c.log || c.tested ? h('details', null, h('summary', null, 'Details of the test'), h('pre', null, [c.name, c.why, ms, c.off != null && `off by ${Number(c.off).toPrecision(2)}`, c.log].filter(Boolean).join('\n'))) : '');
+  return li;
+}
+
 export async function system(root) {
   const d = await api('system'), row = (ok, k, v, fixit) => h('li', {class: ok ? 'good' : 'bad'}, h('i'), h('div', null, h('b', null, k), h('p', null, v), !ok && fixit));
   const cmd = c => h('div', {class: 'cmd'}, h('code', null, c), h('button', {class: 'quiet', onclick: () => navigator.clipboard.writeText(c).then(() => toast('Copied'), () => toast('Couldn’t copy. Select the text instead.', true))}, 'Copy'));
   root.append(head('System', 'What the app found on this computer.'), h('div', {class: 'trio two'},
     h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Health')), h('ul', {class: 'health'},
-      row(d.cuda || d.chip?.use, 'Graphics card', d.cuda ? `${d.name}, ${bytes(d.total)} of memory, ${bytes(d.free)} free` : d.nvidia ? 'There is an NVIDIA card, but this PyTorch was installed without CUDA.' : d.chip?.use ? `${d.chip.name} makes the notes, ${(d.chip.cpu / d.chip.gpu).toFixed(1)} times as fast as the processor here. Everything else runs on the processor.` : d.chip ? `${d.chip.name || 'This headset’s graphics chip'} isn’t used: ${d.chip.cpu ? `${d.chip.why} (${d.chip.gpu} ms a step against ${d.chip.cpu} ms)` : d.chip.why}. Maps are made on the processor.` : 'No NVIDIA card was found. Maps are made on the processor, which takes many times longer.', d.nvidia ? h('div', null, h('p', null, 'Close the app, run this in its folder and start it again:'), cmd(d.platform === 'win32' ? '.venv\\Scripts\\python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128' : '.venv/bin/python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128')) : null),
+      d.chip ? headsetGpu(d, row) : row(d.cuda, 'Graphics card', d.cuda ? `${d.name}, ${bytes(d.total)} of memory, ${bytes(d.free)} free` : d.nvidia ? 'There is an NVIDIA card, but this PyTorch was installed without CUDA.' : 'No NVIDIA card was found. Maps are made on the processor, which takes many times longer.', d.nvidia ? h('div', null, h('p', null, 'Close the app, run this in its folder and start it again:'), cmd(d.platform === 'win32' ? '.venv\\Scripts\\python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128' : '.venv/bin/python -m pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128')) : null),
       row(d.ffmpeg, 'ffmpeg', d.ffmpeg ? 'Found. It reads and writes the audio.' : 'Not found. No song can be read without it.', cmd(d.platform === 'win32' ? 'winget install Gyan.FFmpeg' : d.platform === 'darwin' ? 'brew install ffmpeg' : 'sudo apt install ffmpeg')),
       row(d.fast_rules, 'Fast map rules', d.fast_rules ? 'The compiled playability rules are in use.' : 'Using the slower Python version. Maps come out the same, but take longer.', null),
       row(d.disk_free > 5e9, 'Disk', `${bytes(d.disk_free)} free`, h('p', null, 'Training needs a few gigabytes.')))),
