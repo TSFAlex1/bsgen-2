@@ -207,5 +207,5 @@ def test_the_website_has_the_same_replayer_and_bot():
     from bsgen2 import relay
     player = Path(relay.__file__).resolve().parent.parent / "site/player"
     assert relay.WHO in (player / "index.html").read_text(encoding="utf-8"), "run scripts/site_replayer.py"
-    names = {p.relative_to(relay.HERE) for p in relay.HERE.rglob("*") if p.is_file()}
+    names = {p.relative_to(relay.HERE) for p in relay.HERE.rglob("*") if p.is_file() and not any(map(relay.only_editor, p.relative_to(relay.HERE).parts))}
     assert names == {p.relative_to(player) for p in player.rglob("*") if p.is_file()}

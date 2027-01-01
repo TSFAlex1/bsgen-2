@@ -264,6 +264,25 @@ def encode(ev, t0, cond, beats=CONTEXT + WINDOW):
     return out
 
 
+MIRROR_DIR = np.array([0, 1, 3, 2, 5, 4, 7, 6, 8])
+
+
+def mirror(ev):
+    """The same map in a mirror: hands swapped, columns and cuts flipped."""
+    ev = ev.copy()
+    hand = ev["hand"] < 2
+    ev["hand"][hand] = 1 - ev["hand"][hand]
+    cell = ev["cell"] >= 0
+    ev["cell"][cell] = ev["cell"][cell] // 4 * 4 + 3 - ev["cell"][cell] % 4
+    d = ev["dir"] >= 0
+    ev["dir"][d] = MIRROR_DIR[ev["dir"][d]]
+    for i in np.flatnonzero(ev["kind"] == WALL):
+        x, y, w, h = shape_of(ev["shape"][i])
+        ev["shape"][i] = wall_shape(4 - x - w, y, w, h)
+    ev = ev[(ev["kind"] != WALL) | (ev["shape"] >= 0)]
+    return ev[np.lexsort((ev["shape"], ev["cell"], ev["kind"], ev["hand"], ev["tick"]))]
+
+
 def decode(tokens, t0):
     ev, tick, wall = [], None, None
     for k in tokens:

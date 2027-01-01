@@ -4,6 +4,7 @@ import {wave} from './charts.js';
 import {simpleBar} from './prefs.js';
 import {app as _app, follow, forget} from './app.js';
 import * as many from './batch.js';
+import mapperPick from './mappers.js';
 
 // what simple mode asks instead of stars and settings
 const HARD = [['relaxed', 'Relaxed', ['Easy', 'Normal'], 'For your first weeks in the game.'], ['medium', 'Medium', ['Normal', 'Hard'], 'For players who know the basics.'], ['hard', 'Hard', ['Hard', 'Expert'], 'For players who finish most Hard maps.'],
@@ -128,7 +129,6 @@ export default async function studio(root, app) {
 
   // settings
   const list = h('div', {class: 'groups'}), search = h('input', {type: 'search', id: 'find', placeholder: 'Find a setting', 'aria-label': 'Find a setting', oninput: () => filter()});
-  let mappers = null;
   function control(d) {
     const id = 'set-' + d.key, v = value(d.key), changed = () => S.values[d.key] !== undefined && S.values[d.key] !== d.default;
     const row = h('div', {class: 'set ' + d.type, 'data-find': `${d.label} ${d.help}`.toLowerCase()});
@@ -144,7 +144,7 @@ export default async function studio(root, app) {
     else if (d.type === 'select') body = d.options.length <= 5 ? [h('div', {class: 'seg', role: 'radiogroup', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'radio', name: id, checked: v === o.value, onchange: () => put(o.value)}), h('span', null, o.label))))]
       : [h('select', {id, onchange: e => put(e.target.value)}, d.options.map(o => h('option', {value: o.value, selected: v === o.value}, o.label)))];
     else if (d.type === 'many') body = [h('div', {class: 'toggles', role: 'group', 'aria-label': d.label}, d.options.map(o => h('label', null, h('input', {type: 'checkbox', checked: v.includes(o.value), onchange: e => { const x = d.options.map(q => q.value).filter(q => q === o.value ? e.target.checked : value(d.key).includes(q)); put(x.length ? x : null); }}), h('span', null, o.label))))];
-    else if (d.type === 'mapper') { body = [h('input', {id, type: 'text', list: 'mappers', value: v || '', placeholder: 'Anyone', onchange: e => { const x = e.target.value.trim().toLowerCase(); if (x && mappers && !mappers.includes(x)) { toast('The model doesn’t know that mapper. Pick one from the list.', true); e.target.value = ''; put(''); } else put(x); }}), h('datalist', {id: 'mappers'}, (mappers || []).map(m => h('option', {value: m})))]; }
+    else if (d.type === 'mapper') { body = [mapperPick(id, v, put)]; }
     else body = [h('input', {id, type: d.type === 'number' ? 'number' : 'text', step: 'any', value: v ?? '', placeholder: d.placeholder || '', onchange: e => put(d.type === 'number' ? (e.target.value === '' ? null : +e.target.value) : e.target.value.trim())})];
     row.append(h('div', {class: 'what'}, h('div', null, h('label', {for: id}, d.label), reset), h('p', null, d.help)), h('div', {class: 'how'}, body));
     row.classList.toggle('changed', changed());
@@ -243,6 +243,5 @@ export default async function studio(root, app) {
   root.append(pickFile, coverIn, doneBox, songBox, h('div', {class: 'desk'}, h('div', null, levelsBox, simple ? simpleBar('You have less control over the map: no stars, styles, rules or timing.') : h('section', {class: 'panel'}, h('header', {class: 'withfind'}, h('h2', null, 'Settings'), search), presetsBox, presetNote, list, none)), side), dock);
   drawSong(); drawLevels(); drawGroups(); drawPresets(); summary(); drawJob(app.job); if (S.song?.id) listen();
   if (app.job?.state === 'done') api('jobs/' + app.job.id).catch(e => { if (/isn't in the list/.test(e.message)) forget(app.job); }); // its map may be deleted by now
-  api('mappers').then(m => { mappers = m; const d = $('#mappers', root); d && fill(d, m.map(x => h('option', {value: x}))); }).catch(() => {});
   return () => { app.listeners.delete(drawJob); show3d?.close(); };
 }

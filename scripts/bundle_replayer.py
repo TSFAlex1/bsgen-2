@@ -4,7 +4,7 @@
     (build it the way its Dockerfile does, with these packages as well: mp4-web, gif-web, webp-web; the result is site/build)
     python scripts/bundle_replayer.py path/to/BeatLeader-Replayer
 
-Leaves out the editor, examples, pictures of the stages and other parts a preview never opens. Nothing is changed in the files it keeps.
+Leaves out examples, pictures of the stages and other parts the preview and the map editor never open. Nothing is changed in the files it keeps.
 """
 import re
 import shutil
@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "bsgen2/web_replayer"
-SKIP = re.compile(r"(^|/)(editor[^/]*|examples|env-shots|flags|embed-test\.html|overlay-[^/]*|fixtures|fonts/card)(/|$)|pkg-editor|bsr_editor|oggenc|\.map$|onnx|ort-|\.br$")
+SKIP = re.compile(r"(^|/)(examples|env-shots|flags|embed-test\.html|overlay-[^/]*|fixtures|fonts/card)(/|$)|\.map$|onnx|ort-|\.br$")
 
 
 def main(repo):
@@ -36,7 +36,7 @@ def main(repo):
     (OUT / "SOURCE.md").write_text(f"""BeatLeader's web replayer, https://replayer.beatleader.com
 
 Built from https://github.com/BeatLeader/BeatLeader-Replayer at commit {commit}, licensed GPL-3.0-or-later (see LICENSE).
-The code is unchanged. Files a preview doesn't need were left out by scripts/bundle_replayer.py, which also says how it was built.
+The code is unchanged. Files the preview and the editor don't need were left out by scripts/bundle_replayer.py, which also says how it was built.
 """)
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
     print(f"{size / 1e6:.1f} MB kept, {left / 1e6:.1f} MB left out")

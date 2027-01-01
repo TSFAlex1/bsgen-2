@@ -72,6 +72,8 @@ export default function preview({cover, onstate, bot, onplay, modes = []} = {}) 
     clear() { turn++; name = level = shown = frame = go = null; loaded = false; W = {state: 'none'}; screen.replaceChildren(); },
     seek(t) { if (!this.ready) return; if (!frame) { go = 'still'; next = t; draw(); } else if (loaded) say({type: 'replayx:transport', transport: {time: t}}); else next = t; box.scrollIntoView({behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest'}); },
     close() { turn++; frame = go = null; W = {state: 'none'}; removeEventListener('message', heard); screen.replaceChildren(); },
+    // where the map editor opens this map: BeatLeader's, from the same copy
+    editor(n, l, t) { return W.relay && navigator.gpu ? `${here()}/editor?${new URLSearchParams({mapLink: `${here()}/bsgen/library/${encodeURIComponent(n)}/map.zip`, difficulty: l, mode: 'Standard', ...(t > 0 ? {time: Math.round(t * 1000)} : {})})}` : null; },
     get ready() { return !!(W.relay && navigator.gpu && (!played || W.state === 'ready')); },
   };
 }

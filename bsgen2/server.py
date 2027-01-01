@@ -129,6 +129,30 @@ def mapper_names():
     return mappers()
 
 
+@app.get("/api/people")
+def people(q: str = "", page: int = 0, sort: str = "likes"):
+    """Mappers on BeatSaver, for the list."""
+    from . import style
+    try:
+        got = style.people(q, page, sort)
+    except Exception:
+        raise HTTPException(502, "BeatSaver isn't answering. Is the internet connection working?") from None
+    known = set(mappers())
+    for p in got["people"]:
+        p["known"] = p["name"].strip().lower() in known
+    return got
+
+
+@app.post("/api/people/{who}")
+def know(who: int, what: dict = Body(...)):
+    """Reads a mapper's maps in the background. Ask again to hear how far it is."""
+    from . import style
+    name = str(what.get("name") or "").strip()[:80]
+    if not name or not 0 < who < 10 ** 9:
+        raise HTTPException(400, "Pick a mapper from the list.")
+    return style.ready(who, name)
+
+
 # songs
 
 def tidy(name):
@@ -438,7 +462,8 @@ def rewrite_part(name: str, what: dict = Body(...)):
     from . import redo
     p = on_shelf(name)
     difficulty, rhythm = what.get("difficulty"), what.get("rhythm", "keep")
-    start, end = float(what.get("start", 0)), float(what.get("end", 0))
+    spots = what.get("spots") is True  # only the weak ones, anywhere in the difficulty
+    start, end = (0.0, redo.LONGEST) if spots else (float(what.get("start", 0)), float(what.get("end", 0)))
     if difficulty not in shelf.LEVELS or rhythm not in ("keep", "new") or not (0 <= start < 36000 and 0 < end < 36000):
         raise HTTPException(400, "That part can't be rewritten.")
     if not redo.SHORTEST <= end - start <= redo.LONGEST:
@@ -446,8 +471,26 @@ def rewrite_part(name: str, what: dict = Body(...)):
     if train_running():
         raise HTTPException(409, "Training is using the graphics card. Stop it or wait for it to finish.")
     dev = "cuda" if device_info()["cuda"] else "cpu"
-    part = dict(difficulty=difficulty, start=start, end=end, rhythm=rhythm, variety=min(max(float(what.get("variety", 1)), 0.6), 1.5), drafts=4 if dev == "cuda" else 2, dev=dev)
-    return queue.add(Rewrite(p, part, map_changed, title=f"Part of {name}", levels=1, names=[difficulty], stars=[None], kind="rewrite", map=name, start=start, end=end)).view()
+    part = dict(difficulty=difficulty, start=start, end=end, rhythm=rhythm, variety=min(max(float(what.get("variety", 1)), 0.6), 1.5), drafts=4 if dev == "cuda" or spots else 2, dev=dev, spots=spots)
+    return queue.add(Rewrite(p, part, map_changed, title=f"Weak spots of {name}" if spots else f"Part of {name}", levels=1, names=[difficulty], stars=[None], kind="rewrite", map=name, start=start, end=end)).view()
+
+
+@app.post("/api/library/{name}/edited")
+async def take_edited(name: str, request: Request):
+    """The map as the editor saved it. "Undo" on the map page brings the old one back."""
+    from starlette.concurrency import run_in_threadpool
+
+    from . import redo
+    p = on_shelf(name)
+    not_changing(name)
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > 300_000_000:
+            raise HTTPException(413, "That's too big for a map.")
+    levels = await run_in_threadpool(redo.replace, p, bytes(data))
+    await run_in_threadpool(map_changed, name, levels)
+    return dict(levels=levels)
 
 
 @app.post("/api/library/{name}/undo")

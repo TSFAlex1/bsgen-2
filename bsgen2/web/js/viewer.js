@@ -1,6 +1,7 @@
 import {fill, h, api, oops, toast, clock, fix, tempo, store, star, starHue, icon, I} from './lib.js';
 import preview from './preview.js';
 import rework from './rework.js';
+import edit from './editor.js';
 import {toGame} from './prefs.js';
 import {lines, legend, bars, lanes, cuts, ranges, wave} from './charts.js';
 
@@ -23,7 +24,8 @@ export default async function viewer(root, app, [name, want]) {
 
   // the song with everything worth a look marked on it
   const seek = t => show3d.ready && show3d.seek(t);
-  const redo = rework(name, M, {level: () => L, seek, reload: () => { if (root.isConnected) { leave(); root.replaceChildren(); viewer(root, app, [name, L.name]).then(off => { later = off; }).catch(oops); } }});
+  const redo = rework(name, M, {level: () => L, seek, reload: () => fresh()});
+  const fresh = () => { if (root.isConnected) { leave(); root.replaceChildren(); viewer(root, app, [name, L.name]).then(off => { later = off; }).catch(oops); } }, byHand = t => edit(name, M.title.replace(/ \(AI map\)$/, ''), show3d.editor(name, L.name, t), fresh);
   const marks = h('div', {class: 'marks'}), line = h('div', {class: 'timeline'}, wave(M.wave, {energy: M.bands, seconds: M.seconds, height: 64}), redo.layer, marks);
   let later = null; const leave = () => { show3d.close(); redo.close(); later?.(); later = null; };
 
@@ -59,7 +61,7 @@ export default async function viewer(root, app, [name, want]) {
     const end = L.density[0].length * L.step, tx = L.density[0].map((_, i) => i * L.step), seen = {}; L.problems.forEach(p => seen[p.kind] = (seen[p.kind] || 0) + 1);
     let kind = ''; const list = h('ol', {class: 'problems'}), chips = h('div', {class: 'chips'});
     const drawP = () => { fill(chips, ...[['', L.problems.length], ...Object.entries(seen)].map(([k, n]) => h('button', {'aria-pressed': String(kind === k), onclick: () => { kind = k; drawP(); }}, k ? KIND[k] || k : 'All', h('b', null, n))));
-      fill(list, ...L.problems.filter(p => !kind || p.kind === kind).map(p => { const row = [h('time', null, clock(p.time)), h('i', {class: p.level}), h('span', null, h('b', null, KIND[p.kind] || p.kind), p.text)]; return h('li', null, show3d.ready ? h('button', {onclick: () => show3d.seek(Math.max(p.time - 2, 0))}, row) : h('div', null, row)); })); };
+      fill(list, ...L.problems.filter(p => !kind || p.kind === kind).map(p => { const row = [h('time', null, clock(p.time)), h('i', {class: p.level}), h('span', null, h('b', null, KIND[p.kind] || p.kind), p.text)]; return h('li', null, show3d.ready ? h('button', {onclick: () => show3d.seek(Math.max(p.time - 2, 0))}, row) : h('div', null, row), h('button', {class: 'quiet', title: 'Open the editor here', onclick: () => byHand(Math.max(p.time - 1, 0))}, 'Edit')); })); };
     redrawProblems = drawP;
     drawP();
     const human = L.metrics.filter(x => 'ok' in x), D = M.details || {}, R = D.request;
@@ -70,7 +72,7 @@ export default async function viewer(root, app, [name, want]) {
       h('div', {class: 'stack'},
         panel('Density', 'Notes a second for each hand.', legend([['Left hand', RED], ['Right hand', BLUE]]), lines([{name: 'Left hand', color: RED, x: tx, y: L.density[0]}, {name: 'Right hand', color: BLUE, x: tx, y: L.density[1]}], {xFmt: clock})),
         L.critic.some(c => c.n > 1) && panel('Critic', 'How human each phrase reads to it. The gap is what choosing between drafts gained.', legend([['Draft kept', 'var(--violet)'], ['Average draft', 'var(--dim)']]), lines([{name: 'Draft kept', color: 'var(--violet)', x: L.critic.map(c => c.time ?? c.beat * 60 / M.bpm), y: L.critic.map(c => c.best)}, {name: 'Average draft', color: 'var(--dim)', x: L.critic.map(c => c.time ?? c.beat * 60 / M.bpm), y: L.critic.map(c => c.mean)}], {xFmt: clock, yMin: null, height: 170})),
-        panel('Worth a look', L.problems.length ? 'Each one jumps the preview to two seconds before it.' : null, L.problems.length ? [chips, list] : h('p', {class: 'dim'}, 'Nothing a playtester would point at.'))),
+        panel('Worth a look', L.problems.length ? 'Each one jumps the preview to two seconds before it.' : null, L.problems.length ? [chips, list, M.changeable && h('div', {class: 'row'}, h('button', {class: 'quiet', title: 'Writes a few beats again where a hand resets by surprise, hands meet, a note is hidden or a cut runs into a bomb. Only what plays better is kept.', onclick: redo.fix}, 'Fix weak spots'))] : h('p', {class: 'dim'}, 'Nothing a playtester would point at.'))),
       panel('Where notes sit', null, h('div', {class: 'pair'}, ['Left', 'Right'].map((n, i) => h('div', null, h('h3', null, `${n} hand`), lanes(L.grid[i], i ? BLUE : RED))))),
       panel('Cut directions', null, h('div', {class: 'pair'}, ['Left', 'Right'].map((n, i) => h('div', null, h('h3', null, `${n} hand`), cuts(L.cuts[i], i ? BLUE : RED))))),
       panel('Swing speed', 'Swings by speed, as the BPM of a one-hand stream.', bars(L.speed, L.speed.map((_, i) => i * 20), {every: 3, unit: ' eBPM'})),
@@ -78,7 +80,7 @@ export default async function viewer(root, app, [name, want]) {
       D.models && panel('How it was made', D.took ? `In ${clock(D.took)}.` : null, h('dl', {class: 'plan'}, [['Map model', D.models.map], ['Rhythm model', D.models.rhythm], ['Critic', ['bsgen 1.5', 'off'].includes(D.models.critic) ? 'Off' : D.models.critic], ['Seed', D.seed], ['Hits on a sound', m.on_sound ? Math.round(m.on_sound.value * 100) + '%' : null], ['Drafts per phrase', D.settings?.candidates], ['Lights for', D.scene]].filter(x => x[1] != null).map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, String(v).split(/[\\/]/).slice(-2).join('/'))))),
         R && h('div', {class: 'row'}, h('button', {class: 'quiet', onclick: () => { store.set('settings', R.settings || {}); const all = app.meta.difficulties.map(d => ({name: d.name, on: false, stars: d.stars, njs: null, offset: null})); (R.levels || []).forEach(l => { const i = all.findIndex(x => x.name === l.name); if (i >= 0) all[i] = {...all[i], ...l, stars: l.stars ?? all[i].stars, auto: l.stars == null, on: true}; }); store.set('levels', all); store.set('preset', null); app.go('studio'); toast('Settings copied to the studio'); }}, 'Use these settings again'))));
   }
-  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
+  fill(root, h('header', {class: 'pagehead'}, h('img', {src: `api/library/${at}/cover`, alt: '', onerror: e => e.target.remove()}), h('div', {class: 'grow'}, h('h1', null, M.title.replace(/ \(AI map\)$/, '')), h('p', null, M.artist || 'Unknown artist')), tabs, h('button', {class: 'quiet', title: 'Move, turn, add or delete single notes', onclick: () => byHand(0)}, 'Edit'), toGame(name, app), h('a', {class: 'button', href: `api/library/${at}/zip`, download: ''}, icon(I.down, 16), 'Zip')),
     h('div', {class: 'front'}, show3d.box, h('div', {class: 'song-line'}, line)), tiles, body);
   show(L);
   return leave;

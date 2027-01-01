@@ -3,3 +3,5 @@
 *.safetensors binary
 *.pyd binary
 *.so binary
+# the website and its videos are no part of the app, so downloads of the app go without them
+site export-ignore

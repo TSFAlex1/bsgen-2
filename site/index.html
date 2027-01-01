@@ -72,6 +72,7 @@
       <div class="say">
         <h2>Set the stars, or let the song decide</h2>
         <p>Pick up to five difficulties. Auto takes the stars people would map the song at. About 50 settings cover style, patterns, rhythm and lights, and presets set them for you.</p>
+        <p>Or pick any mapper from BeatSaver’s list. The app reads their best liked maps in a few seconds and leans towards their habits, without copying their maps.</p>
         <p>Add one file, many, or a YouTube playlist.</p>
       </div>
       <img src="shots/studio.webp" width="1440" height="960" loading="lazy" alt="The studio page with a song, five difficulties on automatic stars and the settings">
@@ -101,7 +102,15 @@
     </article>
     <article class="feat">
       <div class="say">
-        <h2>Train it on the mappers you like</h2>
+        <h2>Move single notes yourself</h2>
+        <p>“Edit” opens BeatLeader’s map editor inside the app, at the place you were looking at. Save, and the map in your library is the new one.</p>
+        <p>Another button finds the spots that play badly and writes just those again.</p>
+      </div>
+      <img src="shots/editor.webp" width="1440" height="960" loading="lazy" alt="BeatLeader’s editor inside the app, with a finished map open">
+    </article>
+    <article class="feat">
+      <div class="say">
+        <h2>Train it on the maps you like</h2>
         <p>Choose the human maps it learns from by mapper, rank, style or stars. One button runs every step, and you can pause it.</p>
         <p>Your model is tested against bsgen 1.5.3 on songs it hasn’t seen, so you know if it got better.</p>
       </div>
@@ -165,7 +174,9 @@
         <tr><th scope="row">Pick the star level</th><td class="yes">Yes, or automatic</td><td class="yes">Yes</td><td>By difficulty name</td></tr>
         <tr><th scope="row">Game modes</th><td>Standard, One Saber, No Arrows, 90°, 360°</td><td>Standard</td><td>Standard, One Saber, 90°</td></tr>
         <tr><th scope="row">Arcs and chains</th><td class="yes">Yes</td><td class="yes">Yes</td><td>Not listed</td></tr>
+        <tr><th scope="row">Map like a chosen mapper</th><td class="yes">Anyone on BeatSaver</td><td>Mappers its model knows</td><td>Not listed</td></tr>
         <tr><th scope="row">Rewrite one part</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
+        <tr><th scope="row">Edit single notes</th><td class="yes">Yes, in BeatLeader’s editor</td><td>Not listed</td><td>Not listed</td></tr>
         <tr class="group"><th colspan="4" scope="colgroup">After it’s made</th></tr>
         <tr><th scope="row">Preview in the app</th><td class="yes">Yes</td><td>Not listed</td><td>Not listed</td></tr>
         <tr><th scope="row">Ranking criteria check</th><td class="yes">BeatLeader and ScoreSaber</td><td>Not listed</td><td>Not listed</td></tr>
@@ -183,9 +194,11 @@
   <div class="wrap">
     <div class="how">
       <h2>Download</h2>
-      <p>Open a terminal where you want the app to live, paste this, press Enter. The first start installs what it needs and then opens the app in your browser.</p>
+      <p>On Windows, one file sets everything up. The first start downloads what it needs, which can take a while, and then opens the app in your browser.</p>
+      <a class="btn" href="BSGen-2-Setup.exe" download>Download for Windows</a>
+      <p class="fine">13 MB, for Windows 10 and 11. It isn’t signed, so Windows may say it protected your PC. Choose More info, then Run anyway.</p>
       <dl class="needs">
-        <div><dt>Needs</dt><dd id="needs">Git and Python 3.10 or newer</dd></div>
+        <div><dt>Needs</dt><dd id="needs">Nothing else with the Windows installer. Git and Python 3.10 or newer with the terminal.</dd></div>
         <div><dt>Disk</dt><dd>About 10 GB</dd></div>
         <div><dt>Graphics card</dt><dd>NVIDIA, used by itself. Without one it still works, slower.</dd></div>
         <div><dt>Price</dt><dd>Free</dd></div>
@@ -195,6 +208,8 @@
       <a class="btn line" href="https://colab.research.google.com/github/TSFAlex1/bsgen-2/blob/claude/dazzling-babbage-2qdcn5/BSGen2.ipynb">Open in Google Colab</a>
     </div>
     <div class="term">
+      <h3>Or use the terminal</h3>
+      <p>Open one where you want the app to live, paste this and press Enter.</p>
       <div class="tabs" role="tablist" aria-label="Your system">
         <button role="tab" id="tab-win" aria-controls="pane-win" aria-selected="true">Windows</button>
         <button role="tab" id="tab-lin" aria-controls="pane-lin" aria-selected="false" tabindex="-1">Linux</button>
@@ -269,7 +284,7 @@ cd bsgen-blood
       <details><summary>What does it send over the internet?</summary><p>Your songs and maps stay on your computer. It downloads the models once, asks music sites for cover art by title and artist (you can turn that off), and gets the preview’s stages from BeatLeader. The About page in the app lists everything.</p></details>
       <details><summary>May I share the maps?</summary><p>Only publish maps of songs you’re allowed to share. Maps carry “AI-generated” in the mapper’s name, so players know.</p></details>
       <details><summary>Is there a Mac version?</summary><p>It hasn’t been tested on a Mac.</p></details>
-      <details><summary>How do I update or remove it?</summary><p>Updates are under More, About in the app. To remove it, delete the bsgen-2 folder. Your maps are in its workspace folder, so keep those first.</p></details>
+      <details><summary>How do I update or remove it?</summary><p>Updates are under More, About in the app. If you used the installer, remove it under Apps in Windows’ settings. It asks before deleting your maps. Otherwise delete the bsgen-2 folder, and keep the workspace folder in it first: your maps are there.</p></details>
     </div>
   </div>
 </section>

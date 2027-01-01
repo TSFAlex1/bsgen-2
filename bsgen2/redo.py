@@ -5,9 +5,11 @@ meets the old one, a cut of the new part goes if the hand would have to reset fo
 """
 import contextlib
 import hashlib
+import io
 import json
 import shutil
 import time
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +82,60 @@ def undo(path):
     return changed(now, was)
 
 
+BIGGEST = 500_000_000  # bytes unpacked
+
+
+def replace(path, data, log=lambda m: None):
+    """Takes a map back from the editor. Returns the Standard difficulties whose notes, bombs, walls, arcs or chains are different now."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if len(z.infolist()) > 500 or sum(i.file_size for i in z.infolist()) > BIGGEST:
+                raise ValueError("That's too big for a map.")
+            if any(n.startswith(("/", "\\")) or ".." in n.replace("\\", "/").split("/") or ":" in n for n in z.namelist()):
+                raise ValueError("That zip has files outside its own folder.")
+            new, info = played(z), beatmap.read_info(z)
+            beatmap._member(z, info.audio_file)
+            files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
+    except (zipfile.BadZipFile, beatmap.MapError, KeyError, ValueError) as e:
+        raise ValueError(f"The edited map couldn't be read, so yours is as it was. {e}") from None
+    if not new:
+        raise ValueError("The edited map has no Standard difficulty left, so yours is as it was.")
+    with beatmap.open_map(path) as z:
+        old = played(z)
+    levels = [n for n in new | old if new.get(n) != old.get(n)]
+    side = Path(path).with_suffix("") / "details.json"
+    with change(path):
+        extra = [m for m, made in modes.here(modes.info_of(modes.unpack(path))[1]).items() if made] if levels and old else []
+        modes.pack(path, files)
+        if extra:
+            modes.put(path, extra, log)
+        if side.exists() and levels:
+            details = json.loads(side.read_text(encoding="utf-8"))
+            from bsgen import rating
+            with beatmap.open_map(path) as z:
+                info = beatmap.read_info(z)
+                for lv in details.get("levels", []):
+                    if lv["difficulty"] in levels and lv["difficulty"] in new:
+                        d = beatmap.read_difficulty(z, info, "Standard", lv["difficulty"])
+                        est = rating.estimate(d.notes, d.njs, d.notes["time"]) if len(d.notes) > 20 else None
+                        lv["est"] = est and round(est[0], 1)
+            details.setdefault("edits", []).append(dict(levels=levels, at=round(time.time())))
+            side.write_text(json.dumps(details), encoding="utf-8")
+    return levels
+
+
+def played(z):
+    """{Standard difficulty: what there is to play in it}, to tell whether two versions of a map differ for a player."""
+    info, out = beatmap.read_info(z), {}
+    for m in info.difficulties:
+        if m["characteristic"].lower() != "standard":
+            continue
+        d = beatmap.read_difficulty(z, info, "Standard", m["difficulty"])
+        rows = [sorted(tuple(round(float(v), 3) for k, v in zip(x.dtype.names, r) if k != "time") for r in x) for x in (d.notes, d.bombs, d.walls, d.arcs, d.chains)]
+        out[m["difficulty"]] = (rows, float(d.njs or 0))
+    return out
+
+
 def switch(path, want, log=lambda m: None):
     """Gives a map these extra game modes, and takes away others that were made here."""
     with change(path):
@@ -117,15 +173,16 @@ def join(notes, new, arcs, chains, bombs, fresh):
         notes, new, lost = np.delete(notes, out), np.delete(new, out), lost + len(out)
 
 
-def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, drafts=4, seed=None, dev="cpu", log=print, progress=None, check=lambda: None):
-    """Maps `start` to `end` (seconds) of one Standard difficulty again. `rhythm`: "keep" the hits, or write a "new" one."""
+def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, drafts=4, seed=None, dev="cpu", log=print, progress=None, check=lambda: None, spots=False):
+    """Maps `start` to `end` (seconds) of one Standard difficulty again. `rhythm`: "keep" the hits, or write a "new" one.
+    `spots`: only its weak spots, wherever they are (see mend.py)."""
     import torch
 
     from bsgen import hub, labeler, pattern, rating, sample, songstars, tokens
     from bsgen import rhythm as rhythms
     from bsgen.tokens import CONTEXT, TICKS, WINDOW
 
-    from . import playtest, ranked
+    from . import mend, playtest, ranked, style
     from .data.prepare import swings_for
     path = Path(path)
     files = modes.unpack(path)
@@ -143,13 +200,15 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
     if np.any((d.notes["line"] < 0) | (d.notes["line"] > 3) | (d.notes["layer"] < 0) | (d.notes["layer"] > 2) | (d.notes["cut_dir"] > 8)) or b"ustomData" in files[levels[difficulty]].replace(b'"customData":{}', b""):
         raise ValueError("This difficulty uses mods, which would be lost. Only plain maps can be rewritten.")
     seconds = len(y) / sr
+    if spots:
+        start, end, rhythm = 0.0, seconds, "keep"
     start, end = max(float(start), 0.0), min(float(end), seconds)
     if not end - start >= SHORTEST:
         raise ValueError("Pick a part of at least a second.")
-    if end - start > LONGEST:
+    if end - start > LONGEST and not spots:
         raise ValueError("Pick a part of at most two minutes.")
     seed = int(np.random.default_rng().integers(1_000_000)) if seed is None else int(seed)
-    log(f"rewriting {start:.1f}-{end:.1f} s of {difficulty}, seed {seed}")
+    log(f"looking for weak spots in {difficulty}, seed {seed}" if spots else f"rewriting {start:.1f}-{end:.1f} s of {difficulty}, seed {seed}")
     # everything on a grid whose beat 0 is on a beat of the song
     d.notes = d.notes[labeler.order(d.notes)]
     offset = beatmap.grid_offset(d.notes["beat"])[0] if len(d.notes) else 0.0
@@ -176,7 +235,8 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
     past = details.get("settings", {})
     objects = (tokens.OBJ_WALLS if len(d.walls) else 0) | (tokens.OBJ_BOMBS if len(d.bombs) else 0) | (tokens.OBJ_ARCS if len(d.arcs) else 0)
     styles = {k: float(w or 1) for k, _, w in (p.partition("=") for p in (past.get("style") or "").split(",") if p)} or None
-    controls = dict(njs=d.njs or None, objects=objects, mapper=past.get("mapper") if past.get("mapper") in getattr(model, "mappers", ()) else None,
+    told, leaning, _ = style.steering(past.get("mapper"), getattr(model, "mappers", ()), past.get("mapper_strength", 1.0), fetch=False)
+    controls = dict(njs=d.njs or None, objects=objects, mapper=told,
                     amounts=dict(chains=2 if len(d.chains) else 0))
     plan = (0, None)
     if getattr(model, "pattern", False):
@@ -186,25 +246,37 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
     tester = playtest.Picker(grid_times, 0.0, d.njs or 18.0, stars)
     strict = None if past.get("surprise_resets") else meaning.Strict(float(np.median(np.diff(grid_times))) / TICKS)
     gen, rng = torch.Generator(device=dev).manual_seed(seed), np.random.default_rng(seed)
-    before, at = ev[ev["tick"] < a * TICKS], a
-    while at < b:
-        check()
-        out, _ = sample.generate(model, logmel, fps, grid_times, 0.0, min(b, at + WINDOW) + 2, stars, 1.5, min(temp * variety, 1.4), top_p, dev=dev, candidates=drafts,
-                                 judge=tester, controls=controls, styles=styles, max_loop=16, dry=1.0, xtc=0.3, turn=2.5, times=ticks, pattern=plan, repeat=4.0,
-                                 copy_notes=0.0, gen=gen, rng=rng, floor=sample.xtc_floor(stars), top=sample.top_bias(stars), fast=stars, strict=strict, begin=(before, at - CONTEXT))
-        before = out[out["tick"] < b * TICKS]
-        at += WINDOW
-        if progress:
-            progress(difficulty, min(at, b) - a, b - a)
-    fresh = before[before["tick"] >= a * TICKS]
+
+    def write(before, at, to, judge, turn=0):
+        """Beats `at` to `to`, at most 32 of them, after the events before."""
+        return sample.generate(model, logmel, fps, grid_times, 0.0, to + 2, stars, 1.5, min(temp * variety, 1.4), top_p, dev=dev, candidates=drafts,
+                               judge=judge, controls=controls, styles=styles, max_loop=16, dry=1.0, xtc=0.3, turn=2.5, times=ticks, pattern=plan, repeat=4.0,
+                               copy_notes=0.0, gen=gen, rng=rng, floor=sample.xtc_floor(stars), top=sample.top_bias(stars), fast=stars, strict=strict, hooks=(leaning,) if leaning else (), begin=(before, at - CONTEXT))[0]
+    if spots:
+        all_, parts, gone, left = mend.mend(ev, write, grid_times, 0.0, d.njs or 18.0, n_beats, bool(strict), check=check, progress=progress and (lambda i, n: progress(difficulty, i, n)))
+        log(mend.said(parts, gone, left))
+        if not parts:
+            return dict(seed=seed, notes=len(d.notes), spots=0, left=left)
+    else:
+        before, at, parts = ev[ev["tick"] < a * TICKS], a, [(a, b)]
+        while at < b:
+            check()
+            out = write(before, at, min(b, at + WINDOW), tester)
+            before = out[out["tick"] < b * TICKS]
+            at += WINDOW
+            if progress:
+                progress(difficulty, min(at, b) - a, b - a)
+        all_ = np.concatenate([before, ev[ev["tick"] >= b * TICKS]])
+    some = lambda f: np.logical_or.reduce([f(x + offset - 1e-3, y + offset - 1e-3) for x, y in parts])
+    inside = lambda x, k="beat": some(lambda lo, hi: (x[k] >= lo) & (x[k] < hi))
+    apart = lambda x: ~some(lambda lo, hi: (x["tail_beat"] >= lo) & (x["beat"] < hi))
+    fresh = all_[np.logical_or.reduce([(all_["tick"] >= x * TICKS) & (all_["tick"] < y * TICKS) for x, y in parts])]
     bombs, walls, _ = tokens.to_objects(fresh, offset)
-    lo, hi = a + offset - 1e-3, b + offset - 1e-3
-    inside = lambda x: (x["beat"] >= lo) & (x["beat"] < hi)
-    apart = lambda x: (x["tail_beat"] < lo) | (x["beat"] >= hi)
-    walls["duration"] = np.minimum(walls["duration"], hi - walls["beat"])
-    all_ = np.concatenate([before, ev[ev["tick"] >= b * TICKS]])
+    for x, y in parts:
+        here = (walls["beat"] >= x + offset - 1e-3) & (walls["beat"] < y + offset - 1e-3)
+        walls["duration"][here] = np.minimum(walls["duration"][here], y + offset - 1e-3 - walls["beat"][here])
     arcs = tokens.to_objects(all_, offset)[2]
-    arcs = arcs[(arcs["tail_beat"] >= lo) & (arcs["tail_beat"] < hi)]
+    arcs = arcs[inside(arcs, "tail_beat")]
     chains = tokens.to_chains(fresh, offset, d.tempo.to_seconds, bombs, walls, seed) if len(d.chains) else d.chains[:0]
     added = np.zeros(int(np.sum(fresh["kind"] == tokens.NOTE)), d.notes.dtype)
     got = tokens.to_notes(fresh, offset)
@@ -248,7 +320,7 @@ def rewrite(path, difficulty, start, end, model, rhythm="keep", variety=1.0, dra
             for lv in details.get("levels", []):
                 if lv["difficulty"] == difficulty:
                     lv["est"], lv["fixes"] = est and round(est[0], 1), list(dict.fromkeys((lv.get("fixes") or []) + fixes))
-            details.setdefault("rewrites", []).append(dict(difficulty=difficulty, start=round(start, 2), end=round(end, 2), rhythm=rhythm, seed=seed, at=round(time.time())))
+            details.setdefault("rewrites", []).append(dict(difficulty=difficulty, start=round(start, 2), end=round(end, 2), rhythm=rhythm, **(dict(spots=len(parts)) if spots else {}), seed=seed, at=round(time.time())))
             side.write_text(json.dumps(details), encoding="utf-8")
     log(f"{difficulty}: {int(new.sum())} notes written where {int(inside(d.notes).sum())} were" + (f", now about {est[0]:.1f}★" if est else ""))
-    return path
+    return dict(seed=seed, notes=len(notes), spots=len(parts), left=left) if spots else path

@@ -35,6 +35,26 @@ def sees_card():
     return subprocess.run([str(PY), "-c", "import torch, sys; sys.exit(not torch.cuda.is_available())"], cwd=ROOT).returncode == 0
 
 
+def has_runtime():
+    import ctypes
+    try:
+        return all(ctypes.WinDLL(f"{n}.dll") for n in ("msvcp140", "vcruntime140_1", "vcruntime140_threads"))
+    except OSError:
+        return False
+
+
+def install_runtime():
+    """PyTorch needs Microsoft's C++ runtime, which a fresh Windows doesn't have. It goes in .venv, where PyTorch looks for it, so nobody needs admin rights."""
+    print("\nAdding Microsoft's C++ runtime, which PyTorch needs.", flush=True)
+    there = VENV / "Library/bin"
+    if run(PY, "-m", "pip", "install", "msvc-runtime", check=False):
+        there.mkdir(parents=True, exist_ok=True)
+        for f in (VENV / "Scripts").glob("*140*.dll"):
+            (there / f.name).write_bytes(f.read_bytes())
+    else:
+        print("That didn't work. If PyTorch doesn't start, install it from https://aka.ms/vs/17/release/vc_redist.x64.exe", flush=True)
+
+
 def install_torch():
     if nvidia():
         for tag in CUDA:
@@ -58,6 +78,8 @@ def setup():
     if not PY.exists():
         run(sys.executable, "-m", "venv", VENV)
         run(PY, "-m", "pip", "install", "--upgrade", "pip")
+    if os.name == "nt" and not (VENV / "Library/bin/msvcp140.dll").exists() and not has_runtime():
+        install_runtime()
     has = subprocess.run([str(PY), "-c", "import torch"], capture_output=True).returncode == 0
     if not has or (nvidia() and not sees_card()):
         install_torch()
@@ -89,7 +111,7 @@ if __name__ == "__main__":
     try:
         main()
     except SystemExit as e:
-        if e.code and os.name == "nt" and os.environ.get("BSGEN2_RESTARTED"):  # its window would close before anybody could read why
+        if e.code and os.name == "nt" and (os.environ.get("BSGEN2_RESTARTED") or (ROOT / "installed.json").exists()):  # its window would close before anybody could read why
             if isinstance(e.code, str):
                 print(e.code)
             input("\nThe app didn't start. Press Enter to close this window.")

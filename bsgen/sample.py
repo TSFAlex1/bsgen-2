@@ -1564,7 +1564,7 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
              dev="cuda", log=None, candidates=1, controls=None, styles=None, max_loop=MAX_LOOP, dry=0.0, xtc=0.0,
              min_p=0.0, arc_boost=0.0, arc_rate=0.0, walls=None, hooks=(), gen=None, rng=None, progress=None,
              turn=TURN_PENALTY, turn_rate=TURN_RATE, typical_ratings=True, music_fit=False, off_grid=0.0, repeat=0.0,
-             copy_notes=0.0, steady=True, use_plan=True, plan_cfg=PLAN_CFG, hold=HOLD, times=None, floor=None, top=None, fast=None,
+             copy_notes=0.0, mirrored=None, steady=True, use_plan=True, plan_cfg=PLAN_CFG, hold=HOLD, times=None, floor=None, top=None, fast=None,
              pattern=None, judge=None, begin=None, strict=None):
     """`begin`, (events, beat), writes one window at that beat as the continuation of a map that is already there.
     `strict`, a bsgen2.meaning.Strict, only lets a hand reset where bombs show it."""
@@ -1637,7 +1637,7 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
     swings = getattr(model, "swings", True)
     last_note = 0
     flux = song_flux(logmel) if music_fit or off_grid else None
-    families = {}
+    families, returns = {}, Returns(MIRRORED if mirrored is None else mirrored, gen.initial_seed() % 2 ** 32 if gen is not None else 0)
     starts = range(1 - CONTEXT, n_beats - 2, WINDOW)
     if begin is not None:
         ev, starts = begin[0][begin[0]["tick"] < (begin[1] + CONTEXT) * TICKS], [begin[1]]
@@ -1657,8 +1657,9 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
                  overview_rel(bar, b))
         have = ev["tick"][ev["kind"] == NOTE]
         lo = int(have.min()) // TICKS if len(have) else None
+        cp = copy_hook(ev, b, logmel, fps, beat_times, offset, copy_notes, returns) if copy_notes else None
         if getattr(model, "memory", False):
-            audio += memory_input(ev, lo, b, logmel, fps, beat_times, offset, pb)
+            audio += memory_input(tokens.mirror(ev) if cp and cp.flipped else ev, lo, b, logmel, fps, beat_times, offset, pb)
         if getattr(model, "hits", False):
             audio += (hit_roll(times, t0),)
         if getattr(model, "pattern", False):
@@ -1673,7 +1674,6 @@ def generate(model, logmel, fps, beat_times, offset, n_beats, stars, cfg=1.5, te
         window_hooks = tuple(hooks) + ((off_grid_hook(t0, flux, fps, beat_times, offset, off_grid, "cpu"),) if off_grid else ())
         rep = repeat_hook(ev, b, logmel, fps, beat_times, offset, repeat, "cpu", families) if repeat else None
         window_hooks += (rep,) if rep else ()
-        cp = copy_hook(ev, b, logmel, fps, beat_times, offset, copy_notes) if copy_notes else None
         window_hooks += (cp,) if cp else ()
         if "chains" in steer:
             window_hooks += (chain_hook(amount_push(int(np.sum(ev["kind"] == CHAIN)), int(np.sum(ev["kind"] == NOTE)),
@@ -1877,7 +1877,40 @@ STRAIGHT, TRIPLET = 0, 1
 
 
 COPY_BLOCK = 8
-def copy_hook(ev, b, logmel, fps, beat_times, offset, amount):
+# People bring a part of the song back with the same notes about as often as with the notes in a mirror, and hardly ever change between the two
+# within a part. (1,031 returning blocks in maps of 74 mappers: 23% each, and 1 in 80 changes from one to the other.)
+MIRRORED = 0.5
+SAME_PLACE = 0.06  # how much less alike the place the last block came from may be to go on from there
+
+
+class Returns:
+    """Where the blocks written so far came back from, so a part returns as a whole."""
+
+    def __init__(self, mirrored=MIRRORED, seed=0):
+        self.share, self.rng = mirrored, np.random.default_rng(seed)
+        self.lag, self.flip, self.at, self.blocks = None, False, None, [0, 0]
+
+    def pick(self, prints, first, s0, lo):
+        """(earlier beat, how alike, whether to mirror it) for the block at beat s0."""
+        m, sim = best_match(prints, first, s0, lo)
+        if m is None or sim < REPEAT_SIM[0]:
+            self.lag = None
+            return None, 0.0, False
+        if self.lag is not None and self.at == s0 - COPY_BLOCK and s0 - self.lag >= lo:
+            a, b = (prints[x - first:x - first + MEM_BEATS].ravel() for x in (s0, s0 - self.lag))
+            on = float(a @ b / np.sqrt((a @ a + 1e-6) * (b @ b + 1e-6)))
+            if on >= max(sim - SAME_PLACE, REPEAT_SIM[0]):
+                m, sim = s0 - self.lag, on
+        if self.lag != s0 - m or self.at != s0 - COPY_BLOCK:
+            n = sum(self.blocks)  # the one that is behind its share
+            self.flip = self.share > 0 and (self.share >= 1 or (self.rng.random() < self.share if not n else self.blocks[1] < self.share * n))
+        self.lag, self.at = s0 - m, s0
+        self.blocks[self.flip] += 1
+        return m, sim, bool(self.flip)
+
+
+def copy_hook(ev, b, logmel, fps, beat_times, offset, amount, returns=None):
+    """Pushes the notes of the earlier part this one sounds like, or their mirror image. `.flipped` says which for the first block."""
     have = ev["tick"][ev["kind"] == NOTE]
     if not len(have):
         return None
@@ -1885,14 +1918,16 @@ def copy_hook(ev, b, logmel, fps, beat_times, offset, amount):
     first = min(lo, b)
     prints = beat_prints(logmel, fps, beat_times, offset, first, start + WINDOW - COPY_BLOCK + MEM_BEATS - first)
     swings, notes, push = {}, {}, {}
+    returns, flipped = returns or Returns(0), False
     for s0 in range(start, start + WINDOW, COPY_BLOCK):
-        m, sim = best_match(prints, first, s0, lo)
+        m, sim, flip = returns.pick(prints, first, s0, lo)
+        flipped = flipped or (flip and s0 == start)
         w = float(np.clip((sim - REPEAT_SIM[0]) / (REPEAT_SIM[1] - REPEAT_SIM[0]), 0, 1))
         if m is None or w == 0:
             continue
         shift = (s0 - m) * TICKS
         old = ev[(ev["tick"] >= m * TICKS) & (ev["tick"] < (m + COPY_BLOCK) * TICKS)]
-        for e in old:
+        for e in tokens.mirror(old) if flip else old:
             t, h = int(e["tick"]) + shift, int(e["hand"])
             if e["kind"] == SWING:
                 swings.setdefault(t, []).append(VOCAB.swing(h, int(e["forehand"]), int(e["air"])) - VOCAB.swing0)
@@ -1920,7 +1955,7 @@ def copy_hook(ev, b, logmel, fps, beat_times, offset, amount):
                 more = [x for v in notes.get(t, {}).values() for x in v]
                 if more:
                     lg[i, more] += push[t]
-    hook.copying = set()
+    hook.copying, hook.flipped = set(), flipped
     return hook
 
 

@@ -29,12 +29,16 @@ export default function rework(name, M, {level, seek, reload}) {
     if (!job || j?.id !== job) return;
     if (['queued', 'running'].includes(j.state)) { go.disabled = true; fill(extra, h('div', {class: 'bar'}, h('i', {style: {width: j.part * 100 + '%'}})), h('div', {class: 'row small'}, h('span', {class: 'dim'}, j.state === 'queued' ? 'Waiting for the map before it' : j.left == null ? 'Listening to the song' : `${about(j.left)} left`), h('button', {class: 'quiet', onclick: () => api(`jobs/${job}/stop`, undefined, 'POST').catch(oops)}, 'Stop'))); return; }
     job = null; fill(extra, j.error && h('p', {class: 'note bad'}, j.error)); show();
-    if (j.state === 'done') { toast('That part is new. Undo brings the old one back.'); reload(); }
+    if (j.state === 'done' && j.what.spots === 0) toast(j.what.left ? 'Nothing better was found for those spots. Try “Rewrite a part” or “Edit” there.' : 'No weak spots found');
+    else if (j.state === 'done') { toast(j.what.spots ? `${j.what.spots} ${j.what.spots === 1 ? 'spot' : 'spots'} written again${j.what.left ? `, ${j.what.left} stay` : ''}. Undo brings the old ones back.` : 'That part is new. Undo brings the old one back.'); reload(); }
   };
   _app.listeners.add(heard);
-  async function start() {
+  function start() { return send({start: S.a, end: S.b, rhythm: S.rhythm, variety: S.variety}); }
+  function fix() { return send({spots: true}); }
+  async function send(what) {
+    if (job) { toast('This map is being changed already'); return; }
     go.disabled = true;
-    try { const j = await api(`library/${at}/rewrite`, {difficulty: level().name, start: S.a, end: S.b, rhythm: S.rhythm, variety: S.variety}); job = j.id; heard(j); if (!_app.following) follow(j.id); } catch (e) { oops(e); show(); }
+    try { const j = await api(`library/${at}/rewrite`, {difficulty: level().name, ...what}); job = j.id; heard(j); if (!_app.following) follow(j.id); } catch (e) { oops(e); show(); }
   }
   api('jobs').then(all => { const j = all.find(x => x.what.kind === 'rewrite' && x.what.map === name && ['queued', 'running'].includes(x.state)); if (j) { job = j.id; heard(j); } }).catch(() => {});
 
@@ -53,5 +57,5 @@ export default function rework(name, M, {level, seek, reload}) {
   draw();
   const modes = h('section', {class: 'panel'}, h('header', null, h('h2', null, 'Game modes'), h('p', null, 'Made from this map in a second, and in the same zip. Rewrite a part and they follow.')), boxes);
   show();
-  return {layer, part, modes, show, close: () => _app.listeners.delete(heard)};
+  return {layer, part, modes, show, fix, close: () => _app.listeners.delete(heard)};
 }

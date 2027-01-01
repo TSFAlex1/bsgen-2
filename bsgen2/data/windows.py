@@ -4,30 +4,11 @@ import torch
 
 from bsgen import data as D
 from bsgen import pattern, tokens
-from bsgen.tokens import AMOUNT_FIELDS, COND_FIELDS, CONTEXT, NOTE, TICKS, VOCAB, WALL, WINDOW
+from bsgen.tokens import AMOUNT_FIELDS, COND_FIELDS, CONTEXT, NOTE, TICKS, VOCAB, WINDOW, mirror
 
 from .. import meaning
 from . import sets
 from .fakes import human_events
-
-MIRROR_DIR = np.array([0, 1, 3, 2, 5, 4, 7, 6, 8])
-
-
-def mirror(ev):
-    """The same map in a mirror: hands swapped, columns and cuts flipped."""
-    ev = ev.copy()
-    hand = ev["hand"] < 2
-    ev["hand"][hand] = 1 - ev["hand"][hand]
-    cell = ev["cell"] >= 0
-    ev["cell"][cell] = ev["cell"][cell] // 4 * 4 + 3 - ev["cell"][cell] % 4
-    d = ev["dir"] >= 0
-    ev["dir"][d] = MIRROR_DIR[ev["dir"][d]]
-    for i in np.flatnonzero(ev["kind"] == WALL):
-        x, y, w, h = tokens.shape_of(ev["shape"][i])
-        ev["shape"][i] = tokens.wall_shape(4 - x - w, y, w, h)
-    ev = ev[(ev["kind"] != WALL) | (ev["shape"] >= 0)]
-    return ev[np.lexsort((ev["shape"], ev["cell"], ev["kind"], ev["hand"], ev["tick"]))]
-
 
 def inputs(ev, r, logmel, fps, bt, b, drop=lambda what, p: False):
     """What the map model hears and knows about the song when it writes the window at beat `b` after the events before it."""

@@ -13,7 +13,7 @@ from bsgen2 import relay  # noqa: E402
 OUT = ROOT / "site/player"
 if OUT.exists():
     shutil.rmtree(OUT)
-shutil.copytree(relay.HERE, OUT)
+shutil.copytree(relay.HERE, OUT, ignore=lambda _, names: [n for n in names if relay.only_editor(n)])  # the website has no use for the map editor
 page = OUT / "index.html"
 page.write_text(page.read_text(encoding="utf-8").replace("<head>", "<head>" + relay.WHO, 1), encoding="utf-8")
 with open(OUT / "SOURCE.md", "a", encoding="utf-8") as f:

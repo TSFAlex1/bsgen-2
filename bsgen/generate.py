@@ -183,6 +183,9 @@ def parser():
                     help="penalty on notes off the 1/16-beat grid (triplets) where the music doesn't hit (0: off; ~3)")
     ap.add_argument("--copy", type=float, default=4.0,
                     help="logits toward the notes of an earlier part that sounds like this one, as human mappers repeat them (0: off)")
+    ap.add_argument("--no-mend", dest="mend", action="store_false", help="don't write weak spots again at the end: surprise resets, hands that meet, hidden notes")
+    ap.add_argument("--mirrored", type=float, default=sample.MIRRORED,
+                    help="how many of the parts that return come back with the notes in a mirror instead of unchanged, 0 to 1 (people: half)")
     ap.add_argument("--repeat", type=float, default=4.0,
                     help="keep a part that sounds like an earlier one to that part's off-beat family, straight or triplet, as human mappers do (0: off)")
     ap.add_argument("--njs", type=float, nargs="+",
@@ -234,6 +237,7 @@ def parser():
     ap.add_argument("--pattern-plan", help=argparse.SUPPRESS)
     ap.add_argument("--style", help="acc, tech, midspeed or speed, or a blend like tech=0.7,speed=0.3. A song whose beat could be counted at 200-245 BPM or half is mapped at the fast count for speed and midspeed (and with no style at 7★+), at half for tech")
     ap.add_argument("--mapper", help="map like this mapper (see --list-mappers)")
+    ap.add_argument("--mapper-strength", type=float, default=1.0, help="how much a mapper from BeatSaver (--mapper \"name #id\") shapes the patterns, 0 to 2")
     ap.add_argument("--list-mappers", action="store_true")
     ap.add_argument("--nps", type=float, help="notes per second over the whole map")
     ap.add_argument("--no-plan", action="store_true",
@@ -463,11 +467,25 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
     rhythm_model = rhythm.loaded(rpath, args.device) if rpath and not args.no_rhythm and not args.human_times else None
     changes = list(zip(tempo.beats[1:], tempo.bpms[1:])) if tempo.has_changes else []
 
+    told, leaning, like = args.mapper, None, None
+    if args.mapper:
+        from bsgen2 import style
+        told, leaning, like = style.steering(args.mapper, getattr(model, "mappers", ()), args.mapper_strength, log, getattr(progress, "check", None) or (lambda: None))
+        if not told and not like:
+            raise ValueError(f"The map model doesn't know {args.mapper}. Pick the mapper from the list again.")
+
     def plan(ask, speed):
         aim = songstars.how(logmel, fps, ask) if args.song_aim else None
+        if like and aim:  # as dense, technical and hard to pass as this mapper's maps next to other people's
+            much = style.rates(like["rows"], ask)
+            aim = {k: v * much[k] ** min(args.mapper_strength, 1.5) for k, v in aim.items()}
         amounts = {f"{k}s": tokens.AMOUNTS.index(v) for k in ("wall", "bomb", "arc", "chain")
                    if (v := getattr(args, f"{k}_amount")) is not None}
-        controls = dict(njs=speed, nps=args.nps, mapper=args.mapper, objects=objects, acc=args.acc_rating, amounts=amounts,
+        if like and getattr(model, "amount_edges", None):
+            for f, v in style.amounts(like["rows"], ask, model.amount_edges).items():
+                if getattr(args, f"{f[:-1]}_amount") is None:
+                    amounts[f] = v
+        controls = dict(njs=speed, nps=args.nps, mapper=told, objects=objects, acc=args.acc_rating, amounts=amounts,
                         tech=args.tech_rating if args.tech_rating is not None or not aim else aim["tech"],
                         **{"pass": args.pass_rating if args.pass_rating is not None or not aim else aim["pass"]})
         return aim, controls
@@ -540,7 +558,7 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
             patterns = pattern.make_plan(pattern_plan, times, grid_times, 0.0, star, logmel, fps, song_summary,
                                          lift=(ask - star) * PLAN_LIFT + (0.0 if pattern_plan.get("style") else style_lift),
                                          rng=np.random.default_rng(args.seed), styles=styles)
-        hooks = []
+        hooks = [leaning] if leaning else []
         judge = tester = None
         if critic_model is not None:
             from bsgen2 import critic
@@ -560,9 +578,21 @@ def make_map(args, model=None, log=print, progress=None, player=None, lighter=No
                                     top_p, dev=args.device, log=say if args.verbose else None,
                                     candidates=args.candidates, judge=(lambda *a: sum(x(*a) for x in asked)) if asked else None, controls=controls, styles=styles,
                                     max_loop=args.max_loop, dry=args.dry, xtc=args.xtc, min_p=args.min_p,
-                                    turn=args.turn, hold=args.hold, times=times, pattern=patterns, arc_boost=args.arc_boost, arc_rate=args.arc_rate, walls=args.walls, music_fit=args.music_fit, off_grid=args.off_grid, repeat=args.repeat, copy_notes=args.copy,
+                                    turn=args.turn, hold=args.hold, times=times, pattern=patterns, arc_boost=args.arc_boost, arc_rate=args.arc_rate, walls=args.walls, music_fit=args.music_fit, off_grid=args.off_grid, repeat=args.repeat, copy_notes=args.copy, mirrored=args.mirrored,
                                     use_plan=not args.no_plan, hooks=hooks, gen=gen, rng=rng, floor=sample.xtc_floor(star), top=sample.top_bias(star), fast=star, strict=strict,
                                     progress=lambda beat: progress(name, beat, n_beats) if progress else None)
+            if args.mend and times is not None:
+                from bsgen2 import mend
+                turns = [0]
+
+                def write(before, a, z, judge, turn):
+                    turns[0] += 1
+                    return sample.generate(model, logmel, fps, grid_times, 0.0, z + 2, made_at, args.cfg, temp, top_p, dev=args.device, candidates=max(args.candidates, 4),
+                                           judge=judge, controls=controls, styles=styles, max_loop=args.max_loop, dry=args.dry, xtc=args.xtc, min_p=args.min_p, turn=args.turn, hold=args.hold,
+                                           times=times, pattern=patterns, off_grid=args.off_grid, repeat=args.repeat, hooks=hooks, gen=torch.Generator(device=args.device).manual_seed(args.seed + turns[0]),
+                                           rng=np.random.default_rng(args.seed + turns[0]), floor=sample.xtc_floor(star), top=sample.top_bias(star), fast=star, strict=strict, begin=(before, a - tokens.CONTEXT))[0]
+                ev, redone, gone, left = mend.mend(ev, write, grid_times, 0.0, speed, n_beats, bool(strict), check=getattr(progress, "check", None) or (lambda: None))
+                say(mend.said(redone, gone, left))
         bombs, walls, arcs = tokens.to_objects(ev, offset)
         notes = tokens.to_notes(ev, offset)
         late = int((notes["beat"] > end_beat).sum())

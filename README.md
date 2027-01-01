@@ -7,15 +7,17 @@ measurements are [below](#are-the-maps-better-than-bsgen-153).
 
 ## Start it
 
-Needs [Python 3.10 or newer](https://www.python.org/downloads/) and about 10 GB of disk. An NVIDIA card is used by itself when there is one.
+**Windows, the easy way**: download [the installer](https://bsgen2.beatvault.co.uk/BSGen-2-Setup.exe) and double-click it. It brings its own Python, needs no Git, terminal or admin rights, and puts
+"BSGen 2" on the desktop and in the Start menu. It isn't signed, so Windows may warn about an unknown app: choose "More info", then "Run anyway". Running it again updates and repairs the app, and uninstalling
+asks before it deletes your maps and models.
 
-Windows: double-click `start.bat`. Linux:
+**From this repository**: needs [Python 3.10 or newer](https://www.python.org/downloads/). On Windows double-click `start.bat`. On Linux:
 
 ```bash
 ./start.sh
 ```
 
-The first start installs everything into a `.venv` folder here and downloads the released bsgen 1.5 weights, then opens
+Either way you need about 10 GB of disk, and an NVIDIA card is used by itself when there is one. The first start installs everything into a `.venv` folder next to `launch.py` and downloads the released bsgen 1.5 weights, then opens
 <http://127.0.0.1:7860>. It only listens on your own computer.
 
 ## On Google Colab
@@ -40,6 +42,13 @@ The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch in
   from the finished map by rules, not by a model of their own: One Saber keeps the strongest hits one hand can reach and places them the way people's One Saber maps do. On the command line: `--modes OneSaber,NoArrows,90Degree,360Degree`.
 - **Rewrite a part**: drag over the song on a map's report and only that part is mapped again, with the same rhythm or a new one. The rest stays as it is and the
   hands still meet the old notes without a surprise reset. "Undo" brings the old part back.
+- **Weak spots**: when a difficulty is done, the places that play badly (surprise resets, bombs that mislead, cuts that don't fit together, notes in the other hand's way) are found and only those beats are written
+  again. "Fix weak spots" under "Worth a look" does the same for a map you already have. On the command line `--no-mend` turns it off.
+- **Edit notes yourself**: "Edit" on a map's page opens [BeatLeader's editor](https://replayer.beatleader.com/editor) inside the app, at that place in the song. "Save" puts the map back in your library, the other game modes
+  follow, and "Undo" takes it back.
+- **Map like somebody**: pick any mapper on BeatSaver with at least a few maps. The app reads up to 20 of their best liked ones in a few seconds: where they put notes and how one leads to the next, how dense and
+  technical they map, how many walls and bombs they use. That steers the map model, and "How much like them" says how far. It borrows habits and doesn't copy maps, and their name isn't put on yours.
+- **Parts that return**: when the song repeats, the map comes back to the same idea, the same way round or mirrored, as people do. "Mirror returning parts" sets how often.
 - **YouTube login**: YouTube refuses some downloads with "confirm you're not a bot". The app then looks for a
   browser on this computer that's signed in to YouTube and uses that login; "YouTube login" under the link box shows what it found and turns it off.
   Windows blocks this for Chrome and Edge, so use Firefox there, or a `cookies.txt` exported on youtube.com. The login is only used when YouTube asks, and a cookies file stays in `workspace/` with everything but its YouTube lines removed. YouTube can suspend accounts
@@ -82,7 +91,7 @@ the replays should show you. They're still the bot's, so don't submit them as sc
 
 **Updates**: "Check for updates" on the About tab shows what's new. "Update" gets it, and "Restart" starts `launch.py` again, which also installs packages the update needs. On Windows that's a new,
 minimised window in the taskbar and the old one closes; elsewhere it goes on in the same terminal. The page opens again by itself. Your maps, models and settings stay. It needs
-a copy made with `git clone`, waits until nothing is being made or trained, and stops without touching anything if you changed the same files yourself.
+a copy from the installer or from `git clone`, waits until nothing is being made or trained, and stops without touching anything if you changed the same files yourself.
 
 ## What patterns mean
 
@@ -143,6 +152,13 @@ that it works, not how a map feels.
 On finished maps the effect is smaller. In a minute each of 16 unseen songs, the maps came closer to the human's own (0.87 to 0.79 standard deviations, change
 -0.08 [-0.15, -0.01]), but resets were not clearly fewer (0.42 to 0.37 per 100 swings; human maps 0.59). That test was stopped early, so take it as a first
 look. No players have compared the maps side by side.
+
+Three things came after these tests and were measured on their own:
+
+- **Returning parts.** In maps by 74 people a part that returns is unchanged about as often as it is mirrored (23% of blocks each). Maps made here had 38% unchanged and none mirrored; now it's 18% and 23%, from five songs.
+- **Weak spots.** In nine whole maps, writing only those spots again took surprise resets from 2 to 0 and other faults from 7 to 4, with as many notes as before.
+- **Map like somebody.** Six songs, 75 seconds each. How far the map's mix of places and cuts is from the chosen mapper's fell in 6 of 6 songs for one mapper (on average from 0.11 to 0.06) and in 5 of 6 for another
+  (0.12 to 0.07), and flaws didn't go up. That's a likeness in habits. Whether a player would recognise the mapper hasn't been tested.
 
 Two other ways of improving the notes were tried and are not on:
 
@@ -311,6 +327,7 @@ at the end of training; `check` is for training you stopped early. The Models pa
 4. Several drafts are written for each 32 beats, and a playtester made of plain rules keeps the one with the fewest surprise resets, twisted wrists,
    tangled hands and moves people don't map.
 5. A star model rates the result, and it is made again if it is far from the stars asked for.
+   Then the spots that still play badly are written once more.
 6. The lighting model writes the show.
 
 ## For developers
@@ -320,7 +337,8 @@ python -m pytest
 ```
 
 `native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
-`scripts/bundle_replayer.py` says how to update the preview.
+`scripts/bundle_replayer.py` says how to update the preview and the editor.
+`sh installer/build.sh` builds the Windows installer on Linux, with NSIS. It holds Python and `bsgen2/getapp.py`, which gets the newest app from GitHub, so it only has to be built again when one of those changes.
 
 ## Experimental: the Blood version
 
@@ -339,7 +357,7 @@ To look at it here, run `python -m http.server 8000 -d site` and open <http://lo
 ## Licence and credit
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
-The preview is [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
+The preview and the editor are [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
 While serving it the app tells it the bot's name and picture.
 The pp formula follows [BeatLeader's website](https://github.com/BeatLeader/beatleader-website) (GPL-3.0).
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

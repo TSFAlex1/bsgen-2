@@ -48,7 +48,8 @@ GROUPS = [
         num("style_tech", "Tech", 0, 100, 5, 0, "Angles, crossovers and awkward shapes. Songs that can be counted two ways use the slower count.", unit="%"),
         num("style_midspeed", "Midspeed", 0, 100, 5, 0, "Flowing dance-like maps at medium pace.", unit="%"),
         num("style_speed", "Speed", 0, 100, 5, 0, "Streams and fast swings. Songs that can be counted two ways use the faster count.", unit="%"),
-        dict(key="mapper", label="Map like", type="mapper", default="", help="Leans on what the model learned from this mapper's maps."),
+        dict(key="mapper", label="Map like", type="mapper", default="", help="Anyone on BeatSaver. Their best liked maps are read first, which takes a few seconds: where they put notes, how dense and technical they map, how many walls and bombs they use. It borrows habits, it doesn't copy maps."),
+        num("mapper_strength", "How much like them", 0, 200, 10, 100, "Above 100% the habits get stronger and the patterns more often odd. Only for a mapper picked from the list.", unit="%"),
     ]),
     dict(id="modes", title="Game modes", note="One Saber, No Arrows, 90° and 360°", items=[
         many("modes", "Also make", modes.MODES, "Each difficulty in more ways to play, in the same zip. They are made from the finished Standard map in a second, and can be added or taken away later on the map's page. "
@@ -86,7 +87,9 @@ GROUPS = [
         num("top_p", "Pattern cut-off", 0.5, 1, 0.01, None, "Rules out the least likely placements below this share.", auto=True),
         num("min_p", "Minimum likelihood", 0, 0.3, 0.01, 0, "Keeps only placements at least this likely next to the best one. 0 uses the cut-off instead."),
         num("xtc", "Skip the obvious", 0, 1, 0.05, 0.3, "How often the most predictable choice is passed over."),
+        flag("mend", "Fix weak spots at the end", True, "Writes a few beats again wherever a hand resets by surprise, hands meet or a note is hidden, and keeps what plays better."),
         num("copy", "Reuse repeated parts", 0, 10, 0.5, 4, "Maps a returning chorus like the first one, as people do."),
+        num("mirrored", "Mirror returning parts", 0, 100, 5, 50, "How many of them come back with left and right swapped instead of the same. People do that about half the time.", unit="%"),
         num("repeat", "Keep the groove", 0, 10, 0.5, 4, "Keeps a returning part in the same feel, straight or triplet."),
         num("dry", "Avoid recycling", 0, 4, 0.1, 1, "Holds back note runs already used in parts that sound different."),
         num("max_loop", "Longest loop", 0, 64, 4, 16, "Beats a pattern may repeat back to back. 0 lifts the limit.", unit=" beats"),
@@ -131,7 +134,7 @@ PRESETS = [
     dict(id="acc", label="Accuracy", note="Slow, centred, precise", set=dict(style_acc=100, bomb_amount="rare")),
     dict(id="dance", label="Dance", note="Flow, walls and movement", set=dict(style_midspeed=100, wall_amount="lots", arc_amount="lots")),
     dict(id="wild", label="Wild", note="Surprising and risky", set=dict(temp=1.15, xtc=0.6, cfg=1.2, dry=2, chain_amount="lots", copy=1)),
-    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(candidates=1, star_tries=1, rhythm_tries=4, lights="rules")),
+    dict(id="quick", label="Quick draft", note="First look in the least time", set=dict(candidates=1, star_tries=1, rhythm_tries=4, lights="rules", mend=False)),
 ]
 
 
@@ -192,7 +195,7 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
         if v == "none" and k != "chain":
             setattr(a, f"no_{k}s", True)
     same = ("walls", "arc_boost", "candidates", "playtest", "critic", "star_tries", "star_climb", "rhythm_tries", "nps", "song_aim", "rhythm_temp", "rhythm_top_p",
-            "rhythm_cfg", "no_rhythm", "off_grid", "cfg", "temp", "top_p", "min_p", "xtc", "copy", "repeat", "dry", "max_loop", "music_fit",
+            "rhythm_cfg", "no_rhythm", "off_grid", "cfg", "temp", "top_p", "min_p", "xtc", "copy", "mend", "repeat", "dry", "max_loop", "music_fit",
             "pass_rating", "acc_rating", "tech_rating", "bpm", "offset_ms", "no_follow", "environment", "title", "artist", "format", "replay", "parallel",
             "turn", "hold", "ranked_spread", "modes")
     for k in same:
@@ -208,6 +211,8 @@ def to_args(given, levels, audio=None, youtube=None, cover=None, out=None):
             raise ValueError("Ranked maps need lights. Pick a light show, or turn the ranked rules off.")
         if a.ranked == "scoresaber":
             a.chain_amount = "none"  # that site doesn't allow them
+    a.mapper_strength = s["mapper_strength"] / 100
+    a.mirrored = s["mirrored"] / 100
     a.surprise_resets = not s["bomb_resets"]
     a.no_lights = s["lights"] == "none"
     a.lights = s["lights"] if s["lights"] != "none" else "model"

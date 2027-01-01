@@ -11,7 +11,7 @@ from pathlib import Path
 
 from bsgen.bsor import OWNER
 
-from . import paths, shelf
+from . import getapp, paths, shelf
 
 DEFAULTS = dict(game_folder="", game_copy=False, credit="", bl_id=OWNER, threads=0, sites=True, polite=False, port=7860, open_browser=True, uploads_days=0)
 KEEP_DAYS = (0, 7, 30, 90)
@@ -248,7 +248,10 @@ def _git(*args, wait=8):
 
 
 def build():
-    """Which state of the code this is. Empty when the app wasn't got with git."""
+    """Which state of the code this is. Empty when the app was got neither with git nor with the installer."""
+    if not (paths.ROOT / ".git").exists():
+        got = getapp.note(paths.ROOT)
+        return dict(commit=got["commit"][:7], date=time.strftime("%Y-%m-%d", time.localtime(got.get("at", 0))), change="", branch="") if got.get("commit") else {}
     got = (_git("log", "-1", "--format=%h|%cs|%s") or "").split("|", 2) if (paths.ROOT / ".git").exists() else []
     return dict(commit=got[0], date=got[1], change=got[2], branch=_git("rev-parse", "--abbrev-ref", "HEAD")) if len(got) == 3 else {}
 
@@ -281,6 +284,12 @@ def install():
     now = update()
     if now["state"] != "newer":
         raise ValueError(now["say"])
+    if not (paths.ROOT / ".git").exists():
+        try:
+            getapp.update(paths.ROOT)
+        except OSError as e:
+            raise ValueError(f"The update couldn't be put in place, so everything is as it was: {e}") from None
+        return dict(state="updated", say="Updated. Restart the app to use it.", news=now["news"], build=build())
     _git_says("fetch", "origin", f"refs/heads/{build()['branch']}")
     there = _git_says("rev-parse", "FETCH_HEAD")
     changes = news(there)
@@ -298,7 +307,20 @@ def update():
     """Asks where the code came from whether there is something newer. The app stays as it is."""
     b = build()
     if not b:
-        return dict(state="unknown", say="This copy wasn't made with git, so it can't be compared. Get the newest one from where you got this.")
+        return dict(state="unknown", say="This copy came neither from the installer nor from git, so it can't be compared. Get the newest one from where you got this.")
+    if not (paths.ROOT / ".git").exists():
+        here = getapp.note(paths.ROOT)["commit"]
+        try:
+            there = getapp.newest()
+        except OSError:
+            return dict(state="unknown", say="GitHub couldn't be asked. Check the internet connection.")
+        if there == here:
+            return dict(state="newest", say="You have the newest version.")
+        try:
+            changes = getapp.news(here, there)
+        except (OSError, ValueError, KeyError):
+            changes = []
+        return dict(state="newer", say="There is a newer version.", news=changes)
     there = _git("ls-remote", "origin", f"refs/heads/{b['branch']}", wait=20)
     if there is None:
         return dict(state="unknown", say="GitHub couldn't be asked. Check the internet connection.")

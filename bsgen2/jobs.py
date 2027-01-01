@@ -127,8 +127,12 @@ class Rewrite(Job):
         if not self.path.exists():
             raise ValueError("That map isn't here any more.")
         self.stage = "mapping"
-        redo.rewrite(self.path, model=model, log=self.say, progress=self.progress, check=self.check, **self.how)
+        got = redo.rewrite(self.path, model=model, log=self.say, progress=self.progress, check=self.check, **self.how)
         self.result = self.path.stem
+        if self.how.get("spots"):
+            self.what = dict(self.what, spots=got["spots"], left=got["left"])
+            if not got["spots"]:
+                return
         self.after(self.path.stem, [self.how["difficulty"]])
 
 

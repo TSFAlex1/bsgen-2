@@ -1,4 +1,4 @@
-"""The map preview: BeatLeader's replayer (https://replayer.beatleader.com), run from this computer.
+"""The map preview and the map editor: BeatLeader's replayer (https://replayer.beatleader.com), run from this computer.
 
 web_replayer/ is that site, built from https://github.com/BeatLeader/BeatLeader-Replayer (GPL-3.0-or-later). Running it here means it
 can read your maps without asking the browser, and a map that isn't on BeatSaver opens like any other. It has its own port, which keeps
@@ -36,6 +36,13 @@ LOCAL = ("default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'uns
 BOT = dict(id="", name="BSGen bot", country="", avatar="data:image/svg+xml;base64," + base64.b64encode(Path(__file__).with_name("web").joinpath("icon.svg").read_bytes()).decode())
 WHO = ("<style>#playerChip .cardLinks{display:none!important}#playerChip a{pointer-events:none}</style><script>{const ask=window.fetch,bot=" + json.dumps(BOT) + ";window.fetch=(a,...b)=>/\\/player\\/(0|bsgen)$/.test(typeof a==='string'?a:a?.url||'')"
        "?Promise.resolve(new Response(JSON.stringify(bot),{headers:{'Content-Type':'application/json'}})):ask.call(window,a,...b)}</script>")
+# The editor is the same site's. Saving there downloads a zip; inside the app the zip is handed to the page around it instead, which puts it back in the library.
+# Its song analysis needs 200 MB of other models that are not part of this copy, so that button is hidden.
+EDIT = """<style>#editorRoot :is(.ed-row:has(>[title^="Drums, bass"]),h2:has(+.ed-row>[title^="Drums, bass"])),.inFrame #editorRoot .topbar :is(.autosave,a[href="./"],button[title^="Close this map"],button[title^="Download the map"]){display:none}</style><script>if(parent!==window){
+const app=location.ancestorOrigins?.[0]||'*',click=HTMLElement.prototype.click;let was='';
+HTMLAnchorElement.prototype.click=function(){if(/\\.zip$/i.test(this.download)&&this.href.startsWith('blob:'))fetch(this.href).then(r=>r.arrayBuffer()).then(zip=>parent.postMessage({type:'bsgen:map',zip},app,[zip]));else click.call(this)};
+addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='bsgen:save')window.bsrEditor?.download()});
+setInterval(()=>{const s=window.bsrEditor,now={type:'bsgen:editor',open:!!s?.editor,unsaved:!!s?.unsaved,status:String(s?.status||'')},k=JSON.stringify(now);if(k!==was){was=k;parent.postMessage(now,app)}},300)}</script>"""
 state = dict(port=None, cut_off=False)  # cut_off: BeatLeader could not be reached the last time it was asked
 loading = {}
 
@@ -97,10 +104,7 @@ def make(hosts, find, readable, framed=True):
 
     @app.get("/editor")
     def editor():
-        return HTMLResponse("<body style='font:16px system-ui;background:#0b0c10;color:#eee;display:grid;place-content:center;height:100vh;margin:0;text-align:center'>"
-                            "<p>The map editor isn't part of this copy. It is on <a style='color:#fff' target='_blank' rel='noopener' "
-                            "href='https://replayer.beatleader.com/editor'>replayer.beatleader.com</a>, where you can drop the map's zip.</p>"
-                            "<a style='color:#fff' href='javascript:history.back()'>Back to the preview</a>")
+        return HTMLResponse((HERE / "editor.html").read_text(encoding="utf-8").replace("<head>", "<head>" + WHO + EDIT, 1))
 
     @app.get("/")
     def front():
@@ -109,6 +113,11 @@ def make(hosts, find, readable, framed=True):
     if HERE.exists():
         app.mount("/", StaticFiles(directory=HERE, html=True), name="replayer")
     return app
+
+
+def only_editor(name):
+    """Whether a file or folder of the replayer is there for the map editor alone."""
+    return name.startswith("editor") or "_editor_" in name or "_oggenc_" in name
 
 
 def start(app, host, near):
