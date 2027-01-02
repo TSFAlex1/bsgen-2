@@ -5,6 +5,12 @@ The tempo is found to three decimals. Every beat in the song gives its own time,
 
 On 130 songs with one steady tempo, **89% come out exactly** as the mapper had them, to three decimals. bsgen 1.5.3 got 33%.
 
+## The second look
+
+In dense, fast music a wrong tempo can sound right for a while. The map then misses the sounds, and the fast parts end up where the song is calm. So the sounds of the whole song are laid against the tempo that was found. If they keep step with another one from start to end, that one is used. It put right two songs by Camellia, and changed no right tempo among 204 songs.
+
+Maps made before this was added keep their old tempo. Make them again to fix them.
+
 ## What it doesn't settle
 
 - **Half or double.** Whether a song is counted at one speed or twice that. It agrees with the mapper on about nine songs in ten. The **Tech** style prefers the slower count, **Speed** the faster one.
