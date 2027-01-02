@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bsgen2.beatvault.co.uk/sitemap.xml
