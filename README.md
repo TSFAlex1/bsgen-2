@@ -135,6 +135,10 @@ its lanes, and less than once in 100 when bombs were only elsewhere. A reset wit
 
 ## Tempo
 
+The tempo is checked twice. In dense, fast music the beat model can hear a wrong count, and then notes, streams and even the drop end up in the wrong places. So the sounds of the
+whole song are laid against the tempo found, and if they keep step with another one from start to end, that one is taken. It put right a song read as 132 BPM that is at 181.75, and one read
+as 147 that is at 256. Of 204 songs mapped by people, no right tempo was changed.
+
 The tempo is found to three decimals. Every beat in the song gives its own time, and a line through all of them settles the last digits. A round tempo (whole, then .5, .1, .01) is used
 when the grid then stays within 10, 6, 4 and 3 ms to the end of the song. On 130 songs with one
 steady tempo that weren't used to set this up, 89% now come out exactly as the mapper had them, to three decimals, up from 33%. Two things it doesn't settle: whether a song is counted at

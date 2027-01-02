@@ -515,7 +515,67 @@ def follow(act, logmel, fps, secs):
     return warp
 
 
-FIT = 4
+# the whole song's sounds as a second witness: how well they keep step with a steady pulse
+STEPS = (1, 2, 3, 4, 6, 8)  # steps a beat can have
+PULSE_RANGE = (4.0, 26.0)  # steps a second
+PULSE_SURE = 0.4  # from here a pulse that holds from start to end is no accident
+PULSE_KEPT = 0.6  # a tempo that explains less than this of it is wrong
+PULSE_ROUND = ((1.0, 0.025), (0.5, 0.020), (0.25, 0.010), (0.1, 0.005), (0.001, None))  # like ROUND; a pulse is 2 to 10 ms off by the end of a song
+
+
+def in_step(acc, weight, hz):
+    """0 to 1 for every pulse in `hz`: whether all sounds fall on the same place in it."""
+    return np.abs(np.exp(2j * np.pi * np.outer(np.atleast_1d(hz), acc)) @ weight) / weight.sum()
+
+
+def steady_pulse(acc, weight):
+    """(steps a second, how surely) of the steadiest pulse that runs through the whole song."""
+    fine = 0.2 / max(acc[-1] - acc[0], 1.0)
+    hz = np.arange(*PULSE_RANGE, fine)
+    near = hz[int(np.argmax(np.concatenate([in_step(acc, weight, hz[i:i + 2000]) for i in range(0, len(hz), 2000)])))]
+    hz = np.linspace(near - fine, near + fine, 81)
+    got = in_step(acc, weight, hz)
+    return float(hz[int(np.argmax(got))]), float(got.max())
+
+
+def explains(bpm, acc, weight):
+    near = np.linspace(-0.0005, 0.0005, 9)
+    return max(float(in_step(acc, weight, bpm / 60 * s * (1 + near)).max()) for s in STEPS)
+
+
+def from_pulse(act, fps, hz, trees, acc, weight):
+    """(BPM, first beat, the same at the other count) from a pulse of `hz` steps a second. The beat model only says which steps are beats:
+    once it has misled, the sounds know both the tempo and the place better."""
+    bpm = max((_score(act, fps * s / hz, 0, len(act))[0], 60 * hz / s) for s in STEPS if BPM_RANGE[0] * 1.15 <= 60 * hz / s <= BPM_RANGE[1])[1]
+    steps = round(60 * hz / bpm)
+    for step, most in PULSE_ROUND:
+        near = round(round(bpm / step) * step, 3)
+        if most is None or abs(near / bpm - 1) * len(act) / fps <= most:
+            break
+    gap = 60 / near / steps
+    place = np.angle(np.exp(2j * np.pi * acc / gap) @ weight) / (2 * np.pi) * gap
+    first = max((place + k * gap for k in range(steps)), key=lambda x: _marks(act, gap * steps * fps, x * fps, 0, len(act))[0])
+    feats, cands = octave_features(act, fps, near, first)
+    i = octave_class(trees, feats)
+    return tuple(float(v) for j in (i, 1 if i != 1 else 0) for v in cands[j])
+
+
+def second_look(act, logmel, fps, secs, trees):
+    """Another tempo when the sounds of the whole song keep step with a pulse that the tempo found has no place for, else None.
+
+    The beat model hears where beats may be, and in dense music it can hear a wrong count. On a fast song by Camellia it heard 132 BPM, where
+    the sounds keep step with 181.75 from start to end (0.80, against 0.04)."""
+    from .rhythm import accents
+    acc, weight = accents(logmel, fps, strength=True)
+    if len(acc) < 60:
+        return None
+    hz, sure = steady_pulse(acc, weight)
+    if sure < PULSE_SURE or any(explains(x[1], acc, weight) >= PULSE_KEPT * sure for x in secs):
+        return None
+    return [(0.0, *from_pulse(act, fps, hz, trees, acc, weight))]
+
+
+FIT = 8
 
 
 def detect_tempo(logmel, fps, root, dev="cuda", follow_song=False):
@@ -534,7 +594,9 @@ def detect_tempo(logmel, fps, root, dev="cuda", follow_song=False):
         secs = sections(act, fps, trees, whole)
         if len(secs) == 1 and not whole:
             secs = [(0.0, *(float(v) for v in _fit(act, fps, (0, len(act)), trees)))]
-        warp = follow(act, logmel, fps, secs)
+        other = second_look(act, logmel, fps, secs, trees)
+        secs = other or secs
+        warp = None if other else follow(act, logmel, fps, secs)
         try:
             cache.parent.mkdir(exist_ok=True)
             cache.write_text(json.dumps({"secs": [[float(v) for v in x] for x in secs], "warp": warp}))
