@@ -4,7 +4,7 @@ desc: Run BSGen 2 inside a Quest 3 or 3S, without a PC.
 The Quest app is the full BSGen 2 in the headset itself. A small Linux with Python runs the same scripts as on a PC, and the window shows the same page.
 
 !!! warning "This is a test version"
-    It opens on a real Quest. **Using the headset's GPU is still being worked out there**, and without it the processor does the work. If something doesn't work, open the log on the loading screen and [report it](https://github.com/TSFAlex1/bsgen-2/issues).
+    If something doesn't work, open the log on the loading screen and [report it](https://github.com/TSFAlex1/bsgen-2/issues).
 
 ## Install it
 
