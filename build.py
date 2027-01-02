@@ -119,6 +119,7 @@ def build():
         (SITE / f"{n}.html").write_text(out, encoding="utf-8")
     (SITE / "search.json").write_text(json.dumps(search(pages.values()), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (SITE / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(f"<url><loc>{HOME}{'' if n == 'index' else n}</loc></url>" for n in order) + "</urlset>\n", encoding="utf-8")
+    (SITE / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {HOME}sitemap.xml\n", encoding="utf-8")
     bad = []  # every link inside the wiki has to lead somewhere
     ids = {n: set(re.findall(r'id="([^"]+)"', p["body"])) for n, p in pages.items()}
     for n, p in pages.items():
