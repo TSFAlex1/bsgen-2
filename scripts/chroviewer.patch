@@ -1,0 +1,284 @@
+diff --git a/bsgen/index.html b/bsgen/index.html
+new file mode 100644
+index 0000000..511eec7
+--- /dev/null
++++ b/bsgen/index.html
+@@ -0,0 +1,14 @@
++<!doctype html>
++<html lang="en-us">
++  <head>
++    <meta charset="utf-8" />
++    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
++    <meta name="robots" content="noindex" />
++    <title>ChroViewer</title>
++    <link rel="icon" href="./favicon.ico" />
++  </head>
++  <body>
++    <div id="root" class="h-dvh"></div>
++    <script type="module" src="./main.tsx"></script>
++  </body>
++</html>
+diff --git a/bsgen/main.tsx b/bsgen/main.tsx
+new file mode 100644
+index 0000000..850c6c2
+--- /dev/null
++++ b/bsgen/main.tsx
+@@ -0,0 +1,49 @@
++// ChroViewer without its server, for BSGen 2: only the viewer, for the map and replay named in the address.
++import './styles.css';
++
++import { QueryClientProvider } from '@tanstack/react-query';
++import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router';
++import { createRoot } from 'react-dom/client';
++
++import { createQueryClient } from '../src/app/query-client';
++import { AppIntlProvider } from '../src/i18n/provider';
++import { viewerSearchSchema } from '../src/modules/viewer/viewer-search';
++import { ViewerShell } from '../src/modules/viewer/viewer-shell';
++
++const texts = new Set(['map', 'replayUrl', 'replayMap', 'characteristic', 'settings']);
++
++function parseSearch(search: string) {
++  const out: Record<string, string | number | boolean> = {};
++  for (const [key, value] of new URLSearchParams(search)) {
++    if (texts.has(key)) out[key] = value;
++    else if (value === 'true' || value === 'false') out[key] = value === 'true';
++    else out[key] = value !== '' && Number.isFinite(Number(value)) ? Number(value) : value;
++  }
++  return out;
++}
++
++function stringifySearch(search: Record<string, unknown>) {
++  const params = new URLSearchParams();
++  for (const [key, value] of Object.entries(search)) if (value !== undefined && value !== null) params.set(key, String(value));
++  return params.size === 0 ? '' : `?${params.toString()}`;
++}
++
++const root = createRootRoute({ component: Outlet });
++const viewer = createRoute({ getParentRoute: () => root, path: '/', validateSearch: viewerSearchSchema, component: ViewerShell });
++const router = createRouter({
++  routeTree: root.addChildren([viewer]),
++  history: createMemoryHistory({ initialEntries: [`/${window.location.search}`] }),
++  parseSearch,
++  stringifySearch,
++});
++const place = document.getElementById('root');
++if (place !== null) {
++  createRoot(place).render(
++    <AppIntlProvider>
++      <QueryClientProvider client={createQueryClient()}>
++        {/* @ts-expect-error the site registers its own router type */}
++        <RouterProvider router={router} />
++      </QueryClientProvider>
++    </AppIntlProvider>,
++  );
++}
+diff --git a/bsgen/styles.css b/bsgen/styles.css
+new file mode 100644
+index 0000000..16b25bb
+--- /dev/null
++++ b/bsgen/styles.css
+@@ -0,0 +1,2 @@
++@import '../src/styles.css';
++@source '../src';
+diff --git a/bsgen/vite.config.ts b/bsgen/vite.config.ts
+new file mode 100644
+index 0000000..7555f32
+--- /dev/null
++++ b/bsgen/vite.config.ts
+@@ -0,0 +1,18 @@
++import { fileURLToPath } from 'node:url';
++
++import tailwindcss from '@tailwindcss/vite';
++import viteReact from '@vitejs/plugin-react';
++import { defineConfig } from 'vite-plus';
++
++const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
++
++export default defineConfig({
++  root: here('.'),
++  base: './',
++  publicDir: here('../public'),
++  resolve: { alias: { '@': here('../src') } },
++  define: { 'import.meta.env.ENVIRONMENTS_HASH': JSON.stringify('1') },
++  plugins: [tailwindcss(), viteReact()],
++  worker: { format: 'es' },
++  build: { outDir: here('../dist-bsgen'), emptyOutDir: true, copyPublicDir: false },
++});
+diff --git a/src/modules/replay/player-identity.tsx b/src/modules/replay/player-identity.tsx
+index 2772471..ed8cfb4 100644
+--- a/src/modules/replay/player-identity.tsx
++++ b/src/modules/replay/player-identity.tsx
+@@ -20,7 +20,10 @@ export function PlayerIdentity({ label, platform = 'scoresaber', player }: Playe
+   const format = useFormatter();
+   const t = useTranslations('replay');
+   const queryOptions = platform === 'beatleader' ? beatLeaderPlayerQueryOptions : scoreSaberPlayerQueryOptions;
+-  const profile = useQuery(queryOptions(player.id)).data ?? player;
++  // BSGen 2's bot is player 0, which is on no leaderboard
++  const bot = player.id === '0';
++  const found = useQuery({ ...queryOptions(player.id), enabled: !bot }).data;
++  const profile = bot ? { ...player, rank: undefined, countryRank: undefined, avatar: './bsgen.svg' } : (found ?? player);
+   const rank = profile.rank === undefined ? undefined : format.number(profile.rank, 'integer');
+   const countryRank = profile.countryRank === undefined ? undefined : format.number(profile.countryRank, 'integer');
+ 
+@@ -37,7 +40,7 @@ export function PlayerIdentity({ label, platform = 'scoresaber', player }: Playe
+           <a
+             className="truncate font-semibold underline-offset-2 hover:underline"
+             href={
+-              platform === 'beatleader'
++              bot ? undefined : platform === 'beatleader'
+                 ? `https://beatleader.com/u/${profile.id}`
+                 : `https://scoresaber.com/u/${profile.id}`
+             }
+diff --git a/src/modules/viewer/components/stage-header.tsx b/src/modules/viewer/components/stage-header.tsx
+index 2681ae5..0be44a3 100644
+--- a/src/modules/viewer/components/stage-header.tsx
++++ b/src/modules/viewer/components/stage-header.tsx
+@@ -1,6 +1,6 @@
+ import type { ComponentProps, ReactNode } from 'react';
+ 
+-import { ArrowLeft, Check, Disc3, Hash } from 'lucide-react';
++import { Check, Disc3, Hash } from 'lucide-react';
+ import { useTranslations } from 'use-intl';
+ 
+ import { difficultyName, difficultyRank } from '../../../core/beatmap/info';
+@@ -44,7 +44,6 @@ interface StageHeaderProps {
+   player: ReactNode;
+   selectedKey: string;
+   visible: boolean;
+-  onBack: () => void;
+   onCopyError: () => void;
+   onSelectDifficulty: (key: string) => void;
+ }
+@@ -62,12 +61,10 @@ export function StageHeader({
+   player,
+   selectedKey,
+   visible,
+-  onBack,
+   onCopyError,
+   onSelectDifficulty,
+ }: StageHeaderProps) {
+   const t = useTranslations('viewer.map');
+-  const tc = useTranslations('common');
+   const selectedDifficulty = options.find((option) => option.key === selectedKey)?.difficulty ?? '';
+   const title = map === null ? '' : map.subtitle === '' ? map.title : `${map.title} ${map.subtitle}`;
+   const credits = [map?.author ?? '', map?.mapper ? t('mappedBy', { mapper: map.mapper }) : '']
+@@ -88,9 +85,6 @@ export function StageHeader({
+             (visible || mapVisible) && 'pointer-events-auto',
+           )}
+         >
+-          <Button variant="stage" size="icon-sm" aria-label={tc('back')} title={tc('back')} onClick={onBack}>
+-            <ArrowLeft />
+-          </Button>
+           <div className="bg-muted size-11 shrink-0 overflow-hidden rounded-md @max-2xl/stage:size-9">
+             {coverUrl === null ? (
+               <Disc3 className="text-muted-foreground size-full p-2.5" aria-hidden />
+diff --git a/src/modules/viewer/use-viewer-remote-source.ts b/src/modules/viewer/use-viewer-remote-source.ts
+index 9e52306..4fc887b 100644
+--- a/src/modules/viewer/use-viewer-remote-source.ts
++++ b/src/modules/viewer/use-viewer-remote-source.ts
+@@ -261,6 +261,21 @@ export function useViewerRemoteSource({
+     return Result.gen(async function* () {
+       const replay = yield* Result.await(parseReplay(data));
+       if (!isSourceRequestCurrent(requestId)) return Result.ok(undefined);
++      if (search.replayMap !== undefined) {
++        const zip = yield* Result.await(
++          requestArrayBuffer(sourceDownloadUrl(search.replayMap), {
++            source: 'local',
++            label: 'Map',
++            operation: 'download-map',
++            ...downloadOptions('link', requestId),
++          }),
++        );
++        const files = yield* Result.await(extractMapArchive(new Uint8Array(zip)));
++        if (!isSourceRequestCurrent(requestId)) return Result.ok(undefined);
++        pendingSharedViewRef.current = pending;
++        yield* Result.await(loadSourceFiles(requestId, files, replay, { sourceLink }));
++        return Result.ok(undefined);
++      }
+       const hash = replayMapHash(replay);
+       if (hash === null) {
+         return Result.err(
+@@ -320,8 +335,8 @@ export function useViewerRemoteSource({
+   }
+ 
+   async function loadSharedMap(requestId: number, mapSource: string, pending: PendingSharedView) {
+-    if (!isViewerSourceEnabled('beatsaver')) return disabledSource('beatsaver');
+     if (URL.canParse(mapSource)) return loadMapUrl(requestId, mapSource, pending);
++    if (!isViewerSourceEnabled('beatsaver')) return disabledSource('beatsaver');
+     return loadBeatSaverSource(
+       requestId,
+       fetchBeatSaverMap(mapSource, downloadOptions('beatsaver', requestId)),
+diff --git a/src/modules/viewer/viewer-search.ts b/src/modules/viewer/viewer-search.ts
+index 6db579d..75238ff 100644
+--- a/src/modules/viewer/viewer-search.ts
++++ b/src/modules/viewer/viewer-search.ts
+@@ -55,6 +55,7 @@ export const viewerSearchSchema = z.pipe(
+     party: z.catch(z.optional(livePlayerIdSchema), undefined),
+     map: z.catch(z.optional(mapSourceSchema), undefined),
+     replayUrl: z.catch(z.optional(remoteSourceUrlSchema), undefined),
++    replayMap: z.catch(z.optional(remoteSourceUrlSchema), undefined),
+     scoreId: z.catch(z.optional(scoreIdSchema), undefined),
+     scoreIdBL: z.catch(z.optional(scoreIdSchema), undefined),
+     difficulty: z.catch(z.optional(difficultyRankSchema), undefined),
+diff --git a/src/modules/viewer/viewer-shell.tsx b/src/modules/viewer/viewer-shell.tsx
+index 2bb9887..d956a1a 100644
+--- a/src/modules/viewer/viewer-shell.tsx
++++ b/src/modules/viewer/viewer-shell.tsx
+@@ -82,6 +82,8 @@ import { Button } from '@/components/ui/button';
+ import { cn, type CssVars } from '@/lib/utils';
+ 
+ const swipeThreshold = 48;
++// BSGen 2 shows the one map it was asked for: no start page, no way back to it, no other files and no links to share
++const inBSGen = true;
+ 
+ export function ViewerShell() {
+   const router = useRouter();
+@@ -562,7 +564,7 @@ export function ViewerShell() {
+               ? { icon: UsersRound, iconClassName: '', label: partyT('waitingForHostStart') }
+               : null;
+   const sourcePickerVisible =
+-    sources.mapMeta === null && !remoteActive && !sources.sourceLoading && !session.environmentLoading;
++    !inBSGen && sources.mapMeta === null && !remoteActive && !sources.sourceLoading && !session.environmentLoading;
+   const playbackOverlay = remoteActive
+     ? null
+     : sources.sourceLoading
+@@ -640,7 +642,7 @@ export function ViewerShell() {
+       }}
+       onDrop={(event) => {
+         event.preventDefault();
+-        if (!remoteActive && !clip.active) void sources.loadFiles([...event.dataTransfer.files]);
++        if (!inBSGen && !remoteActive && !clip.active) void sources.loadFiles([...event.dataTransfer.files]);
+       }}
+     >
+       <div
+@@ -762,9 +764,6 @@ export function ViewerShell() {
+             player={player}
+             selectedKey={mapSelectionRow?.key ?? session.selectedKey}
+             visible={chromeVisible}
+-            onBack={() => {
+-              void router.navigate({ to: '/', search: {}, replace: true, reloadDocument: true });
+-            }}
+             onCopyError={() => {
+               setError(t('errors.copyMapInfo'));
+             }}
+@@ -790,7 +789,7 @@ export function ViewerShell() {
+             hasChat={remoteActive}
+             panel={activePanel}
+             sharePanel={
+-              showMapCard || partyActive ? (
++              !inBSGen && (showMapCard || partyActive) ? (
+                 <SharePanel share={share} time={transport.time} onCopyError={reportShareError} />
+               ) : null
+             }
+diff --git a/src/sources/source-urls.ts b/src/sources/source-urls.ts
+index d497e91..a2d6fd3 100644
+--- a/src/sources/source-urls.ts
++++ b/src/sources/source-urls.ts
+@@ -8,5 +8,5 @@ export const scoreSaberReplayUrl = (id: string) => `${env.VITE_SCORESABER_API_UR
+ 
+ export function sourceDownloadUrl(value: string) {
+   const url = new URL(value);
+-  return url.protocol === 'https:' ? `/api/source?${new URLSearchParams({ url: value }).toString()}` : url.href;
++  return url.protocol === 'https:' && url.origin !== window.location.origin ? `/api/source?${new URLSearchParams({ url: value }).toString()}` : url.href;
+ }

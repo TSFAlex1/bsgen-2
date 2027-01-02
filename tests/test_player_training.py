@@ -81,10 +81,17 @@ def test_the_trainer_learns_and_keeps_the_best(tmp_path):
     start = tmp_path / "start.pt"
     torch.save(dict(config=small.config, model=small.state_dict()), start)
     log = common.Log(tmp_path / "run")
-    a = Namespace(init=str(start), hard=0.3, eval_moments=4, lr=3e-3, batch=2, accum=1, workers=0, minutes=0.05, eval_every=1)
+    a = Namespace(init=str(start), hard=0.3, eval_moments=4, lr=3e-3, batch=2, accum=1, workers=0, minutes=0.05, eval_every=1, run="mine")
     player.fit_model(a, "cpu", log, tmp_path, 1, 1)
+    last = torch.load(tmp_path / "run" / "last.pt", weights_only=False)
+    assert last["over"] and last["spent"] > 0 and common.unfinished(tmp_path / "run" / "last.pt", "other") is None
     got = json.loads((tmp_path / "run" / "result.json").read_text())
     assert got["after"] < got["before"]
+    ck = common.unfinished(tmp_path / "run" / "last.pt", "mine")
+    a.minutes, n = 0.08, ck["step"]
+    player.fit_model(a, "cpu", log, tmp_path, 1, 1, ck)  # an interrupted run: it goes on with the steps and the time it had
+    again = common.unfinished(tmp_path / "run" / "last.pt", "mine")
+    assert again["step"] > n and again["spent"] > ck["spent"] and again["before"] == ck["before"]
     from bsgen import botplay
     from bsgen2 import models
     assert botplay.load_player(tmp_path / "run" / "best.pt", "cpu").config == small.config

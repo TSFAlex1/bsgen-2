@@ -55,9 +55,14 @@ def main():
     ap.add_argument("--eval-moments", type=int, default=256)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--device")
+    ap.add_argument("--run", default="", help="name of this run; with the same name again it goes on where it was interrupted")
     a = ap.parse_args()
     dev = common.device(a.device)
     torch.manual_seed(0)
+    log = common.Log(a.out)
+    ck = common.unfinished(log.folder / "last.pt", a.run)
+    if ck and ck.get("over"):  # only its test is missing
+        return check.after_training(a.out, "player", a.data, dev)
     after = a.minutes * 60 + pace.checking("player")
     more = a.replays or (800 if sum(map(len, replays.usable(a.data).values())) < 25 else 0)
     try:
@@ -66,27 +71,32 @@ def main():
         raise SystemExit(str(e))
     if live.over():
         return print("Ended before the training began, so nothing changes. The replays are kept.", flush=True)
-    log = common.Log(a.out)
     packed = log.folder / "motion"
     try:
         train, held = replays.pack(a.data, packed, dev)
         if train < 20 or held < 2:
             raise SystemExit("Too few replays fit. Get more of them, loosen their filters, or download more maps first.")
-        fit_model(a, dev, log, packed, train, held)
+        fit_model(a, dev, log, packed, train, held, ck)
     finally:
         shutil.rmtree(packed, ignore_errors=True)
     check.after_training(a.out, "player", a.data, dev)
 
 
-def fit_model(a, dev, log, packed, train, held):
+def fit_model(a, dev, log, packed, train, held, ck=None):
     model = botplay.load_player(a.init or hub.start("player"), "cpu").float().to(dev)
     ds, ev = MotionData(packed, hard=a.hard), MotionData(packed, val=True, size=a.eval_moments)
     avg, opt, fit = common.Average(model, 0.999), common.optimizer(model, a.lr), common.Fit(log)
     pack = lambda: dict(config=model.config, model={k: v.float().cpu() for k, v in avg.model.state_dict().items()})
     log(event="start", device=dev, train=train, held=held, params=sum(p.numel() for p in model.parameters()))
-    base = best = evaluate(avg.model, ev, dev)
-    log(event="eval", step=0, held=base, note="before training")
-    seen, clock, misses, step, k, run, made = time.time(), live.Clock(a.minutes), 0, 0, 0, [], False
+    step, spent, made = 0, 0.0, False
+    if ck:
+        model.load_state_dict(ck["raw"]), avg.model.load_state_dict(ck["model"]), opt.load_state_dict(ck["opt"])
+        step, spent, base, best, made, avg.n = ck["step"], ck["spent"], ck["before"], ck["best"], ck["made"], ck["step"]
+        torch.manual_seed(step)
+    else:
+        base = best = evaluate(avg.model, ev, dev)
+        log(event="eval", step=0, held=base, note="before training")
+    seen, clock, misses, k, run = time.time(), live.Clock(a.minutes, spent), 0, 0, []
     tell = lambda: pace.tell(clock.left() * 60 + pace.checking("player"))
     tell()
     for b in torch.utils.data.DataLoader(ds, a.batch, num_workers=a.workers, pin_memory=dev.startswith("cuda")):
@@ -98,8 +108,7 @@ def fit_model(a, dev, log, packed, train, held):
         part = clock.part(tell)
         for g in opt.param_groups:
             g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step(), opt.zero_grad(set_to_none=True)
+        common.descend(model, opt)
         avg.update(model)
         step += 1
         if step % 20 == 0:
@@ -112,9 +121,11 @@ def fit_model(a, dev, log, packed, train, held):
             if v < best:
                 best, made = v, True
                 common.save(log.folder / "best.pt", **pack(), step=step, held=v)
-            seen = time.time()
-        if part >= 1 or live.enough(misses):
-            break
+            seen, over = time.time(), part >= 1 or live.enough(misses)
+            common.save(log.folder / "last.pt", **pack(), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best, before=base, made=made,
+                        spent=clock.spent(), run=a.run, over=over)
+            if over:
+                break
     if not made and not (log.folder / "best.pt").exists():  # so that a finished run always counts as done
         common.save(log.folder / "best.pt", **pack(), step=step, held=v)
     log(event="done", step=step, best=best, before=base)

@@ -38,10 +38,11 @@ def run(monkeypatch):
         ran.append(s["id"])
         given_.append(dict(given))
         server.train.update(proc=Step(), step=s["id"], began=time.time())
-    monkeypatch.setattr(server, "STEPS", [dict(id=i, name=i, module="this", note="", ends=i != "check", options=TIMED if i in ("rhythm", "map", "phrases") else [])
+    monkeypatch.setattr(server, "STEPS", [dict(id=i, name=i, module="this", note="", ends=i != "check", options=TIMED + [dict(key="rounds", label="Rounds", default=6, min=1, max=9)] * (i == "phrases") if i in ("rhythm", "map", "phrases") else [])
                                           for i in ("data", "rhythm", "map", "phrases", "check")])
     monkeypatch.setattr(server, "launch", launch)
     monkeypatch.setattr(server, "train", {})
+    monkeypatch.setattr(server, "RETRY_WAIT", 0)
     monkeypatch.setattr(server.pace, "estimate", lambda *a, **k: 60)
     verdicts = {}
     monkeypatch.setattr(hub, "checked", lambda kind: verdicts.get(kind) and dict(verdict=verdicts[kind]))
@@ -153,7 +154,7 @@ def test_when_the_time_is_up_the_step_ends_and_nothing_follows(run):
     assert run.over()["ended_by"] == "time" and run.ran == ["rhythm"]
 
 
-@pytest.mark.parametrize("rule, ran, state", [("stop", 1, "failed"), ("retry", 2, "failed"), ("skip", 2, "done")])
+@pytest.mark.parametrize("rule, ran, state", [("stop", 1, "failed"), ("retry", 4, "failed"), ("skip", 2, "done")])
 def test_what_a_failed_step_does(run, rule, ran, state):
     run.start(skip=["data", "map", "check"], rules=dict(failed=rule))
     for n in range(1, ran + 1):
@@ -196,7 +197,7 @@ def told(tmp_path, monkeypatch):
 
 def test_a_clock_leaves_out_pauses_and_can_be_given_more(told, monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(live.time, "time", lambda: now[0])
+    monkeypatch.setattr(live, "now", lambda: now[0])
 
     def sleep(s):
         now[0] += 600
@@ -218,3 +219,78 @@ def test_a_clock_leaves_out_pauses_and_can_be_given_more(told, monkeypatch):
 def test_without_the_app_nothing_is_asked(monkeypatch):
     monkeypatch.delenv("BSGEN2_ASK", raising=False)
     assert not live.over() and live.wait() == 0 and not live.enough(99)
+
+
+def test_a_run_that_broke_off_goes_on_where_it_was(run, monkeypatch):
+    run.start(skip=["check"], rules=dict(hours=40), options=dict(map=dict(minutes=50)))
+    run.at(1), run.end(), run.at(2), run.end()
+    assert run.at(3) == "map"
+    until(lambda: json.loads((paths.RUNS / "run.json").read_text())["auto"]["now"] == "map")
+    left = (paths.RUNS / "run.json").read_text()
+    web.post("/api/train-stop"), run.over()
+    until(lambda: json.loads((paths.RUNS / "run.json").read_text())["auto"]["state"] == "stopped")
+    assert server.broken_off() is None and web.post("/api/train-on").status_code == 409  # stopped on purpose
+    was = json.loads(left)
+    was["at"] -= 7200  # the computer went off two hours ago, after an hour of training
+    was["auto"]["began"] -= 7200 + 3600
+    (paths.RUNS / "run.json").write_text(json.dumps(was))
+    server.train.clear()
+    cut = web.get("/api/train").json()["cut"]
+    assert (cut["step"], cut["at"], cut["of"], cut["failed"]) == ("map", 2, 4, False) and cut["hours"] == pytest.approx(1, abs=0.1)
+    assert web.post("/api/train-on").status_code == 200
+    assert run.at(4) == "map" and run.looks[3]["run"] == run.looks[2]["run"] and run.looks[3]["minutes"] == 50
+    assert server.used(server.train["auto"]) == pytest.approx(3600, abs=60)  # the hours it was off don't count
+    run.end()
+    assert run.at(5) == "phrases" and run.looks[4]["run"] != run.looks[3]["run"]
+    run.end()
+    assert run.over()["done"] == ["data", "rhythm", "map", "phrases"] and server.broken_off() is None
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", "{}", '{"auto": {"state": "running", "done": [], "steps": ["nonsense"]}}', '{"auto": 3}'])
+def test_a_broken_note_of_a_run_is_no_run(run, text):
+    paths.RUNS.mkdir(parents=True, exist_ok=True)
+    (paths.RUNS / "run.json").write_text(text)
+    assert server.broken_off() is None and web.get("/api/train").json()["cut"] is None
+
+
+def test_a_second_try_goes_on_instead_of_starting_over(run):
+    run.start(skip=["data", "map", "phrases", "check"], rules=dict(failed="retry", goes=0))
+    run.at(1), run.end(1)
+    assert run.at(2) == "rhythm" and run.looks[0]["run"] == run.looks[1]["run"] and run.looks[1]["workers"] == 1
+    run.end()
+    assert run.over()["state"] == "done" and len(run.ran) == 2
+
+
+def test_everything_gets_shorter_to_fit_the_hours(run, monkeypatch):
+    monkeypatch.setattr(server.pace, "estimate", lambda step, given, *a, **k: (given.get("minutes") or 0) * 60 + 600)
+    run.verdicts.update(rhythm="same", map="same")
+    run.start(skip=["data", "check"], rules=dict(hours=3, goes=5), options={k: dict(minutes=100) for k in ("rhythm", "map", "phrases")})
+    run.at(1)
+    assert run.looks[0]["minutes"] == pytest.approx(50, abs=1)  # 180 minutes, less 3 tests of 10
+    server.train["auto"]["began"] -= 3600
+    run.end(), run.at(2)
+    assert run.looks[1]["minutes"] == pytest.approx(50, abs=1)
+    server.train["auto"]["began"] -= 3600
+    run.end(), run.at(3)
+    assert run.looks[2]["minutes"] == pytest.approx(50, abs=1) and run.looks[2]["rounds"] >= 1
+    server.train["auto"]["began"] -= 3000
+    run.end()
+    assert run.over()["ended_by"] == "time" and len(run.ran) == 3  # no extra go in ten minutes
+
+
+def test_sleep_is_not_training_time(run):
+    run.start(skip=["data"], rules=dict(hours=2))
+    run.at(1)
+    a = server.train["auto"]
+    a["began"] -= 9000
+    a["slept"] = 7200
+    time.sleep(0.1)
+    assert a["ending"] is None and not server.late(a)
+
+
+def test_the_computer_is_looked_over_first(monkeypatch):
+    monkeypatch.setattr(server.shutil, "disk_usage", lambda p: type("D", (), dict(free=9e9, total=9e9, used=0))())
+    monkeypatch.setattr(server.options, "plugged_in", lambda: False)
+    got = server.ready(8000)
+    assert any("disk" in r["text"] and not r["ok"] for r in got) and any("battery" in r["text"] and r["ok"] is False for r in got)
+    assert all(r["ok"] for r in server.ready(100) if "disk" in r["text"])

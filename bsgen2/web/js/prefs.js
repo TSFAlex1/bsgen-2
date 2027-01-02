@@ -29,6 +29,7 @@ export const GROUPS = [
     {key: 'keys', label: 'Keyboard shortcuts', help: '1 to 8 open the pages, / goes to the search field.', type: 'switch', default: true},
     {key: 'sort', label: 'Library order', help: 'How your maps are sorted when you open the library.', type: 'seg', default: 'made', options: seg(['made', 'Newest'], ['stars', 'Hardest'], ['title', 'Title'])},
     {key: 'played', old: true, label: 'Previews start with', help: 'Every note cut perfectly, or the bot’s replay. With the bot, opening a map makes its replay if there is none.', type: 'seg', default: false, options: seg([false, 'Perfect'], [true, 'AI bot'])},
+    {key: 'viewer', label: 'Viewer', help: 'What shows maps and replays in the app. BeatLeader’s needs a current Chrome or Edge. ChroViewer also runs in browsers without WebGPU. You can switch under every preview too.', type: 'seg', default: 'beatleader', options: seg(['beatleader', 'BeatLeader'], ['chro', 'ChroViewer'])},
     {key: 'site', old: true, label: 'Rules shown first', help: 'On the report of a map that wasn’t made for one of the two sites.', type: 'seg', default: 'beatleader', options: seg(['beatleader', 'BeatLeader'], ['scoresaber', 'ScoreSaber'])}]},
   {id: 'maps', title: 'Maps', items: [
     {key: 'game_folder', on: 'app', label: 'Beat Saber’s folder', help: 'The game’s folder, or CustomLevels inside it. For Quest, use the zip.', type: 'folder', default: ''},

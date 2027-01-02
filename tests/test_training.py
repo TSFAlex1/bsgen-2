@@ -246,3 +246,77 @@ def test_rhythm_training_swaps_the_past(monkeypatch):
     assert 0.2 < part.mean() < 0.7 and part.std() > 0.1, "some songs keep most of the mapper's beats, some few"
     assert (got == 7).any() and (got[:, 0] == prev[:, 0]).float().mean() > 0.9
     assert torch.equal(t.own_past(Same(), b, None, "cpu", 0.0, stray=0.0), prev)
+
+
+def test_a_step_that_is_not_a_number_is_left_out():
+    from bsgen2.train import common
+    m = torch.nn.Linear(2, 1)
+    opt, was = torch.optim.SGD(m.parameters(), 0.1), m.weight.detach().clone()
+    (m(torch.ones(1, 2)) * float("nan")).sum().backward()
+    assert not common.descend(m, opt) and torch.equal(m.weight, was) and m.weight.grad is None
+    m(torch.ones(1, 2)).sum().backward()
+    assert common.descend(m, opt) and not torch.equal(m.weight, was)
+
+
+def test_a_save_that_broke_off_starts_again(tmp_path):
+    from bsgen2.train import common
+    (tmp_path / "last.pt").write_bytes(b"half of a file")
+    assert common.unfinished(tmp_path / "last.pt", "a") is None
+    common.save(tmp_path / "last.pt", run="a", step=4)
+    assert common.unfinished(tmp_path / "last.pt", "a")["step"] == 4
+    assert common.unfinished(tmp_path / "last.pt", "b") is None and common.unfinished(tmp_path / "last.pt", "") is None
+
+
+def test_phrases_go_on_after_a_crash(tmp_path, monkeypatch):
+    """Rounds that are done stay done, drafts that are written are used, and the time that was spent is spent."""
+    import sys
+
+    from bsgen2 import check
+    from bsgen2.train import phrases as t
+    rows = [dict(id=f"m{i}", name="Hard") for i in range(60)]
+    start, did, crash = tmp_path / "start.pt", [], [True]
+    start.write_bytes(b"0")
+
+    class Edges:
+        mappers, amount_edges = {}, None
+
+    class Made(list):
+        def __init__(self, *a, **k): super().__init__(range(9))
+
+    def draft(some, folder, model, *a):
+        folder.mkdir(parents=True, exist_ok=True)
+        did.append(("draft", folder.name, model.read_bytes()))
+
+    def train(best, ds, ev, a, minutes, out, dev, note, turn, left):
+        did.append(("train", turn, best.read_bytes()))
+        if turn == 2 and crash:
+            crash.clear()
+            raise RuntimeError("the driver is gone")
+        out.write_bytes(str(turn).encode())
+        return out
+    monkeypatch.setattr(t.sets, "diffs", lambda *a: rows)
+    monkeypatch.setattr(t.sample, "load_model", lambda *a: Edges)
+    monkeypatch.setattr(t, "Pairs", Made)
+    monkeypatch.setattr(t, "draft", draft)
+    monkeypatch.setattr(t, "train", train)
+    monkeypatch.setattr(t, "phrases_held", lambda r: r)
+    monkeypatch.setattr(check, "songs_for", lambda *a, **k: [])
+
+    def far(songs, models, dev, say, broken):
+        broken.update(earlier=np.zeros(3), new=np.zeros(3))
+        return "x", dict(earlier=np.ones(3), new=np.zeros(3))
+    monkeypatch.setattr(check, "map_far", far)
+    monkeypatch.setattr(check, "verdict", lambda *a: dict(verdict="better", change=dict(mean=-1.0)))
+    args = ["phrases", "--out", str(tmp_path / "out"), "--init", str(start), "--device", "cpu", "--minutes", "60", "--rounds", "3"]
+    monkeypatch.setattr(sys, "argv", args + ["--run", "7-1"])
+    with pytest.raises(RuntimeError):
+        t.main()
+    n = len(did)
+    t.main()
+    assert did[n:n + 2] == [("train", 2, b"1"), ("draft", "val", b"2")], "the second round trains again, from the first one's model and on its drafts"
+    assert [x[1] for x in did if x[0] == "train"] == [1, 2, 2, 3] and (tmp_path / "out" / "best.pt").read_bytes() == b"3"
+    assert json.loads((tmp_path / "out" / "result.json").read_text())["rounds"] == 3
+    n = len(did)
+    monkeypatch.setattr(sys, "argv", args + ["--run", "8-1"])
+    t.main()
+    assert [x[1] for x in did[n:] if x[0] == "train"] == [1, 2, 3], "another run starts at the beginning"

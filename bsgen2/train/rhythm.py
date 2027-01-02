@@ -115,6 +115,7 @@ def main():
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--device")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--run", default="", help="name of this run; with the same name again it goes on where it was interrupted")
     a = ap.parse_args()
     dev = common.device(a.device)
     torch.manual_seed(0)
@@ -125,18 +126,26 @@ def main():
     log = common.Log(a.out)
     avg = common.Average(model)
     opt = common.optimizer(model, a.lr, fast=("detail",), fast_lr=a.new_lr)
-    step, best = 0, float("inf")
+    step, best, spent, base, shown = 0, float("inf"), 0.0, None, None
     last = log.folder / "last.pt"
-    if a.resume and last.exists():
+    ck = common.unfinished(last, a.run)
+    if ck and ck.get("over"):  # only its test is missing
+        return check.after_training(a.out, "rhythm", a.data, dev)
+    if ck:
+        spent, base, shown = ck["spent"], ck["before"], ck["shown"]
+    elif a.resume and last.exists():
         ck = torch.load(last, map_location="cpu", weights_only=False)
+    if ck:
         model.load_state_dict(ck["raw"]), avg.model.load_state_dict(ck["model"]), opt.load_state_dict(ck["opt"])
         step, best, avg.n = ck["step"], ck["best"] if ck.get("scored") else float("inf"), ck["step"]
+        torch.manual_seed(step)
     total = int(a.epochs * len(rows) / a.batch / a.accum)
     log(event="start", device=dev, train=len(rows), held=len(held), steps=total if not a.minutes else None)
-    base, alone = measure(model, held, dev)
-    log(event="eval", step=step, held=base, alone=alone, note="before training")
-    shown = base
-    seen, clock, misses = time.time(), live.Clock(a.minutes or 1e9), 0
+    if base is None:
+        base, alone = measure(model, held, dev)
+        log(event="eval", step=step, held=base, alone=alone, note="before training")
+        shown = base
+    seen, clock, misses = time.time(), live.Clock(a.minutes or 1e9, spent), 0
 
     def tell(part):
         if a.minutes or part > 0.02:
@@ -162,9 +171,7 @@ def main():
             part = now if a.minutes or live.over() else step / max(total, 1)
             for g in opt.param_groups:
                 g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            opt.zero_grad(set_to_none=True)
+            common.descend(model, opt)
             avg.update(model)
             step += 1
             if step % 25 == 0:
@@ -179,9 +186,10 @@ def main():
                 if v < best:
                     best, shown = v, held_out
                     common.save(log.folder / "best.pt", **pack(avg.model), step=step, held=held_out, before=base)
-                common.save(last, **pack(avg.model), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best, scored=True)
-                seen = time.time()
                 done = done or live.enough(misses)
+                common.save(last, **pack(avg.model), raw=model.state_dict(), opt=opt.state_dict(), step=step, best=best, scored=True, before=base, shown=shown,
+                            spent=clock.spent(), run=a.run, over=bool(done))
+                seen = time.time()
             if done:
                 break
         epoch += 1

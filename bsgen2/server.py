@@ -2,6 +2,7 @@
 
     python -m bsgen2
 """
+import contextlib
 import errno
 import json
 import os
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.convertors import StringConvertor, register_url_convertor
 
-from . import __version__, options, pace, paths, relay, settings, shelf, whose
+from . import __version__, live, options, pace, paths, relay, settings, shelf, whose
 from .data import catalog, replays as plays_of
 from . import models as kept
 from .jobs import CARD, Job, Queue, Rewrite, explain
@@ -1044,11 +1045,11 @@ STEPS = [
 ]
 
 
-# how far the "Train everything" button goes
+# how far the "Train everything" button goes. `rules` and `skip`: what it sets on the page besides the options. The others have no time limit
 PLANS = [
     dict(id="evening", name="Evening", note="A first try", options=dict(data=dict(maps=1000), rhythm=dict(minutes=30), map=dict(minutes=60), phrases=dict(minutes=80, rounds=1), replays=dict(replays=300), player=dict(minutes=30), check=dict(songs=60), fakes=dict(songs=200), critic=dict(epochs=15))),
     dict(id="night", name="Night", note="A good balance", options=dict(data=dict(maps=3000), rhythm=dict(minutes=90), map=dict(minutes=180), phrases=dict(minutes=240, rounds=3), replays=dict(replays=800), player=dict(minutes=60), check=dict(songs=100), fakes=dict(songs=400), critic=dict(epochs=30))),
-    dict(id="weekend", name="Weekend", note="Many more maps", options=dict(data=dict(maps=8000), rhythm=dict(minutes=240), map=dict(minutes=900), phrases=dict(minutes=1200, rounds=6), replays=dict(replays=2000), player=dict(minutes=150), check=dict(songs=120), fakes=dict(songs=800), critic=dict(epochs=30))),
+    dict(id="weekend", name="2 days", note="The best that fits in 48 hours on a laptop RTX 4060", rules=dict(hours=48), skip=["fakes", "critic"], options=dict(data=dict(maps=8000), rhythm=dict(minutes=120), map=dict(minutes=1140), phrases=dict(minutes=900, rounds=6), replays=dict(replays=2000), player=dict(minutes=120), check=dict(songs=160), fakes=dict(songs=800), critic=dict(epochs=30))),
     dict(id="all", name="All out", note="The strongest this computer can train", options=dict(data=dict(maps=12000), rhythm=dict(minutes=600), map=dict(minutes=2400), phrases=dict(minutes=3600, rounds=12), replays=dict(replays=4000), player=dict(minutes=300), check=dict(songs=200), fakes=dict(songs=1500), critic=dict(epochs=40))),
 ]
 
@@ -1067,6 +1068,7 @@ def train_running():
 
 
 MOST_GOES = 10
+MAP_BYTES = 2_800_000  # of disk, for one map to learn from
 MOST_HOURS = 240
 RESULT = dict(rhythm="rhythm", map="map", phrases="map", player="player")  # which model a step trains and tests
 
@@ -1108,8 +1110,86 @@ def ask(auto):
 asking = threading.Lock()
 
 
+def used(auto):
+    """Seconds a run has been going, without the time the computer slept."""
+    return time.time() - auto["began"] - auto.get("slept", 0)
+
+
 def late(auto):
-    return bool(auto["rules"]["hours"]) and time.time() - auto["began"] > auto["rules"]["hours"] * 3600
+    return bool(auto["rules"]["hours"]) and used(auto) > auto["rules"]["hours"] * 3600
+
+
+SHORTEST = dict(rhythm=20, map=30, phrases=45, player=10)  # minutes; an extra go with less isn't worth its test
+
+
+def fit_in(auto, options, at):
+    """The options of the step at `at` once the time for everything is limited. The learning rate falls with the minutes a step is given, so one
+    that is cut off half-way is worth much less than one that knew. So when what is left is too little for what is planned, all that is still to
+    come gets shorter by the same part. None: there is too little left for an extra go."""
+    i, given = auto["steps"][at], options[auto["steps"][at]]
+    timed = lambda x: any(o["key"] == "minutes" for o in next(s for s in STEPS if s["id"] == x)["options"])
+    if not auto["rules"]["hours"] or not timed(i) or auto.get("alone"):
+        return given
+    minutes = lambda x: option(next(s for s in STEPS if s["id"] == x), options.get(x) or {}, "minutes")
+    later = [x for k, x in enumerate(auto["steps"]) if k > at and k not in auto["skips"]]
+    whole = {x: pace.estimate(x, dict(options.get(x) or {}, minutes=minutes(x), songs=tests_on(options)), missing=True) if timed(x) else (train.get("times") or {}).get(x, 0) for x in {i, *later}}
+    left = auto["rules"]["hours"] * 3600 - used(auto)
+    training = 60 * sum(minutes(x) for x in [i, *later] if timed(x))
+    share = (left - sum(whole[x] for x in [i, *later]) + training) / max(training, 1)
+    if share >= 1:
+        return given
+    if at >= auto.get("planned", len(auto["steps"])) and share * minutes(i) < SHORTEST.get(i, 20):
+        return None
+    low = next(o["min"] for s in STEPS if s["id"] == i for o in s["options"] if o["key"] == "minutes")
+    out = dict(given, minutes=max(int(share * minutes(i)), low))
+    if i == "phrases":  # fewer rounds rather than short ones
+        rounds = option(next(s for s in STEPS if s["id"] == i), given, "rounds")
+        out["rounds"] = max(round(rounds * out["minutes"] / minutes(i)), 1)
+    return out
+
+
+def tests_on(options):
+    return max(int((options.get("check") or {}).get("songs") or pace.CHECKED), pace.CHECKED)
+
+
+def write_down(auto, options):
+    """Keeps the run on disk, so that it can go on after a crash or a restart of the computer."""
+    p = paths.RUNS / "run.json"
+    with contextlib.suppress(OSError):
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(auto=auto, options=options, times=train.get("times"), at=time.time())), encoding="utf-8")
+        tmp.replace(p)
+
+
+def broken_off():
+    """The last run if something other than its end or the person ended it."""
+    try:
+        was = json.loads((paths.RUNS / "run.json").read_text(encoding="utf-8"))
+        a = was["auto"]
+        known = {s["id"] for s in STEPS}
+        return was if a["state"] in ("running", "failed") and len(a["done"]) < len(a["steps"]) and set(a["steps"]) <= known else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ready(more=0):
+    """What should be right before a long run: [{ok, text}]."""
+    import torch
+    out = []
+    say = lambda ok, text: out.append(dict(ok=ok, text=text))
+    if torch.cuda.is_available():
+        free, total = torch.cuda.mem_get_info()
+        say(True, f"{torch.cuda.get_device_name(0)} can be used")
+        say(free > 0.72 * min(total, 8e9), f"{free / 1e9:.1f} of {total / 1e9:.1f} GB graphics memory is free" + ("" if free > 0.72 * min(total, 8e9) else ". Close games and other programs that use the card"))
+    else:
+        say(False, "No NVIDIA card can be used, so training would take about eight times as long or more")
+    need, disk = more * MAP_BYTES + 8e9, shutil.disk_usage(paths.HOME).free
+    say(disk > need, f"{disk / 1e9:.0f} GB of disk is free, and about {need / 1e9:.0f} GB is needed")
+    plugged = options.plugged_in()
+    if plugged is not None:
+        say(plugged, "The computer is plugged in" if plugged else "The computer runs on battery. Plug it in, or the card is far slower")
+    say(sys.platform == "win32" or None, "The computer stays awake by itself while it trains. Leave the lid open, and pause Windows updates for these days" if sys.platform == "win32" else "Turn off sleep in the system's settings. A closed lid pauses the training")
+    return out
 
 
 def finished(s):
@@ -1136,6 +1216,7 @@ def times(options, skip=(), fits=None, all_steps=True, plays=None):
         more = None if fits is None else max(min(given["maps"], fits[0]) - fits[1], 0) if s["id"] == "data" else None
         if s["id"] == "replays" and plays is not None:
             more = max(given["replays"] - plays, 0)
+        given["songs"] = given.get("songs") or tests_on(options)
         out[s["id"]] = 0 if s["id"] in skip else round(pace.estimate(s["id"], given, more, missing=all_steps))
     return out
 
@@ -1169,7 +1250,7 @@ def left_now():
         later.append(i)
     whole = step + sum(asked.get(x, 0) for x in later)
     if auto["rules"]["hours"]:  # nothing new starts after that, and the running step ends
-        whole = min(whole, max(auto["began"] + 3600 * auto["rules"]["hours"] - time.time(), step if auto["ending"] else 0))
+        whole = min(whole, max(3600 * auto["rules"]["hours"] - used(auto), step if auto["ending"] else 0))
     return step, whole
 
 
@@ -1209,8 +1290,10 @@ def train_state():
     if train.get("log") and Path(train["log"]).exists():
         tail = Path(train["log"]).read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
     step_left, whole_left = left_now()
-    return dict(steps=STEPS, replays=replays_here(), replay_groups=plays_of.GROUPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
-                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, once=[s["id"] for s in STEPS if finished(s)], results=results(len(rows)), map_bytes=2_800_000, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
+    was = None if train_running() else broken_off()
+    cut = was and dict(step=was["auto"]["steps"][len(was["auto"]["done"])], at=len(was["auto"]["done"]), of=len(was["auto"]["steps"]), hours=round((was["at"] - was["auto"]["began"]) / 3600, 1), failed=was["auto"]["state"] == "failed")
+    return dict(cut=cut, steps=STEPS, replays=replays_here(), replay_groups=plays_of.GROUPS, filter_groups=catalog.GROUPS, step_left=step_left, whole_left=whole_left, times=train.get("times"), maps=len(rows), held=sum(r["split"] == "test" for r in rows), levels=len(levels), hours=round(sum(r["seconds"] for r in rows) / 3600, 1),
+                notes=sum(d["notes"] for d in levels), stars=hist, logs=logs, running=train.get("step") if step_running() or auto_running() else None, auto=train.get("auto"), plans=PLANS, once=[s["id"] for s in STEPS if finished(s)], results=results(len(rows)), map_bytes=MAP_BYTES, free=shutil.disk_usage(paths.HOME).free, last=train.get("step"),
                 code=None if train.get("proc") is None else train["proc"].poll(), tail=tail, began=train.get("began"), phase=pace.doing(train["began"]) if step_running() else None)
 
 
@@ -1254,8 +1337,11 @@ async def train_plan(request: Request):
     skip |= once_done(options)
     whole = times(options, skip, fits, plays=plays)
     alone = times(options, (), fits, all_steps=False, plays=plays)
-    return dict(fit=fits and fits[0], mine=fits and fits[1], left_out=fits and fits[2], replays=plays, steps=alone, whole=sum(whole.values()),
-                plans={p["id"]: sum(times({k: dict(options.get(k) or {}, **v) for k, v in p["options"].items()}, skip, fits, plays=plays).values()) for p in PLANS})
+    asked = option(STEPS[0], options.get("data") or {}, "maps")
+    more = 0 if "data" in skip else asked if fits is None else max(min(asked, fits[0]) - fits[1], 0)
+    leaves = {i for p in PLANS for i in p.get("skip", ())}  # choosing a plan decides these anew
+    return dict(ready=ready(more), fit=fits and fits[0], mine=fits and fits[1], left_out=fits and fits[2], replays=plays, steps=alone, whole=sum(whole.values()),
+                plans={p["id"]: sum(times({k: dict(options.get(k) or {}, **v) for k, v in p["options"].items()}, skip - leaves | set(p.get("skip", ())), fits, plays=plays).values()) for p in PLANS})
 
 
 @app.post("/api/train-clear")
@@ -1289,6 +1375,8 @@ def launch(s, given):
         if given.get("resume") and s["id"] != "player":
             cmd.append("--resume")
         kept.keep(s["id"])  # new training writes over the last result
+    if given.get("run") and s["id"] in RESULT:
+        cmd += ["--run", given["run"]] + (["--workers", str(given["workers"])] if given.get("workers") else [])
     if s["id"] == "check":
         if given.get("saved"):
             cmd += ["--saved", kept.where(given["saved"]).name]
@@ -1302,9 +1390,9 @@ def launch(s, given):
         torch.cuda.empty_cache()
     log = paths.RUNS / f"{s['id']}.out"
     log.parent.mkdir(parents=True, exist_ok=True)
-    with open(log, "w", encoding="utf-8") as f:
+    with open(log, "a" if given.get("again_") else "w", encoding="utf-8") as f:  # what went wrong stays readable when it is tried again
         more, how = options.for_training()
-        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, **how, env=dict(os.environ, **more, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_ASK=str(paths.RUNS / "ask.json"), BSGEN2_LOOKS=str(given.get("looks") or 1)))
+        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, cwd=paths.ROOT, **how, env=dict(os.environ, **more, PYTHONUTF8="1", BSGEN2_TELL=str(paths.RUNS / "progress.json"), BSGEN2_ASK=str(paths.RUNS / "ask.json"), BSGEN2_APP=str(os.getpid()), BSGEN2_LOOKS=str(given.get("looks") or 1), BSGEN2_SONGS=str(given.get("songs") or "")))
     options.step_back(proc)
     train.update(proc=proc, step=s["id"], given=given, log=str(log), began=time.time())
     return " ".join(["python", *cmd[2:]])
@@ -1351,10 +1439,13 @@ def bar(auto, at):
     return round(1 / share, 3)
 
 
+RETRIES, RETRY_WAIT = 3, 10
+
+
 def run_steps(auto, options):
     """One step after the other. It lives in the app, not the page, so the page can be closed. `auto` can change on the way (see train_live)."""
     from bsgen import hub
-    rules, tried = auto["rules"], set()
+    rules, tried, told, waiting = auto["rules"], {}, 0, 0
     stay_awake(True)
     try:
         while auto["state"] == "running":
@@ -1380,24 +1471,45 @@ def run_steps(auto, options):
                 auto["done"].append(i)
                 continue
             auto["now"] = i
-            if auto["paused"]:
+            if auto["paused"] or time.time() < waiting:
                 time.sleep(0.3)
                 continue
             s = next(s for s in STEPS if s["id"] == i)
             with stepping:
                 if auto["state"] != "running":
                     break
+                given = options.setdefault(i, {})
+                again = auto.get("doing")  # what this very step was given before something ended it
+                if again and again.get("at") == at:
+                    given = dict(again["given"], again_=True)
+                    if at in tried:
+                        given["workers"] = 1  # most failures in the middle of the night are about memory
+                else:
+                    given = fit_in(auto, options, at)
+                    if given is None:
+                        auto.update(state="done", ended_by="time")
+                        break
+                    given = dict(given)
+                    if i in RESULT:
+                        given.update(looks=bar(auto, at), songs=tests_on(options), run=f"{auto['began']:.0f}-{at}")
+                    auto["doing"] = dict(at=at, given=given)
                 auto.update(ending=None, more=0, jump=False)
                 ask(auto)
-                given = options.setdefault(i, {})
-                if i in RESULT:
-                    given["looks"] = bar(auto, at)
                 launch(s, given)
+                write_down(auto, options)
+            wall, awake = time.time(), live.now()
             while True:
                 try:
                     code = train["proc"].wait(1)
                     break
                 except subprocess.TimeoutExpired:
+                    gone = time.time() - wall - (live.now() - awake)
+                    if gone > 5:  # it slept
+                        auto["slept"] = auto.get("slept", 0) + gone
+                    wall, awake = time.time(), live.now()
+                    if wall - told > 30:
+                        told = wall
+                        write_down(auto, options)
                     if late(auto) and not auto["ending"]:
                         auto["ending"] = "time"
                         ask(auto)
@@ -1408,8 +1520,10 @@ def run_steps(auto, options):
                     auto["skips"].append(at)
                     auto["then"] = "on" if auto["then"] == "again" else auto["then"]
                 elif code:
-                    if rules["failed"] == "retry" and at not in tried:
-                        tried.add(at)
+                    if rules["failed"] == "retry" and tried.get(at, 0) < RETRIES:
+                        tried[at] = tried.get(at, 0) + 1
+                        auto["again"] = auto.get("again", 0) + 1
+                        waiting = time.time() + RETRY_WAIT  # a graphics driver that crashed needs a moment
                         continue
                     if rules["failed"] != "skip" and not s.get("optional") and not auto["go"]:
                         auto.update(state="failed", error=i)
@@ -1419,6 +1533,7 @@ def run_steps(auto, options):
                     auto["won"].append(RESULT[i])
                 if auto["then"] == "again":
                     auto["steps"].insert(at + 1, i)
+                    auto["planned"] = auto.get("planned", len(auto["steps"]) - 1) + 1
                     auto["skips"] = [k + (k > at) for k in auto["skips"]]
                     options[i] = {k: v for k, v in options[i].items() if k != "resume"}
                     auto["then"] = "on"
@@ -1427,13 +1542,14 @@ def run_steps(auto, options):
         auto.update(state="failed", error=auto.get("now"), why=explain(e))
     finally:
         auto.update(now=None, ended=time.time(), paused=False)
+        write_down(auto, options)
         queue.forget_models()
         stay_awake(False)
 
 
 def new_run(steps, rules=None, alone=False):
     return dict(state="running", steps=steps, alone=alone, rules=rules_of(rules), then="on", paused=False, ending=None, more=0, jump=False, skips=[], won=[], spent={},
-                go=0, missed=[], done=[], now=steps[0], began=time.time())
+                go=0, missed=[], done=[], now=steps[0], began=time.time(), planned=len(steps))
 
 
 def set_going(steps, options, rules, alone=False, spent=()):
@@ -1460,6 +1576,24 @@ async def train_all(request: Request):
     train["times"] = times(options, fits=fits, plays=plays)
     options["check"] = dict(options.get("check") or {}, missing=True)  # training checks its own result
     set_going(steps, options, rules_of(r.get("rules")))
+    return dict(ok=True)
+
+
+@app.post("/api/train-on")
+def train_on():
+    """Goes on with a run that a crash, an error or a restart of the computer broke off. Finished steps stay done, and the one that was
+    running goes on from its last save."""
+    may_train()
+    was = broken_off()
+    if not was:
+        raise HTTPException(409, "There is no run to go on with.")
+    auto, off = was["auto"], time.time() - was["at"]
+    auto.update(state="running", paused=False, ending=None, more=0, jump=False, began=auto["began"] + off, now=auto["steps"][len(auto["done"])])
+    for k in ("error", "why", "ended", "ended_by"):
+        auto.pop(k, None)
+    auto["rules"] = rules_of(auto.get("rules"))
+    train.update(auto=auto, times=was.get("times"))
+    threading.Thread(target=run_steps, args=(auto, was["options"]), daemon=True, name="training").start()
     return dict(ok=True)
 
 
@@ -1583,10 +1717,7 @@ async def train_start(step: str, request: Request):
 def end_step():
     if step_running():
         pid = train["proc"].pid
-        try:  # on Linux the helpers of a step that is ended would wait for it forever
-            helpers = [int(x) for x in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
-        except OSError:
-            helpers = []
+        helpers = live.helpers(pid)
         train["proc"].terminate()
         try:
             train["proc"].wait(10)
@@ -1652,6 +1783,30 @@ async def set_options(request: Request):
     at_home(request)
     options.put(await request.json())
     return app_options()
+
+
+@app.get("/api/viewer-settings")
+def viewer_settings():
+    own = relay.own_look()
+    return dict(name=own["name"], at=own["at"]) if own else dict(name=None)
+
+
+@app.post("/api/viewer-settings")
+async def bring_viewer_settings(request: Request, file: UploadFile = File(...)):
+    """A settings file saved by BeatLeader's viewer, for the viewer in this app."""
+    at_home(request)
+    try:
+        relay.bring_look(file.filename, await file.read(2_000_000))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return viewer_settings()
+
+
+@app.delete("/api/viewer-settings")
+def drop_viewer_settings(request: Request):
+    at_home(request)
+    relay.drop_look()
+    return viewer_settings()
 
 
 @app.get("/api/phone")

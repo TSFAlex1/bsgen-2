@@ -16,8 +16,7 @@ from . import live, paths
 USUAL = dict(maps=0.6, replays=0.6, check_rhythm=16, check_map=20, check_player=6, fakes=8, critic=15)
 SLOWER = 8  # without a graphics card, for all but the downloads
 DOWNLOADS = ("maps", "replays")
-CHECKED = 100  # songs a trainer checks its result on
-MIXED = 100  # and as many more, in time, to pick the best mixture with the original
+CHECKED = 100  # songs a trainer checks its result on, unless the plan asks for more. Picking the best mixture with the original takes as long again
 _lock = threading.Lock()
 
 
@@ -42,6 +41,14 @@ def _write(path, what):
         tmp.replace(path)
     except OSError:  # Windows, while the app has it open; the next one will do
         tmp.unlink(missing_ok=True)
+
+
+def songs():
+    """How many songs the run that is going on tests its models on. More of them tell smaller gains from luck."""
+    try:
+        return max(int(os.environ.get("BSGEN2_SONGS") or CHECKED), CHECKED)
+    except ValueError:
+        return CHECKED
 
 
 def book():
@@ -101,9 +108,9 @@ class Count:
             remember(f"{self.key}{'' if self.fast else '_cpu'}", round((time.time() - self.t0) / n, 3))
 
 
-def checking(kind, songs=CHECKED + MIXED, fast=None):
+def checking(kind, n=None, fast=None):
     """Seconds for the test at the end of training one of the models."""
-    return songs * one(f"check_{kind}", fast)
+    return (n or 2 * songs()) * one(f"check_{kind}", fast)
 
 
 def estimate(step, given, to_get=None, missing=False):
@@ -115,10 +122,11 @@ def estimate(step, given, to_get=None, missing=False):
         return (n["maps"] if to_get is None else to_get) * one("maps", True) + 5
     if step == "replays":
         return (n["replays"] if to_get is None else to_get) * one("replays", True) + 5
+    tested = n.get("songs") or CHECKED
     if step == "phrases":
-        return n["minutes"] * 60 + checking("map", CHECKED)
+        return n["minutes"] * 60 + checking("map", tested)
     if step in ("rhythm", "map", "player"):
-        return n["minutes"] * 60 + checking(step)
+        return n["minutes"] * 60 + checking(step, 2 * tested)
     if step == "check":
         return 5 if missing else sum(checking(k, n["songs"]) for k in ("rhythm", "map", "player"))
     return n["songs"] * one("fakes") if step == "fakes" else n["epochs"] * one("critic")

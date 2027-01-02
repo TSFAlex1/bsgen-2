@@ -82,6 +82,8 @@ The cell only calls `bsgen2/colab.py`. It uses Colab's own Python and PyTorch in
   On the command line: `--difficulty Hard Expert --stars auto 8`.
 - **Map report**: stars, density, reaction time, swing speeds and where every measurement falls next to human maps of the same star level.
   It lists problems a playtester would point at and the ranking criteria a program can check. Any map zip can be opened, not only ones made here.
+- **Two viewers**: BeatLeader's replayer is the default, and "Viewer" under the preview switches to [ChroViewer](https://github.com/Umbranoxio/chroviewer), which doesn't need WebGPU.
+  Your own settings file from BeatLeader's viewer can be loaded under More → Settings.
 - **Preview**: a finished map plays right in the Studio and at the top of its report, in [BeatLeader's replayer](https://replayer.beatleader.com/).
   The app has its own copy, built from [its source](https://github.com/BeatLeader/BeatLeader-Replayer), so maps open straight from your computer and nothing is
   looked up on BeatSaver. "Perfect" cuts every note at its best; "AI bot" is a model of how people play, and "Download replay" under it saves what it did as a `.bsor` file. Nothing starts before you press Play. Clicking a problem in the report jumps
@@ -220,6 +222,8 @@ still runs out, lower "Maps at the same time". Training splits a batch that does
 
 On the Train page, pick how far to go and press **Train everything**. It gets the maps and runs every trainer and check one after the other,
 even with the page closed, as long as the app stays open. "Evening" takes about 6 hours on a laptop RTX 4060, "All out" about five days, before any extra goes.
+**"2 days"** is made to fit in 48 hours on that card: 8,000 maps, 19 hours for the map model, 15 for whole phrases, and tests on 160 new songs instead of 100, so that
+smaller gains can be told from luck. If anything takes longer than planned, every step still to come gets a little shorter instead of the last one being cut off.
 The page shows about how long each step takes and how long is left. The first numbers are guesses for that card; after a run they come from your
 computer's own speed. The Studio does the same for maps.
 
@@ -232,8 +236,13 @@ You can change your mind at any time, without starting over:
 - **Rules**: how many extra goes a model gets, whether the rest of its training is left out once it wins, when to end a step that no longer gets better on
   unseen maps, the most time for all of it, and what happens when a step fails. Set them before you start or change them on the way.
 
-A pause holds as long as the app stays open. It frees the graphics card's processor, but not its memory. If you close the app, the step ends; the rhythm and map models can go
-on from their last save with "Carry on" in the list of steps.
+A pause holds as long as the app stays open. It frees the graphics card's processor, but not its memory. If you close the app, the step ends.
+
+### When something goes wrong on the way
+
+A run is kept on disk. After a crash, a power cut or a restart by Windows, open the app and press **Go on with it** on the Train page: finished steps stay done, and the one that was
+running goes on from its last save, which is at most 20 minutes old (a round of phrases starts its drafts or its training again). A step that fails does the same by itself, up to three times.
+Time the computer slept isn't counted. Before you start, the page also looks at the card, its free memory, the disk and the power cable.
 
 ### Getting past bsgen 1.5.3
 
@@ -369,7 +378,7 @@ python -m pytest
 ```
 
 `native/` holds the placement rules in Rust. `python scripts/build_native.py` rebuilds them; without the built library the app uses the slower Python version.
-`scripts/bundle_replayer.py` says how to update the preview and the editor.
+`scripts/bundle_replayer.py` says how to update the preview and the editor, `scripts/bundle_chroviewer.py` the other viewer.
 `sh installer/build.sh` builds the Windows installer on Linux, with NSIS. It holds Python and `bsgen2/getapp.py`, which gets the newest app from GitHub, so it only has to be built again when one of those changes.
 
 ## Experimental: the Blood version
@@ -393,7 +402,8 @@ To look at it here, run `python -m http.server 8000 -d site` and open <http://lo
 ## Licence and credit
 
 AGPL-3.0-or-later, like the original. The engine and the released 1.5 models are the work of [cata02222](https://github.com/cata02222/bsgen).
-The preview and the editor are [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), unchanged, in `bsgen2/web_replayer`.
-While serving it the app tells it the bot's name and picture.
+The preview and the editor are [BeatLeader's replayer](https://github.com/BeatLeader/BeatLeader-Replayer) (GPL-3.0-or-later), its own files unchanged, in `bsgen2/web_replayer`.
+While serving it the app tells it the bot's name and picture, gives it the settings in `bsgen2/viewer_settings.json` or your own, and hides its home button.
+The other viewer is [ChroViewer](https://github.com/Umbranoxio/chroviewer) (GPL-2.0-only) in `bsgen2/web_chroviewer`, a program of its own that is changed by `scripts/chroviewer.patch`.
 The pp formula follows [BeatLeader's website](https://github.com/BeatLeader/beatleader-website) (GPL-3.0).
 Not affiliated with Beat Games, BeatLeader, ScoreSaber or BeatSaver. Only publish maps of songs you may share.

@@ -355,3 +355,18 @@ def start_again(args):
     os.chdir(paths.ROOT)
     sys.stdout.flush(), sys.stderr.flush()
     os.execve(sys.executable, cmd, env)
+
+
+def plugged_in():
+    """Whether the computer has power from the wall, or None where that can't be told or it has no battery."""
+    if sys.platform == "win32":
+        import ctypes
+        seen = (ctypes.c_ubyte * 12)()  # SYSTEM_POWER_STATUS; the first byte is 0 on battery, 1 on power, 255 if unknown
+        with contextlib.suppress(AttributeError, OSError):
+            if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(seen)) and seen[0] in (0, 1):
+                return seen[0] == 1
+        return None
+    with contextlib.suppress(OSError):
+        seen = [p.read_text().strip() for p in Path("/sys/class/power_supply").glob("*/online")]
+        return "1" in seen if seen else None
+    return None

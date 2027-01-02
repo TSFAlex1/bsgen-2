@@ -11,6 +11,7 @@ Each round starts from the best model so far, writes new drafts with it, trains,
 kept back from training. Only a round that comes out ahead is kept, so more time can't make the model worse.
 """
 import argparse
+import contextlib
 import json
 import shutil
 import time
@@ -114,7 +115,7 @@ def evaluate(model, ref, ds, dev, batch=4):
 
 def draft(rows, folder, ckpt, dev, minutes, seed, log, windows_each=4):
     folder.mkdir(parents=True, exist_ok=True)
-    t0, got = time.time(), 0
+    t0, got = live.now(), 0
     ex = check.pool(dev)
     todo = [ex.submit(phrases._work, (r, folder / f"{r['id']}_{r['name']}.npz", dict(map_ckpt=str(ckpt), dev=dev, seed=seed, windows=windows_each))) for r in rows]
     for k, f in enumerate(as_completed(todo)):
@@ -124,8 +125,8 @@ def draft(rows, folder, ckpt, dev, minutes, seed, log, windows_each=4):
         if err:
             print(err, flush=True)
         if k % 10 == 9:
-            log(event="draft", phrases=got, songs=k + 1, part=round(min((time.time() - t0) / 60 / minutes, 1), 3))
-        if live.over() or time.time() - t0 > minutes * 60:
+            log(event="draft", phrases=got, songs=k + 1, part=round(min((live.now() - t0) / 60 / minutes, 1), 3))
+        if live.over() or live.now() - t0 > minutes * 60:
             break
     ex.shutdown(wait=True, cancel_futures=True)
     return got
@@ -150,8 +151,7 @@ def train(start, ds, held, a, minutes, out, dev, log, turn, share=1):
             part = min(max(clock.part(), k / a.accum / a.steps if a.steps else 0), 1.0)
             for g in opt.param_groups:
                 g["lr"] = g["base"] * common.schedule(int(part * 10000), 10000)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step(), opt.zero_grad(set_to_none=True)
+            common.descend(model, opt)
             avg.update(model)
             step += 1
             done = part >= 1
@@ -181,10 +181,12 @@ def main():
     ap.add_argument("--anchor", type=float, default=1.0, help="how much ordinary training runs along")
     ap.add_argument("--steps", type=int, default=0, help="at most this many steps a round")
     ap.add_argument("--eval-every", type=float, default=15, help="minutes")
-    ap.add_argument("--songs", type=int, default=40, help="songs each round is judged on")
+    ap.add_argument("--songs", type=int, default=0, help="songs each round is judged on")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--device")
+    ap.add_argument("--run", default="", help="name of this run; with the same name again it goes on where it was interrupted")
     a = ap.parse_args()
+    a.songs = a.songs or check.tuned_on()
     dev = common.device(a.device)
     torch.manual_seed(0)
     log = common.Log(a.out)
@@ -197,10 +199,23 @@ def main():
     mappers, edges = with_edges.mappers, with_edges.amount_edges
     del with_edges
     log(event="start", device=dev, train=len(rows), start=str(best), rounds=a.rounds)
-    clock, kept, misses, begun = live.Clock(a.minutes), 0, 0, int(time.time())
+    # what an interrupted run needs to go on: a round that had its drafts trains on them, any other one starts again
+    book, was = log.folder / "run.json", {}
+    if a.run and book.exists():
+        with contextlib.suppress(ValueError):
+            was = json.loads(book.read_text())
+    if was.get("run") != a.run or not Path(was["best"]).exists():
+        was = {}
+    clock, kept, misses, begun = live.Clock(a.minutes, was.get("spent", 0.0)), was.get("kept", 0), was.get("misses", 0), was.get("begun", int(time.time()))
+    best, a.lr, drafted = Path(was.get("best", best)), was.get("lr", a.lr), was.get("drafted", 0)
+
+    def keep(turn, drafted=0):
+        tmp = book.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(run=a.run, turn=turn, drafted=drafted, best=str(best), kept=kept, misses=misses, lr=a.lr, begun=begun, spent=clock.spent())))
+        tmp.replace(book)
 
     def tell():
-        pace.tell(clock.left() * 60 + pace.checking("map", pace.CHECKED))
+        pace.tell(clock.left() * 60 + pace.checking("map", pace.songs()))
 
     def note(**what):
         log(**what)
@@ -211,23 +226,25 @@ def main():
         clock.t0 += lost
         return lost
     note.pause = pause
-    for turn in range(1, a.rounds + 1):
+    for turn in range(was.get("turn", 1), a.rounds + 1):
         left = clock.left()
         each = left / (a.rounds - turn + 1)
         if left < 3 or live.over():
             break
         rng = np.random.default_rng([turn, begun])  # other songs when it is run again
-        shutil.rmtree(folder, ignore_errors=True)
-        some = [rows[i] for i in rng.permutation(len(rows))]
-        few = phrases_held(held)
-        got = draft(few, folder / "val", best, dev, each * 0.05, turn, note, 2)
-        got += draft(some, folder / "train", best, dev, each * 0.4, turn, note)
+        if drafted != turn or not (folder / "train").exists():
+            keep(turn)
+            shutil.rmtree(folder, ignore_errors=True)
+            some = [rows[i] for i in rng.permutation(len(rows))]
+            draft(phrases_held(held), folder / "val", best, dev, each * 0.05, turn, note, 2)
+            draft(some, folder / "train", best, dev, each * 0.4, turn, note)
         if live.over():  # nothing was learned in this round yet
             break
         ds, ev = Pairs(rows, folder / "train", mappers, edges), Pairs(held, folder / "val", mappers, edges, train=False)
         note(event="round", round=turn, phrases=len(ds), held=len(ev))
         if len(ds) < a.batch or not len(ev):
             raise SystemExit("Too few phrases were written in this time. Give it more minutes.")
+        keep(turn, turn)
         new = train(best, ds, ev, a, each * 0.4, log.folder / "new.pt", dev, note, turn, a.rounds - turn + 1)
         free(dev)
         broken = {}
@@ -245,6 +262,8 @@ def main():
             new.unlink()
             misses += 1
             a.lr /= 2
+        keep(turn + 1 if misses < 2 else a.rounds + 1)
+        if not ahead:
             if misses == 2:
                 print("Two rounds in a row brought nothing more, so this stops here.", flush=True)
                 break

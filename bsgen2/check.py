@@ -235,7 +235,13 @@ def mixed(kind, path, share, out):
 
 
 MIXES = (0.2, 0.4, 0.7)  # besides the trained weights as they are
-TUNED_ON = 40  # songs
+
+
+def tuned_on():
+    """Songs to choose on."""
+    return round(0.4 * pace.songs())
+
+
 RULE_COST = 0.005  # what one broken rule in 1,000 swings adds to the distance when versions are compared
 
 
@@ -244,7 +250,7 @@ def best_mix(kind, data, device, say, tick=lambda n: None):
     So a few mixtures and the trained model write new songs, and the closest one is kept. They have to be new: on songs like the ones it
     learned from, a fully trained rhythm model looked 20% closer to people than the original, and on newer songs it was 24% further off."""
     best = hub.trained(kind)
-    rows = songs_for(data, TUNED_ON, 500 if kind == "rhythm" else None, split=CHOOSING)
+    rows = songs_for(data, tuned_on(), 500 if kind == "rhythm" else None, split=CHOOSING)
     if len(rows) < FEWEST:
         return
     say(f"Looking for the best mixture of the original and the trained {NAMES[kind]}")
@@ -325,10 +331,13 @@ def after_training(out, kind, data, device, mix=True, say=lambda m: print(m, flu
     if hub.checked(kind):  # this training didn't get past the model that was here before
         return say(f"The {NAMES[kind]} did not improve this time, so nothing changes.")
     if mix:
-        pace.checks()
-        count = pace.Count(f"check_{kind}", TUNED_ON * (len(MIXES) + 2) / 2, after=pace.checking(kind), device=device)
-        best_mix(kind, data, device, say, lambda n: count.at(n * (len(MIXES) + 2) / 2))
-    run((kind,), data=data, device=device, say=say)
+        mark = hub.trained(kind).with_name("mixed.json")  # an interrupted test that goes on must not mix what is mixed already
+        if not mark.exists() or json.loads(mark.read_text()) != hub.stamp(hub.trained(kind)):
+            pace.checks()
+            count = pace.Count(f"check_{kind}", tuned_on() * (len(MIXES) + 2) / 2, after=pace.checking(kind, pace.songs()), device=device)
+            best_mix(kind, data, device, say, lambda n: count.at(n * (len(MIXES) + 2) / 2))
+            mark.write_text(json.dumps(hub.stamp(hub.trained(kind))))
+    run((kind,), songs=pace.songs(), data=data, device=device, say=say)
 
 
 def main():

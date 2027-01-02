@@ -1,0 +1,1 @@
+var e=navigator.userAgent.includes(`Firefox/`),t={resolveDepthBuffer:!1,resolveStencilBuffer:!1};export{t as n,e as t};

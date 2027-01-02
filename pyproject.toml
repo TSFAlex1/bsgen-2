@@ -23,7 +23,7 @@ dependencies = {file = ["requirements.txt"]}
 [tool.setuptools.package-data]
 bsgen = ["assets/*.png", "_rules.abi3.so", "_rules.pyd"]
 "bsgen.arm64" = ["*.so"]
-bsgen2 = ["norms.json", "moves.npz", "vouched.npz", "web/**/*", "web_replayer/**/*"]
+bsgen2 = ["norms.json", "moves.npz", "vouched.npz", "web/**/*", "web_replayer/**/*", "web_chroviewer/**/*", "viewer_settings.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

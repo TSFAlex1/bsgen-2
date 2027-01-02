@@ -87,7 +87,7 @@ export async function train(root) {
     ['enough', 'Once one of them is clearly better', [[false, 'finish the plan anyway'], [true, 'leave out the rest of its training']], false],
     ['patience', 'If a model stops getting better on unseen maps', [[0, 'use all its time'], [3, 'end the step after 3 tests without a gain'], [5, 'end the step after 5 tests without a gain'], [8, 'end the step after 8 tests without a gain']], 0],
     ['hours', 'Most time for all of it', [[0, 'no limit'], [1, '1 hour'], [2, '2 hours'], [4, '4 hours'], [6, '6 hours'], [8, '8 hours'], [12, '12 hours'], [24, '1 day'], [48, '2 days'], [96, '4 days']], 0],
-    ['failed', 'If a step fails', [['stop', 'stop there'], ['retry', 'try it once more, then stop'], ['skip', 'go on without it']], 'stop']];
+    ['failed', 'If a step fails', [['retry', 'go on from its last save'], ['stop', 'stop there'], ['skip', 'go on without it']], 'retry']];
   const mine = () => val.rules ||= {goes: val.goes ?? 2}, rules = () => Object.fromEntries(RULES.map(([k, , , d]) => [k, mine()[k] ?? d]));
   const picks = Object.fromEntries(RULES.map(([k, label, options]) => [k, h('select', {onchange: e => {
     const v = options[e.target.selectedIndex][0];
@@ -106,13 +106,14 @@ export async function train(root) {
     clearTimeout(planWait); if (!P) drawTimes();
     planWait = setTimeout(async () => { const mine = ++planTurn; try { const r = await api('train-plan', {options: given(), skip: skip()}); if (mine === planTurn && !stop) { P = r; drawTimes(); } } catch (e) { console.error(e); } }, 200);
   }
-  const fits = h('div', {class: 'fits', 'aria-live': 'polite'}), playFits = h('div', {class: 'fits', 'aria-live': 'polite'}), wholeTime = h('span'), planTimes = {}, stepTimes = {};
+  const fits = h('div', {class: 'fits', 'aria-live': 'polite'}), playFits = h('div', {class: 'fits', 'aria-live': 'polite'}), wholeTime = h('span'), readyBox = h('ul', {class: 'ready', 'aria-label': 'Ready to train?'}), planTimes = {}, stepTimes = {};
   function drawTimes() {
     for (const [k, el] of Object.entries(planTimes)) el.textContent = P ? about(P.plans[k]) : '…';
     for (const [k, el] of Object.entries(stepTimes)) if (D.running !== k) el.textContent = P ? about(P.steps[k]) : '…';
-    const more = P ? rules().goes * ['rhythm', 'phrases'].filter(i => !skip().includes(i)).reduce((t, i) => t + P.steps[i], 0) : 0;
+    const limit = rules().hours * 3600 || Infinity, more = P ? rules().goes * ['rhythm', 'phrases'].filter(i => !skip().includes(i)).reduce((t, i) => t + P.steps[i], 0) : 0;
     if (!D.running) again?.();
-    wholeTime.textContent = P ? `${about(P.whole)}, ${doneBy(P.whole)}${more ? `. Extra goes would add up to ${about(more)}` : ''}` : '';
+    fill(readyBox, P?.ready.map(r => h('li', {class: r.ok === false ? 'no' : r.ok ? 'yes' : ''}, r.text)));
+    wholeTime.textContent = P ? P.whole > limit ? `At most ${about(limit).slice(1)}, ${doneBy(limit)}. Every step gets shorter to fit` : `${about(P.whole)}, ${doneBy(P.whole)}${more ? `. Extra goes would add up to ${about(Math.min(more, limit - P.whole))}` : ''}` : '';
     const one = (n, t, c) => h('div', {class: c || ''}, h('b', null, n.toLocaleString('en')), h('span', null, t));
     const asked = val.data?.maps ?? D.steps[0].options[0].default, wantPlays = val.replays?.replays ?? step('replays').options[0].default;
     fill(playFits, !P ? h('p', {class: 'dim'}, 'Counting the replays that fit…') : [one(P.replays, 'of the replays here fit'), D.replays.count > P.replays && one(D.replays.count - P.replays, 'here that don’t fit, or their maps don’t')],
@@ -202,15 +203,16 @@ export async function train(root) {
   function drawWhole() {
     const d = D, A = d.auto, named = i => d.steps.find(s => s.id === i)?.name, todo = d.steps.filter(s => !skip().includes(s.id) && !had(s.id)), picked = d.plans.find(p => p.id === val.plan) || null;
     drawRules(); if (d.running && A) return drawRun();
-    const use = p => { val.plan = p.id; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); drawWhole(); drawSteps(); plan(); };
-    const more = P && todo.some(s => s.id === 'data') ? Math.max(Math.min(val.data?.maps ?? 1500, P.fit ?? 1e9) - (P.mine ?? d.maps), 0) * d.map_bytes : 0;
+    const use = p => { val.plan = p.id; mine().hours = p.rules?.hours ?? 0; val.skip = [...skip().filter(x => !D.plans.some(q => q.skip?.includes(x))), ...(p.skip || [])]; for (const [k, o] of Object.entries(p.options)) val[k] = {...val[k], ...o}; keep(); drawWhole(); drawSteps(); plan(); };
     fill(top, h('header', null, h('h2', null, 'Train everything'), h('p', null, simple ? 'Choose how long it may take. It gets maps and replays by people, then trains every model by itself.' : 'Gets the maps and replays, then runs every ticked step below by itself.')),
       A && h('p', {class: 'note ' + (A.state === 'failed' ? 'bad' : '')}, A.state === 'done' ? `${A.ended_by === 'time' ? 'The last run reached the time you set and ended after' : A.ended_by ? 'The last run ended after the step you chose, after' : 'The last run finished in'} ${clock(A.ended - A.began)}.${A.missed.length ? ` This didn’t work: ${A.missed.map(k => named(A.steps[k])).join(', ')}. The output says why.` : ''}` : A.state === 'stopped' ? 'The last run was stopped. Finished steps are kept.' : `“${named(A.error)}” stopped with an error, so the rest didn’t run. ${A.why || 'The output says why.'}`),
+      d.cut && h('div', {class: 'note'}, h('b', null, d.cut.failed ? 'The last run stopped with an error' : 'The last run was interrupted'), h('p', null, `It was at step ${d.cut.at + 1} of ${d.cut.of}, “${named(d.cut.step)}”, after ${about(d.cut.hours * 3600).slice(1)}. Finished steps are kept, and that one goes on from its last save.`),
+        h('div', {class: 'row'}, h('button', {class: 'primary', onclick: () => api('train-on', {}).then(load).catch(oops)}, icon(I.play, 16), 'Go on with it'))),
       Object.keys(d.results).length > 0 && h('ul', {class: 'results'}, Object.entries(d.results).map(([k, x]) => h('li', null, h('b', null, x.name), h('span', {class: 'verdict ' + (x.verdict === 'better' ? 'better' : x.verdict === 'worse' ? 'worse' : 'same')}, {better: 'Better', same: 'Not clearly better', worse: 'Worse', unsure: 'Too few songs'}[x.verdict] || 'Not checked'), h('span', {class: 'dim'}, x.closer == null ? '' : k === 'player' ? `Loses ${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'more' : 'fewer'} points than bsgen 1.5’s` : `${fix(Math.abs(x.closer), 0)}% ${x.closer < 0 ? 'further from' : 'closer to'} human maps than bsgen 1.5’s`, x.rules ? `. Patterns against the rules in 1,000 swings: ${fix(x.rules.old, 1)} before, ${fix(x.rules.new, 1)} now` : '', x.closer == null ? '' : x.used ? '. In use.' : '. Not in use.')))), advised(d),
       h('div', {class: 'plans', role: 'group', 'aria-label': 'How far to go'}, d.plans.map(p => h('button', {'aria-pressed': String(picked === p), onclick: () => use(p)}, h('b', null, p.name), planTimes[p.id] = h('span', null, P ? about(P.plans[p.id]) : '…'), h('small', null, p.note)))),
       h('div', {class: 'row'}, h('button', {class: 'primary big', disabled: !todo.length, onclick: () => api('train-all', {options: given(), skip: skip(), rules: rules()}).then(load).catch(oops)}, icon(I.play, 16), todo.length === d.steps.length ? 'Train everything' : `Run ${todo.length} steps`), wholeTime),
       h('p', {class: 'dim'}, 'Each model is tested on songs it hasn’t seen, and yours is only used once it is measurably better than the original. Extra goes raise the chance of that, but can’t guarantee it.'),
-      more > d.free * .3 && h('p', {class: more > d.free * .9 ? 'note bad' : 'dim'}, `The maps need about ${bytes(more)} of disk. ${bytes(d.free)} is free.`));
+      readyBox);
     drawTimes();
   }
   function drawSteps() {

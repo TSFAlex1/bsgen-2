@@ -34,6 +34,27 @@ def optimizer(model, lr, wd=0.02, fast=(), fast_lr=None):
                                    lr=lr) for k, v in groups.items()], betas=(0.9, 0.98), eps=1e-8)
 
 
+def descend(model, opt):
+    """One step down, unless the gradient isn't a number: one such step would spoil the model for the rest of a long run."""
+    good = bool(torch.isfinite(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)))
+    if good:
+        opt.step()
+    opt.zero_grad(set_to_none=True)
+    return good
+
+
+def unfinished(path, run):
+    """What the same run saved here before something ended it, or None. Each step of a run has its own name."""
+    if not run or not Path(path).exists():
+        return None
+    try:
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as e:  # the computer went off while it was written
+        print(f"The last save can't be read ({e}), so this starts again.", flush=True)
+        return None
+    return ck if ck.get("run") == run else None
+
+
 class Average:
     """Exponential moving average of the weights; it is what gets evaluated and saved."""
 
@@ -101,4 +122,10 @@ def save(path, **what):
     path = Path(path)
     tmp = path.with_suffix(".tmp")
     torch.save(what, tmp)
-    tmp.replace(path)
+    for wait in (0.5, 1, 2, 4, 8, None):
+        try:
+            return tmp.replace(path)
+        except PermissionError:  # on Windows a virus scanner can hold a new file for a moment
+            if wait is None:
+                raise
+            time.sleep(wait)
