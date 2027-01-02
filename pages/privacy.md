@@ -13,7 +13,7 @@ Songs, maps, replays and models are never uploaded. There is no account, and not
 | BeatLeader | **Maps at your level** | The profile you typed |
 | ScoreSaber | Replay statistics | Which difficulty of which map you look at |
 | BeatSaver | Adding a map by its key, downloading maps to train on, picking a mapper | The keys of those maps, and what you search for |
-| GitHub | Only for updates | Nothing about you |
+| GitHub | Updates, and the first time ChroViewer shows a stage | Nothing about you |
 
 As with any website, these see your IP address.
 

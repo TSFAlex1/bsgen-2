@@ -35,7 +35,7 @@ Maps can't be made while a model trains. Pause doesn't free the memory, so finis
 ## Watching
 
 ### The preview stays empty or black
-It needs WebGPU. Use a current Chrome or Edge, open the app at `127.0.0.1`, and turn on graphics acceleration in the browser's settings under System.
+It needs WebGPU. Use a current Chrome or Edge, open the app at `127.0.0.1`, and turn on graphics acceleration in the browser's settings under System. If it still doesn't work, pick **ChroViewer** under the preview.
 
 ### A replay on BeatLeader's site shows somebody else's name
 A downloaded replay names the profile set under **More → Settings → Maps**. In the app it's always "BSGen bot".

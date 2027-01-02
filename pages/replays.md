@@ -9,7 +9,13 @@ A finished map plays in the Studio and at the top of its report, in [BeatLeader'
 - **AI bot** plays it the way people do, mistakes included.
 - Nothing starts before you press Play.
 
-It needs a browser with WebGPU: a current Chrome or Edge, with graphics acceleration on. The game's stages come from BeatLeader the first time one is needed and are then kept.
+## Two viewers
+
+**Viewer** under the preview switches between BeatLeader's replayer, the default, and [ChroViewer](https://github.com/Umbranoxio/chroviewer). The choice stays. Only what you open from the app is shown, so there's no home page to get lost in.
+
+Both start with settings that suit the app. To use your own, save them in BeatLeader's viewer with **Export** in its settings, then load that file under **More → Settings → Viewer settings file**. **Use the app's own** goes back. ChroViewer takes the volume and colors from it.
+
+BeatLeader's needs a browser with WebGPU: a current Chrome or Edge, with graphics acceleration on. The game's stages come from BeatLeader the first time one is needed and are then kept. ChroViewer does without WebGPU and gets its stages from GitHub.
 
 ## The Replays page
 

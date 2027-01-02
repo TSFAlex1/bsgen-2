@@ -1391,6 +1391,23 @@
      ]
     },
     {
+     "key": "viewer",
+     "label": "Viewer",
+     "help": "What shows maps and replays in the app. BeatLeader’s needs a current Chrome or Edge. ChroViewer also runs in browsers without WebGPU. You can switch under every preview too.",
+     "type": "seg",
+     "default": "beatleader",
+     "options": [
+      {
+       "value": "beatleader",
+       "label": "BeatLeader"
+      },
+      {
+       "value": "chro",
+       "label": "ChroViewer"
+      }
+     ]
+    },
+    {
      "key": "site",
      "old": true,
      "label": "Rules shown first",

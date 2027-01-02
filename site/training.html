@@ -55,9 +55,9 @@
 <td>A good balance</td>
 </tr>
 <tr>
-<td>Weekend</td>
+<td>2 days</td>
 <td>8,000</td>
-<td>Many more maps</td>
+<td>The best that fits in 48 hours on that card</td>
 </tr>
 <tr>
 <td>All out</td>
@@ -66,6 +66,16 @@
 </tr>
 </tbody>
 </table></div>
+<p><strong>2 days</strong> also tests on 160 new songs instead of 100, leaves out the critic and sets the time limit to 48 hours. If something takes longer than planned, every step still to come gets a little shorter, so no model is cut off half-way.</p>
+<h2 id="before-a-long-run">Before a long run</h2>
+<p>The page looks at the card, its free memory, the disk and the power cable, and marks what needs fixing. Besides that:</p>
+<ul>
+<li>Leave the lid open and the charger in. The app keeps Windows awake, but a closed lid still puts most laptops to sleep.</li>
+<li>Pause Windows updates for a few days, under <strong>Settings → Windows Update</strong>.</li>
+<li>Restart the computer, then close games and everything else that uses the card.</li>
+<li>Put the laptop on something hard, so that air gets to it.</li>
+<li>Run <strong>Evening</strong> once first. It shows within hours that everything works on your computer, and the maps it gets are used again.</li>
+</ul>
 <p>The time left is a guess at first. After one run it comes from your computer's own speed. The browser can be closed, but the app has to stay open. You can also <a href="queue">start it at night</a>, after your maps.</p>
 <h2 id="the-steps">The steps</h2>
 <div class="table" tabindex="0"><table>
@@ -116,13 +126,16 @@
 <li><strong>This step</strong>: pause and resume, add 15 minutes or an hour, finish early, or skip it.</li>
 <li><strong>Rules</strong>: how many extra goes a model gets, when to end a step that no longer gets better, the most time for everything, and what happens when a step fails.</li>
 </ul>
-<p>A pause frees the graphics card's processor, but not its memory. If you close the app, the step ends. The rhythm and map models can go on from their last save with <strong>Carry on</strong>.</p>
+<p>A pause frees the graphics card's processor, but not its memory. </p>
+<h2 id="if-it-breaks-off">If it breaks off</h2>
+<p>After a crash, a power cut or a restart by Windows, open the app and press <strong>Go on with it</strong> on the Train page. Finished steps stay done, and the one that was running goes on from its last save, at most about 20 minutes back. A step that fails does that by itself, up to three times. Time the computer slept isn't counted.</p>
+<p>After <strong>Stop now</strong> there is nothing to go on with, but the rhythm and map models can still go on from their last save with <strong>Carry on</strong>.</p>
 <h2 id="is-it-better-than-bsgen-153">Is it better than bsgen 1.5.3?</h2>
 <p>The app tests that for you, and it's strict:</p>
 <ul>
 <li>Your model and the original both write <strong>new songs</strong> that neither training nor picking has seen. Whoever ends up closer to what people mapped wins, and only a clear win counts.</li>
 <li>Weights part of the way between the original and your model are tried too, because training makes a model better at some things and worse at others.</li>
-<li>If it isn't clearly better, it's trained again, up to twice. Each extra test has to clear a higher bar, since more tests are more chances to be lucky.</li>
+<li>If it isn't clearly better, it's trained again, up to twice or until the time is up. Each extra test has to clear a higher bar, since more tests are more chances to be lucky.</li>
 <li>When training is over, the page says how close each model came and how many more tries are worth it.</li>
 </ul>
 <p>Until a model wins, the app keeps using the original. <strong>Nobody can promise that yours will win.</strong> More varied maps and more time help most; more of the same maps help least.</p>
@@ -135,7 +148,7 @@
 <div class="near"><a class="prev" href="models"><span>Before</span>Models</a><a class="next" href="training-data"><span>Next</span>Maps to learn from</a></div>
 <footer><p>Something wrong or missing? <a href="https://github.com/TSFAlex1/bsgen-2/blob/wiki/pages/training.md">See this page's source</a> or <a href="https://github.com/TSFAlex1/bsgen-2/issues">tell us</a>.</p><p>Not affiliated with Beat Games, Beat Sage, BeatLeader, ScoreSaber or BeatSaver. Maps are made by AI, which can make mistakes.</p></footer>
 </main>
-<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#start">Start</a></li><li><a href="#the-steps">The steps</a></li><li><a href="#while-it-runs">While it runs</a></li><li><a href="#is-it-better-than-bsgen-153">Is it better than bsgen 1.5.3?</a></li><li><a href="#less-memory">Less memory</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><h2>On this page</h2><ul><li><a href="#start">Start</a></li><li><a href="#before-a-long-run">Before a long run</a></li><li><a href="#the-steps">The steps</a></li><li><a href="#while-it-runs">While it runs</a></li><li><a href="#if-it-breaks-off">If it breaks off</a></li><li><a href="#is-it-better-than-bsgen-153">Is it better than bsgen 1.5.3?</a></li><li><a href="#less-memory">Less memory</a></li></ul></nav>
 </div>
 </body>
 </html>
